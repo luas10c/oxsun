@@ -1,0 +1,24 @@
+{
+  "name": "@bigorna/transform-win32-ia32-msvc",
+  "version": "0.1.0",
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "ia32"
+  ],
+  "files": [
+    "transform-win32-ia32-msvc.node"
+  ],
+  "main": "transform-win32-ia32-msvc.node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luas10c/bigorna.git"
+  },
+  "bugs": {
+    "url": "https://github.com/luas10c/bigorna/issues"
+  },
+  "author": "Luciano Alves <luas10c@gmail.com>",
+  "homepage": "https://github.com/luas10c/bigorna",
+  "license": "MIT"
+}

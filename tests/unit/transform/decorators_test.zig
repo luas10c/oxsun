@@ -1,0 +1,114 @@
+//! Tests for src/transform/decorators.zig (legacy decorator lowering).
+const std = @import("std");
+const testing = std.testing;
+
+const decorators = @import("transform").decorators;
+const util = @import("../../util.zig");
+
+fn legacyAndRender(source: []const u8, alloc: std.mem.Allocator, emit_metadata: bool) ![]const u8 {
+    var parsed = try util.parse(source, alloc, .{ .typescript = true, .decorators = true });
+    defer parsed.deinit();
+    try decorators.transformDecorators(&parsed.arena, parsed.alloc, .{
+        .legacy = true,
+        .emit_metadata = emit_metadata,
+    }, parsed.program_id);
+    return util.render(&parsed, alloc);
+}
+
+test "legacy class decorator lowers to __decorate + helper" {
+    const alloc = testing.allocator;
+    const out = try legacyAndRender("@Dec class Foo {}", alloc, false);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "__decorate") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "var __decorate") != null);
+    // class -> let X = class X {}; X = __decorate([Dec], X)
+    try testing.expect(std.mem.indexOf(u8, out, "class Foo") != null or std.mem.indexOf(u8, out, "class Foo {}") != null);
+    // no leftover `@Dec` syntax in output
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
+}
+
+test "legacy member decorator emits member __decorate call" {
+    const alloc = testing.allocator;
+    const out = try legacyAndRender("class C { @Log m() {} }", alloc, false);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "__decorate") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "C.prototype") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"m\"") != null);
+}
+
+test "decorator metadata emits __metadata helper and design:type" {
+    const alloc = testing.allocator;
+    const out = try legacyAndRender("class C { @Dec x: number = 1; }", alloc, true);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "x = 1;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "__metadata(\"design:type\", Object)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "__metadata(design:type") == null);
+}
+
+test "exported decorated class keeps export" {
+    const alloc = testing.allocator;
+    const out = try legacyAndRender("export @Dec class Foo {}", alloc, false);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "export") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "__decorate") != null);
+}
+
+fn stage3AndRender(source: []const u8, alloc: std.mem.Allocator) ![]const u8 {
+    var parsed = try util.parse(source, alloc, .{ .typescript = true, .decorators = true });
+    defer parsed.deinit();
+    try decorators.transformDecorators(&parsed.arena, parsed.alloc, .{
+        .legacy = false,
+        .emit_metadata = false,
+    }, parsed.program_id);
+    return util.render(&parsed, alloc);
+}
+
+test "stage 3 mode does not inject legacy helpers" {
+    const alloc = testing.allocator;
+    const out = try stage3AndRender("@Dec class Foo {}", alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "var __decorate") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "__esDecorate") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "__runInitializers") == null);
+}
+
+test "stage 3 mode keeps the class declaration without rewriting it" {
+    const alloc = testing.allocator;
+    const out = try stage3AndRender("@Dec class Foo { m() {} }", alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "class Foo") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "m()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "let Foo = class") == null);
+}
+
+test "stage 3 mode leaves undecorated statements untouched" {
+    const alloc = testing.allocator;
+    const out = try stage3AndRender("const x = 1;\nfunction f() { return x; }", alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "const x = 1;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "function f()") != null);
+}
+
+test "decorators before export and export default are accepted" {
+    const alloc = testing.allocator;
+    const out = try legacyAndRender("@Dec export class Foo {}\n@Dec export default class Bar {}", alloc, false);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "export { Foo };") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "export default Bar;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
+}
+
+test "stage 3 preserve mode keeps decorator syntax" {
+    const alloc = testing.allocator;
+    const out = try stage3AndRender("@Dec class Foo { @Log method() {} }", alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "@Log") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "class Foo") != null);
+}

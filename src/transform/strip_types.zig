@@ -1,0 +1,474 @@
+const std = @import("std");
+const ast = @import("parser").ast;
+const NodeId = ast.NodeId;
+
+const ConstEnumValue = union(enum) {
+    number: []const u8,
+    string: []const u8,
+};
+
+const ConstEnumInfo = struct {
+    members: std.StringHashMapUnmanaged(ConstEnumValue) = .empty,
+};
+
+// Fix 4: Infrastructure for tracking cross-module const enum references
+const CrossModuleEnumRef = struct {
+    source_file: []const u8,
+    enum_name: []const u8,
+    member_name: []const u8,
+};
+
+pub fn stripTypes(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
+    return stripTypesImpl(arena, alloc, false);
+}
+
+/// stripTypes with `using` lowering fused into the same node pass
+/// (previously a separate full-arena scan in the pipeline).
+pub fn stripTypesAndLowerUsing(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
+    return stripTypesImpl(arena, alloc, true);
+}
+
+fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool) !void {
+    var const_enums = std.StringHashMapUnmanaged(ConstEnumInfo){};
+    var cross_module_refs = std.ArrayListUnmanaged(CrossModuleEnumRef).empty;
+    defer {
+        var it = const_enums.valueIterator();
+        while (it.next()) |info| info.members.deinit(alloc);
+        const_enums.deinit(alloc);
+        cross_module_refs.deinit(alloc);
+    }
+
+    // Track exported declarations in the same scan as const-enum
+    // collection — const enums that are exported must be kept.
+    var exported = std.AutoHashMapUnmanaged(u32, void).empty;
+    defer exported.deinit(alloc);
+    try collectConstEnums(arena, alloc, &const_enums, &exported);
+
+    var i: u32 = 0;
+    while (i < arena.nodes.items.len) : (i += 1) {
+        const node = arena.getMut(i);
+        switch (node.*) {
+            .ts_interface, .ts_type_alias, .raw_decl => {
+                node.* = .{ .empty_stmt = .{ .span = node.span() } };
+            },
+            .ts_enum => |e| {
+                if (e.is_const and !exported.contains(@intCast(i))) {
+                    node.* = .{ .empty_stmt = .{ .span = e.span } };
+                }
+            },
+            .var_decl => |*v| {
+                if (v.is_declare) {
+                    node.* = .{ .empty_stmt = .{ .span = v.span } };
+                } else if (lower_using and v.kind == .using) {
+                    v.kind = .@"const";
+                    v.is_await = false;
+                }
+            },
+            .fn_decl => |*f| {
+                if (f.is_declare) {
+                    node.* = .{ .empty_stmt = .{ .span = f.span } };
+                }
+            },
+            .class_decl => |*c| {
+                if (c.is_declare) {
+                    node.* = .{ .empty_stmt = .{ .span = c.span } };
+                    continue;
+                }
+                if (lower_using) {
+                    for (c.body) |*m| {
+                        if (m.kind == .auto_accessor) m.kind = .field;
+                    }
+                }
+                var dropped = false;
+                for (c.body) |m| {
+                    const is_callable = m.kind == .method or m.kind == .getter or m.kind == .setter or m.kind == .constructor;
+                    const skip = (m.value == null and is_callable) or m.is_declare;
+                    if (skip) dropped = true;
+                }
+                if (dropped) {
+                    var kept = std.ArrayListUnmanaged(ast.ClassMember).empty;
+                    for (c.body) |m| {
+                        const is_callable = m.kind == .method or m.kind == .getter or m.kind == .setter or m.kind == .constructor;
+                        const skip = (m.value == null and is_callable) or m.is_declare;
+                        if (!skip) try kept.append(alloc, m);
+                    }
+                    c.body = try kept.toOwnedSlice(alloc);
+                }
+            },
+            .import_decl => |*imp| {
+                if (imp.is_type_only) {
+                    node.* = .{ .empty_stmt = .{ .span = imp.span } };
+                    continue;
+                }
+                const had_specifiers = imp.specifiers.len > 0;
+                var dropped = false;
+                for (imp.specifiers) |s| {
+                    if (s.is_type_only) dropped = true;
+                }
+                if (dropped) {
+                    var kept = std.ArrayListUnmanaged(ast.ImportSpecifier).empty;
+                    for (imp.specifiers) |s| {
+                        if (!s.is_type_only) try kept.append(alloc, s);
+                    }
+                    imp.specifiers = try kept.toOwnedSlice(alloc);
+                }
+                // Preserve side-effect imports (originally had no specifiers).
+                if (had_specifiers and imp.specifiers.len == 0 and imp.attributes.len == 0) {
+                    node.* = .{ .empty_stmt = .{ .span = imp.span } };
+                }
+            },
+            .export_decl => |*exp| {
+                switch (exp.kind) {
+                    .decl => |decl_id| {
+                        const child_is_declare = switch (arena.get(decl_id).*) {
+                            .var_decl => |v| v.is_declare,
+                            .fn_decl => |f| f.is_declare,
+                            .class_decl => |c| c.is_declare,
+                            else => false,
+                        };
+                        if (child_is_declare) {
+                            node.* = .{ .empty_stmt = .{ .span = exp.span } };
+                            continue;
+                        }
+                        switch (arena.get(decl_id).*) {
+                            .empty_stmt, .ts_interface, .ts_type_alias, .raw_decl => {
+                                node.* = .{ .empty_stmt = .{ .span = exp.span } };
+                                continue;
+                            },
+                            .ts_enum => |e| if (e.is_const) {
+                                node.* = .{ .empty_stmt = .{ .span = exp.span } };
+                                continue;
+                            },
+                            else => {},
+                        }
+                    },
+                    .named => |*n| {
+                        if (n.is_type_only) {
+                            node.* = .{ .empty_stmt = .{ .span = exp.span } };
+                            continue;
+                        }
+                        var dropped = false;
+                        for (n.specifiers) |s| {
+                            if (s.is_type_only) dropped = true;
+                        }
+                        if (dropped) {
+                            var kept = std.ArrayListUnmanaged(ast.ExportSpecifier).empty;
+                            for (n.specifiers) |s| {
+                                if (!s.is_type_only) try kept.append(alloc, s);
+                            }
+                            n.specifiers = try kept.toOwnedSlice(alloc);
+                        }
+                        if (n.specifiers.len == 0 and n.source == null) {
+                            node.* = .{ .empty_stmt = .{ .span = exp.span } };
+                        }
+                    },
+                    .all => |a| {
+                        if (a.is_type_only) {
+                            node.* = .{ .empty_stmt = .{ .span = exp.span } };
+                            continue;
+                        }
+                    },
+                    else => {},
+                }
+            },
+            .member_expr => |m| {
+                if (try inlineConstEnumMember(arena, alloc, &const_enums, &cross_module_refs, m)) |replacement| {
+                    node.* = replacement;
+                }
+            },
+            .ts_as_expr => |e| node.* = arena.get(e.expr).*,
+            .ts_satisfies => |e| node.* = arena.get(e.expr).*,
+            .ts_instantiation => |e| node.* = arena.get(e.expr).*,
+            .ts_non_null => |e| node.* = arena.get(e.expr).*,
+            .ts_type_assert => |e| node.* = arena.get(e.expr).*,
+            else => {},
+        }
+    }
+}
+
+fn collectConstEnums(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    const_enums: *std.StringHashMapUnmanaged(ConstEnumInfo),
+    exported: *std.AutoHashMapUnmanaged(u32, void),
+) !void {
+    for (arena.nodes.items) |node| {
+        switch (node) {
+            .export_decl => |exp| switch (exp.kind) {
+                .decl => |id| try exported.put(alloc, @intCast(id), {}),
+                .default_decl => |id| try exported.put(alloc, @intCast(id), {}),
+                else => {},
+            },
+            .ts_enum => |e| {
+                if (!e.is_const) continue;
+
+                const enum_name = arena.get(e.id).ident.name;
+                var info = ConstEnumInfo{};
+                var next_auto_value: ?i64 = 0;
+
+                for (e.members) |member| {
+                    // Fix 1: Handle computed string key members
+                    if (arena.get(member.id).* == .spread_elem) {
+                        const spread = arena.get(member.id).spread_elem;
+                        const source_name = switch (arena.get(spread.argument).*) {
+                            .ident => |id| id.name,
+                            else => continue,
+                        };
+                        if (const_enums.get(source_name)) |source_info| {
+                            var it = source_info.members.iterator();
+                            while (it.next()) |entry| {
+                                try info.members.put(alloc, entry.key_ptr.*, entry.value_ptr.*);
+                            }
+                        }
+                        continue;
+                    }
+                    const member_name = switch (arena.get(member.id).*) {
+                        .ident => |id| id.name,
+                        .str_lit => |s| s.value,
+                        else => continue,
+                    };
+                    const value = if (member.init) |init_id| blk: {
+                        const explicit = try constEnumInitValue(arena, alloc, init_id);
+                        next_auto_value = switch (explicit) {
+                            .number => |raw| (std.fmt.parseInt(i64, raw, 10) catch 0) + 1,
+                            .string => null,
+                        };
+                        break :blk explicit;
+                    } else blk: {
+                        const current = next_auto_value orelse 0;
+                        next_auto_value = current + 1;
+                        break :blk ConstEnumValue{ .number = try std.fmt.allocPrint(alloc, "{d}", .{current}) };
+                    };
+                    try info.members.put(alloc, member_name, value);
+                }
+
+                try const_enums.put(alloc, enum_name, info);
+            },
+            else => {},
+        }
+    }
+}
+
+fn parseConstNumber(raw: []const u8) f64 {
+    var s = raw;
+    var neg = false;
+    if (s.len > 0 and s[0] == '-') {
+        neg = true;
+        s = s[1..];
+    }
+    if (s.len > 0 and s[0] == '+') s = s[1..];
+    // strip trailing 'n' (bigint) if present
+    if (s.len > 0 and s[s.len - 1] == 'n') s = s[0 .. s.len - 1];
+    var base: u8 = 10;
+    var digits = s;
+    if (s.len > 2 and s[0] == '0') {
+        if (s[1] == 'x' or s[1] == 'X') {
+            base = 16;
+            digits = s[2..];
+        } else if (s[1] == 'b' or s[1] == 'B') {
+            base = 2;
+            digits = s[2..];
+        } else if (s[1] == 'o' or s[1] == 'O') {
+            base = 8;
+            digits = s[2..];
+        }
+    }
+    var val: f64 = 0;
+    if (base == 10) {
+        val = std.fmt.parseFloat(f64, digits) catch 0;
+    } else {
+        const i = std.fmt.parseInt(u64, digits, base) catch 0;
+        val = @floatFromInt(i);
+    }
+    if (neg) val = -val;
+    return val;
+}
+
+fn int32(x: f64) i32 {
+    const t = @trunc(x);
+    // wrap to i32 range like JS ToInt32
+    var r: i64 = @intFromFloat(t);
+    r = r & 0xFFFFFFFF;
+    if (r >= 0x80000000) r -= 0x100000000;
+    return @intCast(r);
+}
+
+fn formatConstNumber(alloc: std.mem.Allocator, v: f64) ![]const u8 {
+    if (std.math.isNan(v)) return try alloc.dupe(u8, "NaN");
+    if (std.math.isInf(v)) return try alloc.dupe(u8, if (v > 0) "Infinity" else "-Infinity");
+    if (v == @trunc(v) and @abs(v) <= 9007199254740992.0) {
+        return try std.fmt.allocPrint(alloc, "{d}", .{@as(i64, @intFromFloat(v))});
+    }
+    return try std.fmt.allocPrint(alloc, "{d}", .{v});
+}
+
+fn evalConstExpr(arena: *const ast.Arena, alloc: std.mem.Allocator, id: NodeId) anyerror!ConstEnumValue {
+    switch (arena.get(id).*) {
+        .num_lit => |n| return ConstEnumValue{ .number = try formatConstNumber(alloc, parseConstNumber(n.raw)) },
+        .str_lit => |s| return ConstEnumValue{ .string = s.value },
+        .unary_expr => |u| {
+            const inner = try evalConstExpr(arena, alloc, u.argument);
+            switch (inner) {
+                .number => |raw| {
+                    const x = parseConstNumber(raw);
+                    const res: f64 = switch (u.op) {
+                        .minus => -x,
+                        .plus => x,
+                        .tilde => @floatFromInt(~int32(x)),
+                        else => x,
+                    };
+                    return ConstEnumValue{ .number = try formatConstNumber(alloc, res) };
+                },
+                .string => return inner,
+            }
+        },
+        .binary_expr => |b| {
+            const l = try evalConstExpr(arena, alloc, b.left);
+            const r = try evalConstExpr(arena, alloc, b.right);
+            // string concatenation
+            if (b.op == .plus and (l == .string or r == .string)) {
+                const ls: []const u8 = if (l == .string) l.string else l.number;
+                const rs: []const u8 = if (r == .string) r.string else r.number;
+                const out = try alloc.alloc(u8, ls.len + rs.len);
+                @memcpy(out[0..ls.len], ls);
+                @memcpy(out[ls.len..], rs);
+                return ConstEnumValue{ .string = out };
+            }
+            if (l == .number and r == .number) {
+                const a = parseConstNumber(l.number);
+                const c = parseConstNumber(r.number);
+                const res: f64 = switch (b.op) {
+                    .plus => a + c,
+                    .minus => a - c,
+                    .star => a * c,
+                    .slash => a / c,
+                    .percent => a - @trunc(a / c) * c,
+                    .star2 => std.math.pow(f64, a, c),
+                    .amp => @floatFromInt(int32(a) & int32(c)),
+                    .pipe => @floatFromInt(int32(a) | int32(c)),
+                    .caret => @floatFromInt(int32(a) ^ int32(c)),
+                    .lt2 => @floatFromInt(int32(a) << @as(u5, @intCast(int32(c) & 31))),
+                    .gt2 => @floatFromInt(int32(a) >> @as(u5, @intCast(int32(c) & 31))),
+                    .gt3 => blk: {
+                        const ua: u32 = @bitCast(int32(a));
+                        const sh: u5 = @intCast(int32(c) & 31);
+                        break :blk @floatFromInt(ua >> sh);
+                    },
+                    else => 0,
+                };
+                return ConstEnumValue{ .number = try formatConstNumber(alloc, res) };
+            }
+            return ConstEnumValue{ .number = "0" };
+        },
+        else => return ConstEnumValue{ .number = "0" },
+    }
+}
+
+fn constEnumInitValue(arena: *const ast.Arena, alloc: std.mem.Allocator, init_id: NodeId) !ConstEnumValue {
+    return evalConstExpr(arena, alloc, init_id);
+}
+
+/// Wrap `s` in double quotes as a valid JS string literal (escapes \ \" \n \r \t).
+fn quoteJsString(alloc: std.mem.Allocator, s: []const u8) ![]const u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.append(alloc, '"');
+    for (s) |c| switch (c) {
+        '"' => try out.appendSlice(alloc, "\\\""),
+        '\\' => try out.appendSlice(alloc, "\\\\"),
+        '\n' => try out.appendSlice(alloc, "\\n"),
+        '\r' => try out.appendSlice(alloc, "\\r"),
+        '\t' => try out.appendSlice(alloc, "\\t"),
+        else => try out.append(alloc, c),
+    };
+    try out.append(alloc, '"');
+    return out.toOwnedSlice(alloc);
+}
+
+fn inlineConstEnumMember(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    const_enums: *const std.StringHashMapUnmanaged(ConstEnumInfo),
+    cross_module_refs: *std.ArrayListUnmanaged(CrossModuleEnumRef),
+    m: ast.MemberExpr,
+) !?ast.Node {
+    if (m.optional) return null;
+
+    const enum_name = switch (arena.get(m.object).*) {
+        .ident => |id| id.name,
+        else => return null,
+    };
+
+    const member_name = if (m.computed) switch (arena.get(m.prop).*) {
+        .str_lit => |s| s.value,
+        else => return null,
+    } else switch (arena.get(m.prop).*) {
+        .ident => |id| id.name,
+        else => return null,
+    };
+
+    // Fix 3: TODO - const enum re-exports are not handled across files
+    // When a const enum is re-exported from another module, the inlining
+    // fails silently here. Future work: resolve re-exported const enums
+    // by following the export chain.
+
+    const info = const_enums.get(enum_name) orelse {
+        // Track cross-module const enum reference for future propagation
+        try cross_module_refs.append(alloc, .{
+            .source_file = "",
+            .enum_name = enum_name,
+            .member_name = member_name,
+        });
+        return null;
+    };
+    const value = info.members.get(member_name) orelse return null;
+    const comment = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ enum_name, member_name });
+
+    return switch (value) {
+        .number => |raw| ast.Node{ .num_lit = .{
+            .raw = try std.fmt.allocPrint(alloc, "{s} /* {s} */", .{ raw, comment }),
+            .span = m.span,
+        } },
+        .string => |raw| ast.Node{
+            .str_lit = .{
+                // emit a properly-quoted JS string literal (raw must include quotes)
+                .raw = try std.fmt.allocPrint(alloc, "{s} /* {s} */", .{ try quoteJsString(alloc, raw), comment }),
+                .value = raw,
+                .span = m.span,
+            },
+        },
+    };
+}
+
+pub fn lowerUsingDecls(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
+    var i: u32 = 0;
+    while (i < arena.nodes.items.len) : (i += 1) {
+        const node = arena.getMut(i);
+        switch (node.*) {
+            .var_decl => |*v| {
+                if (v.kind == .using) {
+                    v.kind = .@"const";
+                    v.is_await = false;
+                }
+            },
+            .class_decl => |*c| {
+                var changed = false;
+                for (c.body) |m| {
+                    if (m.kind == .auto_accessor) changed = true;
+                }
+                if (changed) {
+                    var kept = std.ArrayListUnmanaged(ast.ClassMember).empty;
+                    for (c.body) |m| {
+                        var mm = m;
+                        if (mm.kind == .auto_accessor) {
+                            mm.kind = .field;
+                        }
+                        try kept.append(alloc, mm);
+                    }
+                    c.body = try kept.toOwnedSlice(alloc);
+                }
+            },
+            else => {},
+        }
+    }
+}

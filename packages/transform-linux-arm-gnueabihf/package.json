@@ -1,0 +1,27 @@
+{
+  "name": "@bigorna/transform-linux-arm-gnueabihf",
+  "version": "0.1.0",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "files": [
+    "transform-linux-arm-gnueabihf.node"
+  ],
+  "main": "transform-linux-arm-gnueabihf.node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luas10c/bigorna.git"
+  },
+  "bugs": {
+    "url": "https://github.com/luas10c/bigorna/issues"
+  },
+  "author": "Luciano Alves <luas10c@gmail.com>",
+  "homepage": "https://github.com/luas10c/bigorna",
+  "license": "MIT"
+}

@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+    branches:
+      - main
+      - dev
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    env:
+      CI: true
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: "npm"
+
+      - name: Setup Zig 0.16.0
+        uses: vercel-labs/setup-zig@v1
+        with:
+          version: 0.16.0
+
+      - name: Install dependencies
+        run: npm ci --omit=optional
+
+      - name: Check Zig Formatting
+        run: zig fmt --check src/ tests/ build.zig
+
+      - name: Run Zig Tests
+        run: zig build test --summary all
+
+      - name: Build Native Release Addon
+        run: zig build --release=fast

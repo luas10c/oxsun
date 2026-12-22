@@ -1,0 +1,22 @@
+{
+  "name": "transform",
+  "version": "0.0.1",
+  "description": "🚀 Ultra-fast TypeScript & JavaScript compiler written in Zig",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "husky"
+  },
+  "workspaces": [
+    "packages/transform",
+    "packages/cli"
+  ],
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@types/node": "^26.6.11",
+    "husky": "^9.1.7",
+    "neostaged": "^0.2.0"
+  },
+  "license": "MIT"
+}

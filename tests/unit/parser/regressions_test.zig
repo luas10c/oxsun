@@ -1,0 +1,166 @@
+//! Regression tests for correctness/security bugs found in audit:
+//! silent truncation on common TS patterns and stack exhaustion on
+//! deeply nested input.
+const std = @import("std");
+const testing = std.testing;
+const util = @import("../../util.zig");
+const declarations = @import("codegen").declarations;
+
+fn renderTs(source: []const u8, alloc: std.mem.Allocator) ![]const u8 {
+    var parsed = try util.parseTs(source, alloc);
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    return util.render(&parsed, alloc);
+}
+
+test "private readonly parameter property followed by more code" {
+    const alloc = testing.allocator;
+    const out = try renderTs("export class C { constructor(private readonly db: any) {} m() { return 1 } }\nconst b = 2\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "this.db = db;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const b = 2;") != null);
+}
+
+test "contextual keywords are valid property names" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const v = a.b.get(1)\nconst w = a.type\nconst u = x.catch\nconst z = y.set(2)\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "a.b.get(1)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "a.type") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "x.catch") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "y.set(2)") != null);
+}
+
+test "private member access stays intact" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class C { #x = 1; m() { return this.#x } }\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "this.#x") != null);
+}
+
+test "comparison after call is not eaten as type arguments" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const v = foo(x) < 3\nconst w = 2\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "foo(x) < 3") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const w = 2;") != null);
+}
+
+test "nested generics ending in >> keep the initializer" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const v: Array<Array<number>> = []\nconst w = 2\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const v = [];") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const w = 2;") != null);
+}
+
+test "unary operand of ** is parenthesized" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const v = (-x) ** 2\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "(-x) ** 2") != null);
+}
+
+test "parameter properties are assigned after super()" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class D extends B { constructor(private db: any) { super(); this.y = 1 } }\n", alloc);
+    defer alloc.free(out);
+    const super_idx = std.mem.indexOf(u8, out, "super()") orelse return error.TestUnexpectedResult;
+    const assign_idx = std.mem.indexOf(u8, out, "this.db = db;") orelse return error.TestUnexpectedResult;
+    try testing.expect(super_idx < assign_idx);
+}
+
+test "malformed input produces an error diagnostic" {
+    const alloc = testing.allocator;
+    var parsed = try util.parseTs("function f( {", alloc);
+    defer parsed.deinit();
+    try testing.expect(parsed.diags.hasErrors());
+}
+
+test "deeply nested parens error instead of overflowing the stack" {
+    const alloc = testing.allocator;
+    var source = std.ArrayListUnmanaged(u8).empty;
+    defer source.deinit(alloc);
+    try source.appendSlice(alloc, "const v = ");
+    for (0..5000) |_| try source.append(alloc, '(');
+    try source.appendSlice(alloc, "1");
+    for (0..5000) |_| try source.append(alloc, ')');
+    var parsed = try util.parseTs(source.items, alloc);
+    defer parsed.deinit();
+    try testing.expect(parsed.diags.hasErrors());
+}
+
+test "long flat operator chain errors instead of crashing" {
+    const alloc = testing.allocator;
+    var source = std.ArrayListUnmanaged(u8).empty;
+    defer source.deinit(alloc);
+    try source.appendSlice(alloc, "const v = ");
+    var i: usize = 0;
+    while (i < 5000) : (i += 1) try source.appendSlice(alloc, "a+");
+    try source.appendSlice(alloc, "b\n");
+    var parsed = try util.parseTs(source.items, alloc);
+    defer parsed.deinit();
+    try testing.expect(parsed.diags.hasErrors());
+}
+
+test "simple return type does not consume the function body" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function f(): number { return 1 }\nconst y = 2\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "return 1;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 2;") != null);
+}
+
+test "semicolon-less type alias does not swallow the next declaration" {
+    const alloc = testing.allocator;
+    const out = try renderTs("type Id = string | number\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "declaration emit preserves interfaces, aliases and member types" {
+    const alloc = testing.allocator;
+    const src = "export interface Point { x: number; y: number }\nexport type Id = string | number\nexport class Repo { id: Id; get(id: Id): Id { return id } }\n";
+    var parsed = try util.parseTs(src, alloc);
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const dts = try declarations.generate(&parsed.arena, parsed.alloc, src, parsed.program_id);
+    try testing.expect(std.mem.indexOf(u8, dts, "interface Point { x: number; y: number }") != null);
+    try testing.expect(std.mem.indexOf(u8, dts, "type Id = string | number") != null);
+    try testing.expect(std.mem.indexOf(u8, dts, "id: Id;") != null);
+    try testing.expect(std.mem.indexOf(u8, dts, "get(id: Id): Id;") != null);
+
+    const js = try util.render(&parsed, alloc);
+    defer alloc.free(js);
+    try testing.expect(std.mem.indexOf(u8, js, "interface") == null);
+    try testing.expect(std.mem.indexOf(u8, js, "type Id") == null);
+}
+
+test "ambient and declare declarations parse and stay out of JS" {
+    const alloc = testing.allocator;
+    const src = "export declare const VERSION: string;\ndeclare function g(a: number): string\nconst y = 2\n";
+    var parsed = try util.parseTs(src, alloc);
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const dts = try declarations.generate(&parsed.arena, parsed.alloc, src, parsed.program_id);
+    try testing.expect(std.mem.indexOf(u8, dts, "declare const VERSION: string") != null);
+    try testing.expect(std.mem.indexOf(u8, dts, "function g(a: number): string;") != null);
+    const js = try util.render(&parsed, alloc);
+    defer alloc.free(js);
+    try testing.expect(std.mem.indexOf(u8, js, "VERSION") == null);
+    try testing.expect(std.mem.indexOf(u8, js, "const y = 2;") != null);
+}
+
+test "moderate nesting still parses cleanly" {
+    const alloc = testing.allocator;
+    var source = std.ArrayListUnmanaged(u8).empty;
+    defer source.deinit(alloc);
+    try source.appendSlice(alloc, "const v = ");
+    for (0..100) |_| try source.append(alloc, '(');
+    try source.appendSlice(alloc, "1");
+    for (0..100) |_| try source.append(alloc, ')');
+    try source.appendSlice(alloc, "\n");
+    const out = try renderTs(source.items, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const v = 1;") != null);
+}

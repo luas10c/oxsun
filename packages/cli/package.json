@@ -1,0 +1,43 @@
+{
+  "name": "vsonic",
+  "description": "Ultra-fast TypeScript & JavaScript compiler CLI (powered by Zig)",
+  "version": "0.0.5",
+  "bin": {
+    "vsonic": "./dist/cli.js"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "import": "./dist/config.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md",
+    "package.json"
+  ],
+  "dependencies": {
+    "@bigorna/transform": "0.0.4"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "postbuild": "tsc-alias -f -p tsconfig.build.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "tsc-alias": "^1.9.2",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

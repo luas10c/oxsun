@@ -1,0 +1,67 @@
+{
+  "name": "@bigorna/transform",
+  "version": "0.1.0",
+  "description": "Ultra-fast TypeScript & JavaScript compiler (ESM-only, ES2020+ -> ES2020)",
+  "type": "module",
+  "main": "./dist/main.js",
+  "types": "./dist/main.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/main.d.ts",
+      "import": "./dist/main.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "LICENSE",
+    "README.md",
+    "package.json"
+  ],
+  "keywords": [
+    "typescript",
+    "javascript",
+    "transpiler",
+    "esm",
+    "es2020",
+    "zig",
+    "compiler"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luas10c/bigorna.git"
+  },
+  "bugs": {
+    "url": "https://github.com/luas10c/bigorna/issues"
+  },
+  "homepage": "https://github.com/luas10c/bigorna",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "postbuild": "tsc-alias -f -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "optionalDependencies": {
+    "@bigorna/transform-darwin-arm64": "0.1.0",
+    "@bigorna/transform-darwin-x64": "0.1.0",
+    "@bigorna/transform-linux-arm-gnueabihf": "0.1.0",
+    "@bigorna/transform-linux-arm64-gnu": "0.1.0",
+    "@bigorna/transform-linux-arm64-musl": "0.1.0",
+    "@bigorna/transform-linux-ppc64-gnu": "0.1.0",
+    "@bigorna/transform-linux-s390x-gnu": "0.1.0",
+    "@bigorna/transform-linux-x64-gnu": "0.1.0",
+    "@bigorna/transform-linux-x64-musl": "0.1.0",
+    "@bigorna/transform-win32-arm64-msvc": "0.1.0",
+    "@bigorna/transform-win32-ia32-msvc": "0.1.0",
+    "@bigorna/transform-win32-x64-msvc": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "tsc-alias": "^1.9.2",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}
