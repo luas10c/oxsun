@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const util = @import("../../util.zig");
 const declarations = @import("codegen").declarations;
+const strip_types = @import("transform").strip_types;
 
 fn renderTs(source: []const u8, alloc: std.mem.Allocator) ![]const u8 {
     var parsed = try util.parseTs(source, alloc);
@@ -180,6 +181,27 @@ test "jsx custom factory is honored in classic mode" {
     const out = try util.render(&parsed, alloc);
     defer alloc.free(out);
     try testing.expect(std.mem.indexOf(u8, out, "h(\"div\"") != null);
+}
+
+test "using declarations dispose in a finally block" {
+    const alloc = testing.allocator;
+    var parsed = try util.parseTs("using x = get()\nuse(x)\n", alloc);
+    defer parsed.deinit();
+    try strip_types.lowerUsingDecls(&parsed.arena, parsed.alloc);
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const x = get();") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "try {") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "finally") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "x[Symbol.dispose]?.()") != null);
+}
+
+test "contextual keywords work as binding and function names" {
+    const alloc = testing.allocator;
+    const out = try renderTs("let get = 1\nfunction set() { return get }\nconst y = set()\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "let get = 1;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "function set()") != null);
 }
 
 test "moderate nesting still parses cleanly" {

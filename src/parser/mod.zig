@@ -385,7 +385,7 @@ pub const Parser = struct {
                 }
                 // now parse like fn decl with is_async=true, is_generator=is_gen
                 var id2: ?@import("ast").NodeId = null;
-                if (self.cur.kind == .ident) id2 = try self.parseIdentExpr();
+                if (isBindingNameKind(self.cur.kind)) id2 = try self.parseIdentExpr();
                 if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
                 try self.expect(.lparen);
                 const params2 = try self.parseFnParams();
@@ -647,7 +647,7 @@ pub const Parser = struct {
 
     fn parseBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
         switch (self.cur.kind) {
-            .ident => {
+            .ident, .kw_get, .kw_set, .kw_async, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => {
                 const raw = self.cur.raw;
                 const sp = self.cur.span;
                 self.advance();
@@ -986,7 +986,7 @@ pub const Parser = struct {
         }
         return try self.arena.push(.{ .seq_expr = .{
             .exprs = try exprs.toOwnedSlice(self.alloc),
-            .span = expr_span(first),
+            .span = expr_span(self.arena, first),
         } });
     }
 
@@ -1004,7 +1004,7 @@ pub const Parser = struct {
         if (self.cur.kind == .arrow) {
             self.advance();
             const body = try self.parseArrowBody();
-            const sp = expr_span(left);
+            const sp = expr_span(self.arena, left);
             const params = try self.alloc.dupe(@import("ast").NodeId, &[_]@import("ast").NodeId{left});
             return try self.arena.push(.{ .arrow_fn = .{ .type_params = &.{}, .params = params, .param_types = &.{}, .param_defaults = &.{}, .body = body, .is_async = false, .is_expr_body = self.arena.get(body).* != .block, .span = sp } });
         }
@@ -1012,7 +1012,7 @@ pub const Parser = struct {
             const op = self.cur.kind;
             self.advance();
             const right = try self.parseAssign();
-            const sp = left_span(left);
+            const sp = left_span(self.arena, left);
             return try self.arena.push(.{ .assign_expr = .{ .left = left, .op = toAssignOp(op), .right = right, .span = sp } });
         }
         return left;
@@ -1030,7 +1030,7 @@ pub const Parser = struct {
             const cons = try self.parseAssign();
             try self.expect(.colon);
             const alt = try self.parseCond(1);
-            const sp = expr_span(test_expr);
+            const sp = expr_span(self.arena, test_expr);
             return try self.arena.push(.{ .cond_expr = .{ .cond = test_expr, .consequent = cons, .alternate = alt, .span = sp } });
         }
         return test_expr;
@@ -1059,7 +1059,7 @@ pub const Parser = struct {
             self.advance();
             const next_min: u8 = if (op == .star2) prec else prec + 1;
             const right = try self.parseBinary(next_min);
-            const sp = expr_span(left);
+            const sp = expr_span(self.arena, left);
             left = try self.arena.push(.{ .binary_expr = .{ .op = toBinOp(op), .left = left, .right = right, .span = sp } });
         }
         return left;
@@ -1074,7 +1074,7 @@ pub const Parser = struct {
         if (self.cur.kind == .kw_await) {
             self.advance();
             const arg = try self.parseUnary();
-            const sp = expr_span(arg);
+            const sp = expr_span(self.arena, arg);
             return try self.arena.push(.{ .await_expr = .{ .argument = arg, .span = sp } });
         }
         if (self.cur.kind == .kw_yield) {
@@ -1088,7 +1088,7 @@ pub const Parser = struct {
             if (self.cur.kind != .semicolon and self.cur.kind != .comma and self.cur.kind != .rparen and self.cur.kind != .rbrace and self.cur.kind != .eof) {
                 arg = try self.parseAssign();
             }
-            const sp = if (arg) |a| expr_span(a) else self.cur.span;
+            const sp = if (arg) |a| expr_span(self.arena, a) else self.cur.span;
             return try self.arena.push(.{ .yield_expr = .{ .argument = arg, .delegate = delegate, .span = sp } });
         }
         if (self.cur.kind == .plus or self.cur.kind == .minus or self.cur.kind == .bang or self.cur.kind == .tilde) {
@@ -1102,26 +1102,26 @@ pub const Parser = struct {
         if (self.cur.kind == .kw_typeof) {
             self.advance();
             const arg = try self.parseUnary();
-            const sp = expr_span(arg);
+            const sp = expr_span(self.arena, arg);
             return try self.arena.push(.{ .unary_expr = .{ .op = .typeof, .prefix = true, .argument = arg, .span = sp } });
         }
         if (self.cur.kind == .kw_void) {
             self.advance();
             const arg = try self.parseUnary();
-            const sp = expr_span(arg);
+            const sp = expr_span(self.arena, arg);
             return try self.arena.push(.{ .unary_expr = .{ .op = .void, .prefix = true, .argument = arg, .span = sp } });
         }
         if (self.cur.kind == .kw_delete) {
             self.advance();
             const arg = try self.parseUnary();
-            const sp = expr_span(arg);
+            const sp = expr_span(self.arena, arg);
             return try self.arena.push(.{ .unary_expr = .{ .op = .delete, .prefix = true, .argument = arg, .span = sp } });
         }
         const expr = try self.parsePostfix();
         // postfix ++ --
         if (self.cur.kind == .plus2 or self.cur.kind == .minus2) {
             const op = self.cur.kind;
-            const sp = expr_span(expr);
+            const sp = expr_span(self.arena, expr);
             self.advance();
             return try self.arena.push(.{ .update_expr = .{ .op = if (op == .plus2) .plus2 else .minus2, .prefix = false, .argument = expr, .span = sp } });
         }
@@ -1142,7 +1142,7 @@ pub const Parser = struct {
                 self.advance();
                 if (isPropertyNameKind(self.cur.kind)) {
                     const prop = try self.parseIdentExpr();
-                    const sp = expr_span(expr);
+                    const sp = expr_span(self.arena, expr);
                     expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = false, .optional = false, .span = sp } });
                 } else break;
             } else if (self.cur.kind == .question_dot) {
@@ -1151,41 +1151,41 @@ pub const Parser = struct {
                     self.advance();
                     const prop = try self.parseExpr();
                     try self.expect(.rbracket);
-                    const sp = expr_span(expr);
+                    const sp = expr_span(self.arena, expr);
                     expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = true, .optional = true, .span = sp } });
                     continue;
                 }
                 if (self.cur.kind == .lparen) {
                     self.advance();
                     const args = try self.parseArguments();
-                    const sp = expr_span(expr);
+                    const sp = expr_span(self.arena, expr);
                     expr = try self.arena.push(.{ .call_expr = .{ .callee = expr, .type_args = &.{}, .args = args, .optional = true, .span = sp } });
                     continue;
                 }
                 const prop = try self.parseIdentExpr();
-                const sp = expr_span(expr);
+                const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = false, .optional = true, .span = sp } });
             } else if (self.cur.kind == .lbracket) {
                 self.advance();
                 const prop = try self.parseExpr();
                 try self.expect(.rbracket);
-                const sp = expr_span(expr);
+                const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = true, .optional = false, .span = sp } });
             } else if (self.cur.kind == .lparen) {
                 self.advance();
                 const args = try self.parseArguments();
-                const sp = expr_span(expr);
+                const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .call_expr = .{ .callee = expr, .type_args = &.{}, .args = args, .optional = false, .span = sp } });
             } else if (self.cur.kind == .template_no_sub or self.cur.kind == .template_head) {
                 const quasi = try self.parseTemplateLiteral();
-                const sp = expr_span(expr);
+                const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .tagged_template = .{ .tag = expr, .quasi = quasi, .span = sp } });
             } else break;
         }
         // TS non-null
         if (self.opts.typescript and self.cur.kind == .bang) {
             self.advance();
-            const sp = expr_span(expr);
+            const sp = expr_span(self.arena, expr);
             expr = try self.arena.push(.{ .ts_non_null = .{ .expr = expr, .span = sp } });
         }
         // TS as/satisfies
@@ -1193,13 +1193,13 @@ pub const Parser = struct {
             if (self.cur.kind == .kw_as) {
                 self.advance();
                 _ = try self.parseTsType();
-                const sp = expr_span(expr);
+                const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .ts_as_expr = .{ .expr = expr, .type_ann = 0, .span = sp } });
             }
             if (self.cur.kind == .kw_satisfies) {
                 self.advance();
                 _ = try self.parseTsType();
-                const sp = expr_span(expr);
+                const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .ts_satisfies = .{ .expr = expr, .type_ann = 0, .span = sp } });
             }
         }
@@ -1289,7 +1289,7 @@ pub const Parser = struct {
             .kw_class => {
                 self.advance();
                 var id: ?@import("ast").NodeId = null;
-                if (self.cur.kind == .ident) id = try self.parseIdentExpr();
+                if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
                 if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
                 var super_class: ?@import("ast").NodeId = null;
                 if (self.cur.kind == .kw_extends) {
@@ -1326,7 +1326,7 @@ pub const Parser = struct {
                     const optional = self.cur.kind == .question_dot;
                     self.advance();
                     const prop = try self.parseIdentExpr();
-                    const sp = expr_span(callee);
+                    const sp = expr_span(self.arena, callee);
                     callee = try self.arena.push(.{ .member_expr = .{ .object = callee, .prop = prop, .computed = false, .optional = optional, .span = sp } });
                 }
                 if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
@@ -1350,7 +1350,7 @@ pub const Parser = struct {
                     if (self.cur.kind == .dotdotdot) {
                         self.advance();
                         const a = try self.parseAssign();
-                        const sp = expr_span(a);
+                        const sp = expr_span(self.arena, a);
                         try elems.append(self.alloc, try self.arena.push(.{ .spread_elem = .{ .argument = a, .span = sp } }));
                     } else try elems.append(self.alloc, try self.parseAssign());
                     if (self.cur.kind == .comma) self.advance();
@@ -1456,7 +1456,7 @@ pub const Parser = struct {
                         .op = .eq,
                         .left = item,
                         .right = right,
-                        .span = expr_span(item),
+                        .span = expr_span(self.arena, item),
                     } });
                 }
             }
@@ -1549,7 +1549,7 @@ pub const Parser = struct {
 
             const key = try self.parsePropKey();
             const computed = self.last_prop_key_computed;
-            const sp = expr_span(key);
+            const sp = expr_span(self.arena, key);
 
             if (self.cur.kind == .colon) {
                 self.advance();
@@ -1894,7 +1894,7 @@ pub const Parser = struct {
             self.advance();
         }
         var id: ?@import("ast").NodeId = null;
-        if (self.cur.kind == .ident) id = try self.parseIdentExpr();
+        if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
         if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
         try self.expect(.lparen);
         const params = try self.parseFnParams();
@@ -1941,7 +1941,7 @@ pub const Parser = struct {
             self.advance();
         }
         var id: ?@import("ast").NodeId = null;
-        if (self.cur.kind == .ident) id = try self.parseIdentExpr();
+        if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
         if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
         try self.expect(.lparen);
         const params = try self.parseFnParams();
@@ -1988,7 +1988,7 @@ pub const Parser = struct {
         const start_col = self.cur.span.col;
         self.advance(); // class
         var id: ?@import("ast").NodeId = null;
-        if (self.cur.kind == .ident) id = try self.parseIdentExpr();
+        if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
         if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
         var super_class: ?@import("ast").NodeId = null;
         if (self.cur.kind == .kw_extends) {
@@ -2526,7 +2526,7 @@ pub const Parser = struct {
         self.advance(); // enum
         // const enum handled by preceding 'const'? TS allows `const enum`. Detect via preceding? Here just enum.
         var id: @import("ast").NodeId = 0;
-        if (self.cur.kind == .ident) id = try self.parseIdentExpr();
+        if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
         if (self.cur.kind == .lbrace) {
             self.advance();
             var members: std.ArrayListUnmanaged(@import("ast").TsEnumMember) = .empty;
@@ -2574,7 +2574,7 @@ pub const Parser = struct {
         self.advance(); // namespace/module
         var id: ?@import("ast").NodeId = null;
         if (self.cur.kind == .ident or self.cur.kind == .string) {
-            if (self.cur.kind == .ident) id = try self.parseIdentExpr() else {
+            if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr() else {
                 const raw = self.cur.raw;
                 const sp = self.cur.span;
                 self.advance();
@@ -3033,6 +3033,17 @@ pub const Parser = struct {
         return k == .ident or k == .private_name or keywordName(k).len > 0;
     }
 
+    fn isBindingNameKind(k: lexer_mod.TokenKind) bool {
+        // Contextual keywords that are valid binding/function names in
+        // JS/TS (`let get`, `function set()`) even though the lexer does
+        // not tokenize them as .ident. Reserved words stay excluded.
+        if (k == .ident) return true;
+        return switch (k) {
+            .kw_get, .kw_set, .kw_async, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => true,
+            else => false,
+        };
+    }
+
     fn keywordName(k: lexer_mod.TokenKind) []const u8 {
         // minimal
         return switch (k) {
@@ -3104,10 +3115,9 @@ pub const Parser = struct {
     }
 };
 
-fn expr_span(id: @import("ast").NodeId) @import("ast").Span {
-    _ = id;
-    return @import("ast").Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
+fn expr_span(arena: *@import("ast").Arena, id: @import("ast").NodeId) @import("ast").Span {
+    return arena.get(id).span();
 }
-fn left_span(id: @import("ast").NodeId) @import("ast").Span {
-    return expr_span(id);
+fn left_span(arena: *@import("ast").Arena, id: @import("ast").NodeId) @import("ast").Span {
+    return expr_span(arena, id);
 }

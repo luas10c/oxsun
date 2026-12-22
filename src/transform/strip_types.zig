@@ -59,10 +59,10 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
             .var_decl => |*v| {
                 if (v.is_declare) {
                     node.* = .{ .empty_stmt = .{ .span = v.span } };
-                } else if (lower_using and v.kind == .using) {
-                    v.kind = .@"const";
-                    v.is_await = false;
                 }
+                // `using` lowering (const + try/finally disposal) happens
+                // after this loop in lowerUsingBodies: it restructures
+                // statement bodies, which a flat node scan cannot do.
             },
             .fn_decl => |*f| {
                 if (f.is_declare) {
@@ -184,6 +184,7 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
             else => {},
         }
     }
+    if (lower_using) try lowerUsingBodies(arena, alloc);
 }
 
 fn collectConstEnums(
@@ -445,12 +446,6 @@ pub fn lowerUsingDecls(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
     while (i < arena.nodes.items.len) : (i += 1) {
         const node = arena.getMut(i);
         switch (node.*) {
-            .var_decl => |*v| {
-                if (v.kind == .using) {
-                    v.kind = .@"const";
-                    v.is_await = false;
-                }
-            },
             .class_decl => |*c| {
                 var changed = false;
                 for (c.body) |m| {
@@ -471,4 +466,93 @@ pub fn lowerUsingDecls(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
             else => {},
         }
     }
+    try lowerUsingBodies(arena, alloc);
+}
+
+/// Rewrite `using x = expr;` declarations in every program/block body:
+/// the declaration becomes `const`, the rest of the body moves into a
+/// `try` block, and disposal (`x[Symbol.dispose]?.()` /
+/// `x[Symbol.asyncDispose]?.()` for `await using`) runs in `finally`.
+/// Flat scan is sufficient because every statement container that can
+/// hold a `using` declaration is a program/block node in the arena.
+fn lowerUsingBodies(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
+    var i: u32 = 0;
+    while (i < arena.nodes.items.len) : (i += 1) {
+        // wrapUsingInBody pushes nodes, which can reallocate arena.nodes:
+        // never hold a node pointer across the call — re-acquire by index.
+        switch (arena.get(i).*) {
+            .program => {
+                const old_body = arena.get(i).program.body;
+                const new_body = try wrapUsingInBody(arena, alloc, old_body);
+                arena.getMut(i).program.body = new_body;
+            },
+            .block => {
+                const old_body = arena.get(i).block.body;
+                const new_body = try wrapUsingInBody(arena, alloc, old_body);
+                arena.getMut(i).block.body = new_body;
+            },
+            else => {},
+        }
+    }
+}
+
+fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.NodeId) ![]ast.NodeId {
+    var using_idx: ?usize = null;
+    for (body, 0..) |stmt_id, j| {
+        const n = arena.get(stmt_id);
+        if (n.* == .var_decl and n.var_decl.kind == .using) {
+            using_idx = j;
+            break;
+        }
+    }
+    const idx = using_idx orelse return body;
+
+    const decl_node = arena.getMut(body[idx]);
+    const is_await = decl_node.var_decl.is_await;
+    const declarators = decl_node.var_decl.declarators;
+    const span = decl_node.var_decl.span;
+    decl_node.var_decl.kind = .@"const";
+    decl_node.var_decl.is_await = false;
+
+    const rest = try wrapUsingInBody(arena, alloc, body[idx + 1 ..]);
+    var try_body = std.ArrayListUnmanaged(ast.NodeId).empty;
+    defer try_body.deinit(alloc);
+    try try_body.appendSlice(alloc, rest);
+    const try_block = try arena.push(.{ .block = .{ .body = try try_body.toOwnedSlice(alloc), .span = span } });
+
+    var finally_body = std.ArrayListUnmanaged(ast.NodeId).empty;
+    defer finally_body.deinit(alloc);
+    var k = declarators.len;
+    while (k > 0) {
+        k -= 1;
+        const d = declarators[k];
+        if (arena.get(d.id).* != .ident) continue;
+        const call = try makeDisposeCall(arena, d.id, is_await, span);
+        const stmt = try arena.push(.{ .expr_stmt = .{ .expr = call, .span = span } });
+        try finally_body.append(alloc, stmt);
+    }
+    const finally_block = try arena.push(.{ .block = .{ .body = try finally_body.toOwnedSlice(alloc), .span = span } });
+    const try_stmt = try arena.push(.{ .try_stmt = .{ .block = try_block, .handler = null, .finalizer = finally_block, .span = span } });
+
+    var out = std.ArrayListUnmanaged(ast.NodeId).empty;
+    errdefer out.deinit(alloc);
+    try out.appendSlice(alloc, body[0..idx]);
+    try out.append(alloc, body[idx]);
+    try out.append(alloc, try_stmt);
+    return out.toOwnedSlice(alloc);
+}
+
+fn makeDisposeCall(arena: *ast.Arena, name_id: ast.NodeId, is_await: bool, span: ast.Span) !ast.NodeId {
+    const ident = arena.get(name_id).ident;
+    const obj = try arena.push(.{ .ident = .{ .name = ident.name, .span = ident.span } });
+    const sym = try arena.push(.{ .ident = .{ .name = "Symbol", .span = span } });
+    const prop_name: []const u8 = if (is_await) "asyncDispose" else "dispose";
+    const prop = try arena.push(.{ .ident = .{ .name = prop_name, .span = span } });
+    const sym_member = try arena.push(.{ .member_expr = .{ .object = sym, .prop = prop, .computed = false, .optional = false, .span = span } });
+    const member = try arena.push(.{ .member_expr = .{ .object = obj, .prop = sym_member, .computed = true, .optional = false, .span = span } });
+    const call = try arena.push(.{ .call_expr = .{ .callee = member, .type_args = &.{}, .args = &.{}, .optional = true, .span = span } });
+    if (is_await) {
+        return arena.push(.{ .await_expr = .{ .argument = call, .span = span } });
+    }
+    return call;
 }
