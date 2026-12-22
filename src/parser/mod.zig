@@ -1091,6 +1091,13 @@ pub const Parser = struct {
             const sp = if (arg) |a| expr_span(self.arena, a) else self.cur.span;
             return try self.arena.push(.{ .yield_expr = .{ .argument = arg, .delegate = delegate, .span = sp } });
         }
+        if (self.cur.kind == .plus2 or self.cur.kind == .minus2) {
+            const op = self.cur.kind;
+            self.advance();
+            const arg = try self.parseUnary();
+            const sp = expr_span(self.arena, arg);
+            return try self.arena.push(.{ .update_expr = .{ .op = if (op == .plus2) .plus2 else .minus2, .prefix = true, .argument = arg, .span = sp } });
+        }
         if (self.cur.kind == .plus or self.cur.kind == .minus or self.cur.kind == .bang or self.cur.kind == .tilde) {
             const op = self.cur.kind;
             const start = self.cur.span.start;
@@ -1465,6 +1472,15 @@ pub const Parser = struct {
         }
         try self.expect(.rparen);
 
+        // Return-type annotation: `(): T => ...`.
+        if (self.opts.typescript and self.cur.kind == .colon and self.lx.peek().kind != .eq) {
+            // Peek past the type is not possible cheaply; a colon here can
+            // only be a return-type annotation in arrow position, since a
+            // parenthesized expression cannot be followed by `:`.
+            self.advance();
+            _ = try self.parseTsType();
+        }
+
         if (self.eat(.arrow)) {
             const params = try self.alloc.alloc(@import("ast").NodeId, items.items.len);
             const defaults = try self.alloc.alloc(?@import("ast").NodeId, items.items.len);
@@ -1720,6 +1736,13 @@ pub const Parser = struct {
         };
     }
 
+    fn isTypeContinuationKind(k: lexer_mod.TokenKind) bool {
+        return switch (k) {
+            .arrow, .pipe, .amp, .amp2, .caret, .question, .dot, .lbracket, .kw_extends => true,
+            else => false,
+        };
+    }
+
     fn skipType(self: *Parser) void {
         // Consume a type until a boundary. A `{` only opens a type literal
         // when an operand is expected; after a complete type at depth 0 a
@@ -1729,15 +1752,21 @@ pub const Parser = struct {
         // statement (semicolon-less alias followed by a declaration).
         var depth: u32 = 0;
         var expecting_operand = true;
+        var prev_kind: ?lexer_mod.TokenKind = null;
         while (self.cur.kind != .eof) {
             const k = self.cur.kind;
+            defer prev_kind = k;
             if (k == .gt2 or k == .gt2_eq or k == .gt3 or k == .gt3_eq) {
                 const closers: u32 = if (k == .gt2 or k == .gt2_eq) 2 else 3;
                 if (depth > 0) {
                     depth -= @min(depth, closers);
                     expecting_operand = false;
                     self.advance();
-                    if (depth == 0) break;
+                    // At depth 0 only continue for type-continuation
+                    // operators (`|`, `&`, `?`, `extends`, `[`, `.`);
+                    // anything else ends the type (previous behavior
+                    // broke unconditionally here).
+                    if (depth == 0 and !isTypeContinuationKind(self.cur.kind)) break;
                     continue;
                 }
                 break;
@@ -1747,13 +1776,17 @@ pub const Parser = struct {
                     depth -= 1;
                     expecting_operand = false;
                     self.advance();
-                    if (depth == 0) break;
+                    if (depth == 0 and !isTypeContinuationKind(self.cur.kind)) break;
                     continue;
                 }
                 break;
             }
             if (depth == 0) {
                 if (k == .comma or k == .eq or k == .semicolon) break;
+                // `=>` continues a type only after `)` (function type);
+                // anywhere else it belongs to the arrow function itself
+                // (return-type annotation `(): T => body`).
+                if (k == .arrow and prev_kind != .rparen) break;
                 if (!expecting_operand and k == .lbrace) break;
                 if (!expecting_operand and isStatementStartKind(k)) break;
             }

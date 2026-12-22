@@ -205,6 +205,7 @@ fn runOnTree(io: std.Io, alloc: std.mem.Allocator, root: []const u8, verbose: bo
                 stats.parse_passed += 1;
             } else {
                 stats.parse_failed += 1;
+                if (verbose) std.debug.print("  PARSE-FAIL {s}\n", .{full});
             }
         }
     }

@@ -214,6 +214,28 @@ test "rest pattern with array pattern in arrow params does not crash" {
     // present for this exotic pattern.
 }
 
+test "arrow function with return type annotation parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const f = (): number => 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "() => 1") != null);
+}
+
+test "for loop with empty init and prefix update parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("let i = 0\nfor (; i < 10; ++i) { break }\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "++i") != null);
+}
+
+test "function type alias does not leak into JS" {
+    const alloc = testing.allocator;
+    const out = try renderTs("type F = (v: string) => void;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "=>") == null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

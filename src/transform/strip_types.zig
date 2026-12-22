@@ -188,10 +188,21 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
             .ts_instantiation => |e| node.* = arena.get(e.expr).*,
             .ts_non_null => |e| node.* = arena.get(e.expr).*,
             .ts_type_assert => |e| node.* = arena.get(e.expr).*,
+            .program => |p| {
+                if (lower_using) {
+                    const new_body = try wrapUsingInBody(arena, alloc, p.body);
+                    arena.getMut(i).program.body = new_body;
+                }
+            },
+            .block => |b| {
+                if (lower_using) {
+                    const new_body = try wrapUsingInBody(arena, alloc, b.body);
+                    arena.getMut(i).block.body = new_body;
+                }
+            },
             else => {},
         }
     }
-    if (lower_using) try lowerUsingBodies(arena, alloc);
     return has_jsx_nodes;
 }
 
