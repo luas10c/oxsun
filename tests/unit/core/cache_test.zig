@@ -1,5 +1,5 @@
-//! Tests for src/core/cache.zig: save/load roundtrip (format v2,
-//! SHA-256 integrity) and tamper rejection.
+//! Tests for src/core/cache.zig: save/load roundtrip (format v3,
+//! SHA-256 integrity, 128-bit per-entry hashes) and tamper rejection.
 const std = @import("std");
 const testing = std.testing;
 
@@ -8,9 +8,9 @@ const CacheStore = cache_mod.CacheStore;
 
 fn makeEntry(alloc: std.mem.Allocator, path: []const u8) !cache_mod.CacheEntry {
     return .{
-        .source_hash = 42,
+        .source_hash = (@as(cache_mod.Hash, 1) << 100) | 42,
         .deps = try alloc.dupe(u8, "dep.ts"),
-        .dep_hashes = try alloc.dupe(u64, &.{ 7, 8 }),
+        .dep_hashes = try alloc.dupe(cache_mod.Hash, &.{ 7, 8 }),
         .output_hash = 99,
         .last_modified = 123,
         .source_path = try alloc.dupe(u8, path),
@@ -35,10 +35,10 @@ test "cache save/load roundtrip preserves entries" {
     defer loaded.deinit(alloc);
     try loaded.load(io, alloc);
     const entry = loaded.get("src/a.ts") orelse return error.TestUnexpectedResult;
-    try testing.expectEqual(@as(u64, 42), entry.source_hash);
-    try testing.expectEqual(@as(u64, 99), entry.output_hash);
+    try testing.expectEqual((@as(cache_mod.Hash, 1) << 100) | 42, entry.source_hash);
+    try testing.expectEqual(@as(cache_mod.Hash, 99), entry.output_hash);
     try testing.expectEqualStrings("dep.ts", entry.deps);
-    try testing.expectEqualSlices(u64, &.{ 7, 8 }, entry.dep_hashes);
+    try testing.expectEqualSlices(cache_mod.Hash, &.{ 7, 8 }, entry.dep_hashes);
 }
 
 test "tampered cache file is rejected on load" {

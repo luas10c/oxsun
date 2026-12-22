@@ -1,10 +1,36 @@
 const std = @import("std");
 
+/// 128-bit cache key: two Wyhash streams with independent seeds combined.
+/// Per-entry hashes were u64 before; widening halves the accidental-collision
+/// risk space (and any tampered entry still has to pass the payload SHA-256).
+pub const Hash = u128;
+
+pub const Hasher128 = struct {
+    lo: std.hash.Wyhash,
+    hi: std.hash.Wyhash,
+
+    pub fn init() Hasher128 {
+        return .{
+            .lo = std.hash.Wyhash.init(0),
+            .hi = std.hash.Wyhash.init(0xa0761d6478bd642f),
+        };
+    }
+
+    pub fn update(self: *Hasher128, bytes: []const u8) void {
+        self.lo.update(bytes);
+        self.hi.update(bytes);
+    }
+
+    pub fn final(self: *Hasher128) Hash {
+        return (@as(Hash, self.hi.final()) << 64) | @as(Hash, self.lo.final());
+    }
+};
+
 pub const CacheEntry = struct {
-    source_hash: u64,
+    source_hash: Hash,
     deps: []const u8,
-    dep_hashes: []const u64,
-    output_hash: u64,
+    dep_hashes: []const Hash,
+    output_hash: Hash,
     last_modified: i128,
     source_path: []const u8,
 
@@ -52,7 +78,7 @@ pub const CacheStore = struct {
         gop.value_ptr.* = entry;
     }
 
-    pub fn isStale(self: *CacheStore, path: []const u8, current_hash: u64) bool {
+    pub fn isStale(self: *CacheStore, path: []const u8, current_hash: Hash) bool {
         const entry = self.entries.get(path) orelse return true;
         return entry.source_hash != current_hash;
     }
@@ -123,7 +149,7 @@ pub const CacheStore = struct {
         const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{ .truncate = true });
         errdefer file.close(io);
 
-        const header = try std.fmt.allocPrint(alloc, "nxcache2|{s}|\n", .{sha256Hex(lines.items)[0..]});
+        const header = try std.fmt.allocPrint(alloc, "nxcache3|{s}|\n", .{sha256Hex(lines.items)[0..]});
         defer alloc.free(header);
         try file.writeStreamingAll(io, header);
         try file.writeStreamingAll(io, lines.items);
@@ -151,13 +177,14 @@ pub const CacheStore = struct {
         };
         defer alloc.free(content);
 
-        // Validate header (format v2: SHA-256 hex of the payload).
-        // v1 (CRC32) files are treated as absent — the cache regenerates.
+        // Validate header (format v3: SHA-256 hex of the payload, 128-bit
+        // per-entry hashes). v1 (CRC32) and v2 (64-bit hashes) files are
+        // treated as absent — the cache regenerates.
         var lines = std.mem.splitScalar(u8, content, '\n');
         const header_line = lines.next() orelse return;
-        if (!std.mem.startsWith(u8, header_line, "nxcache2|")) return;
+        if (!std.mem.startsWith(u8, header_line, "nxcache3|")) return;
         var header_parts = std.mem.splitScalar(u8, header_line, '|');
-        _ = header_parts.next(); // "nxcache2"
+        _ = header_parts.next(); // "nxcache3"
         const stored_hex = header_parts.next() orelse return;
         if (stored_hex.len != 64) return;
         var stored_digest: [32]u8 = undefined;
@@ -175,21 +202,21 @@ pub const CacheStore = struct {
 
             var parts = std.mem.splitScalar(u8, line, '|');
             const path = parts.next() orelse continue;
-            const source_hash = std.fmt.parseInt(u64, parts.next() orelse continue, 10) catch continue;
+            const source_hash = std.fmt.parseInt(Hash, parts.next() orelse continue, 10) catch continue;
             const deps = parts.next() orelse continue;
             const dep_hashes_str = parts.next() orelse continue;
-            const output_hash = std.fmt.parseInt(u64, parts.next() orelse continue, 10) catch continue;
+            const output_hash = std.fmt.parseInt(Hash, parts.next() orelse continue, 10) catch continue;
             const last_modified = std.fmt.parseInt(i128, parts.next() orelse continue, 10) catch continue;
             const source_path = parts.rest();
 
-            var dep_hashes_list = std.ArrayListUnmanaged(u64).empty;
+            var dep_hashes_list = std.ArrayListUnmanaged(Hash).empty;
             defer dep_hashes_list.deinit(alloc);
 
             if (dep_hashes_str.len > 0) {
                 var hash_parts = std.mem.splitScalar(u8, dep_hashes_str, ',');
                 while (hash_parts.next()) |hp| {
                     if (hp.len == 0) continue;
-                    dep_hashes_list.append(alloc, std.fmt.parseInt(u64, hp, 10) catch continue) catch continue;
+                    dep_hashes_list.append(alloc, std.fmt.parseInt(Hash, hp, 10) catch continue) catch continue;
                 }
             }
 
@@ -251,9 +278,7 @@ pub const IncrementalInfo = struct {
             };
             defer alloc.free(content);
 
-            var hasher = std.hash.Wyhash.init(0);
-            hasher.update(content);
-            const hash = hasher.final();
+            const hash = hashBytes(content);
 
             if (self.store.isStale(file, hash)) {
                 try self.dirty_files.append(alloc, file);
@@ -272,13 +297,13 @@ pub const IncrementalInfo = struct {
     }
 };
 
-pub fn hashBytes(bytes: []const u8) u64 {
-    var hasher = std.hash.Wyhash.init(0);
+pub fn hashBytes(bytes: []const u8) Hash {
+    var hasher = Hasher128.init();
     hasher.update(bytes);
     return hasher.final();
 }
 
-pub fn hashFile(path: []const u8, io: std.Io, alloc: std.mem.Allocator) !u64 {
+pub fn hashFile(path: []const u8, io: std.Io, alloc: std.mem.Allocator) !Hash {
     const content = try std.Io.Dir.cwd().readFileAlloc(io, path, alloc, std.Io.Limit.limited(64 * 1024 * 1024));
     defer alloc.free(content);
     return hashBytes(content);

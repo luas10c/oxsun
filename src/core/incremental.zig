@@ -23,9 +23,9 @@ pub const IncrementalCompiler = struct {
 
     /// Fingerprint of every config field that can change compile output,
     /// folded into the cache key so option changes invalidate entries.
-    fn configFingerprint(self: *IncrementalCompiler) u64 {
+    fn configFingerprint(self: *IncrementalCompiler) cache.Hash {
         const c = &self.config;
-        var h = std.hash.Wyhash.init(0);
+        var h = cache.Hasher128.init();
         h.update(@tagName(c.target));
         h.update(@tagName(c.parser.syntax));
         h.update(@tagName(c.module.target));
@@ -64,13 +64,12 @@ pub const IncrementalCompiler = struct {
         };
         defer alloc.free(source);
 
-        var hasher = std.hash.Wyhash.init(0);
+        var hasher = cache.Hasher128.init();
         hasher.update(source);
         // Fold the compiler configuration into the cache key: changing
         // options must invalidate entries compiled under other options.
-        var cfg_hasher = std.hash.Wyhash.init(0);
-        cfg_hasher.update(std.mem.asBytes(&self.configFingerprint()));
-        hasher.update(std.mem.asBytes(&cfg_hasher.final()));
+        const fingerprint = self.configFingerprint();
+        hasher.update(std.mem.asBytes(&fingerprint));
         const source_hash = hasher.final();
 
         if (self.cache.get(path)) |entry| {
@@ -89,14 +88,14 @@ pub const IncrementalCompiler = struct {
         self: *IncrementalCompiler,
         path: []const u8,
         source: []const u8,
-        source_hash: u64,
+        source_hash: cache.Hash,
         io: std.Io,
         alloc: std.mem.Allocator,
     ) !CompileResult {
         const result = try compiler.compile(source, path, self.config, io, alloc);
         errdefer result.deinit(alloc);
 
-        var out_hasher = std.hash.Wyhash.init(0);
+        var out_hasher = cache.Hasher128.init();
         out_hasher.update(result.code);
         if (result.map) |m| out_hasher.update(m);
         if (result.declarations) |d| out_hasher.update(d);
@@ -111,7 +110,7 @@ pub const IncrementalCompiler = struct {
         // Keep deps and their hashes aligned: a dep whose hash fails is
         // dropped from BOTH lists (previously hashes were skipped while
         // the dep stayed, misaligning positional comparisons).
-        var dep_hashes = std.ArrayListUnmanaged(u64).empty;
+        var dep_hashes = std.ArrayListUnmanaged(cache.Hash).empty;
         defer dep_hashes.deinit(alloc);
         var deps_joined = std.ArrayListUnmanaged(u8).empty;
         defer deps_joined.deinit(alloc);
@@ -149,7 +148,7 @@ pub const IncrementalCompiler = struct {
         return result;
     }
 
-    pub fn isStaleCheck(self: *IncrementalCompiler, path: []const u8, current_hash: u64, io: std.Io, alloc: std.mem.Allocator) bool {
+    pub fn isStaleCheck(self: *IncrementalCompiler, path: []const u8, current_hash: cache.Hash, io: std.Io, alloc: std.mem.Allocator) bool {
         if (self.cache.isStale(path, current_hash)) return true;
         const entry = self.cache.get(path) orelse return true;
         var it = std.mem.splitScalar(u8, entry.deps, ',');
@@ -178,7 +177,7 @@ pub const IncrementalCompiler = struct {
     }
 };
 
-fn loadCachedOutput(path: []const u8, expected_output_hash: u64, io: std.Io, alloc: std.mem.Allocator) !CompileResult {
+fn loadCachedOutput(path: []const u8, expected_output_hash: cache.Hash, io: std.Io, alloc: std.mem.Allocator) !CompileResult {
     const js_path = try jsPathFromSourcePath(path, alloc);
     defer alloc.free(js_path);
 
@@ -203,7 +202,7 @@ fn loadCachedOutput(path: []const u8, expected_output_hash: u64, io: std.Io, all
     // Verify the on-disk output against the stored hash (same recipe as
     // compileAndCache): a hand-edited or swapped output file must miss
     // the cache and trigger recompilation, not be trusted verbatim.
-    var out_hasher = std.hash.Wyhash.init(0);
+    var out_hasher = cache.Hasher128.init();
     out_hasher.update(code);
     if (map) |m| out_hasher.update(m);
     if (declarations) |d| out_hasher.update(d);
