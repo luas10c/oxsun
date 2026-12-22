@@ -14,6 +14,10 @@ export interface TransformOptions {
     transform?: {
       treatConstEnumAsEnum?: boolean
       react?: {
+        runtime?: 'classic' | 'automatic'
+        factory?: string
+        fragment?: string
+        importSource?: string
         compiler?: boolean | { enabled?: boolean; target?: '17' | '18' | '19' }
       }
       legacyDecorator?: boolean

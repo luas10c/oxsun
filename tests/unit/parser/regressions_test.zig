@@ -151,6 +151,37 @@ test "ambient and declare declarations parse and stay out of JS" {
     try testing.expect(std.mem.indexOf(u8, js, "const y = 2;") != null);
 }
 
+test "self-closing element followed by fragment keeps both statements" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const a = <Comp x={1} />\nconst b = <><span>hi</span></>\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "React.createElement(Comp") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "React.Fragment") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"span\"") != null);
+}
+
+test "jsx automatic runtime emits _jsx calls and runtime import" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse("const el = <div className=\"a\">{tpl}</div>\n", alloc, .{ .typescript = true, .jsx = true, .jsx_automatic = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "from \"react/jsx-runtime\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_jsx(\"div\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "children: tpl") != null);
+}
+
+test "jsx custom factory is honored in classic mode" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse("const el = <div>{tpl}</div>\n", alloc, .{ .typescript = true, .jsx = true, .jsx_factory = "h" });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "h(\"div\"") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

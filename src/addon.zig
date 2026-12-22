@@ -98,7 +98,7 @@ fn getStringProp(env: napi_env, obj: napi_value, name: [:0]const u8, alloc: std.
     return getArgString(env, v, alloc) catch null;
 }
 
-fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator) config.Config {
+fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned: *std.ArrayListUnmanaged([]u8)) config.Config {
     var cfg = config.Config{};
     var ty: c.napi_valuetype = undefined;
     if (!ok(c.napi_typeof(env, val, &ty)) or ty != c.napi_object) return cfg;
@@ -117,6 +117,26 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator) config
             if (getStringProp(env, parser, "syntax", alloc)) |syntax| {
                 defer syntax.deinit(alloc);
                 if (std.mem.eql(u8, syntax.bytes, "ecmascript")) cfg.parser.syntax = .ecmascript else if (std.mem.eql(u8, syntax.bytes, "typescript")) cfg.parser.syntax = .typescript;
+            }
+        }
+        if (getProp(env, jsc, "transform")) |tr| {
+            if (getProp(env, tr, "react")) |react| {
+                if (getStringProp(env, react, "runtime", alloc)) |rt| {
+                    defer rt.deinit(alloc);
+                    if (std.mem.eql(u8, rt.bytes, "automatic")) cfg.transform.react.jsx_runtime = .automatic else if (std.mem.eql(u8, rt.bytes, "classic")) cfg.transform.react.jsx_runtime = .classic;
+                }
+                if (getStringProp(env, react, "factory", alloc)) |f| {
+                    defer f.deinit(alloc);
+                    if (dupeRecorded(alloc, f.bytes, owned)) |d| cfg.transform.react.jsx_factory = d;
+                }
+                if (getStringProp(env, react, "fragment", alloc)) |f| {
+                    defer f.deinit(alloc);
+                    if (dupeRecorded(alloc, f.bytes, owned)) |d| cfg.transform.react.jsx_fragment = d;
+                }
+                if (getStringProp(env, react, "importSource", alloc)) |f| {
+                    defer f.deinit(alloc);
+                    if (dupeRecorded(alloc, f.bytes, owned)) |d| cfg.transform.react.jsx_import_source = d;
+                }
             }
         }
     }
@@ -228,12 +248,26 @@ const ParsedArgs = struct {
     filename: OwnedString,
     source: OwnedString,
     cfg: config.Config,
+    /// heap strings referenced by cfg (jsx factory/fragment/importSource),
+    /// freed in deinit after synchronous compile completes.
+    owned_cfg_strings: [][]u8 = &.{},
 
     fn deinit(self: ParsedArgs, alloc: std.mem.Allocator) void {
         self.filename.deinit(alloc);
         self.source.deinit(alloc);
+        for (self.owned_cfg_strings) |s| alloc.free(s);
+        alloc.free(self.owned_cfg_strings);
     }
 };
+
+fn dupeRecorded(alloc: std.mem.Allocator, bytes: []const u8, owned: *std.ArrayListUnmanaged([]u8)) ?[]u8 {
+    const d = alloc.dupe(u8, bytes) catch return null;
+    owned.append(alloc, d) catch {
+        alloc.free(d);
+        return null;
+    };
+    return d;
+}
 
 const ArgsError = error{
     FilenameNotString,
@@ -288,10 +322,20 @@ fn parseArgs(env: napi_env, info: c.napi_callback_info, alloc: std.mem.Allocator
     };
     errdefer source_owned.deinit(alloc);
 
+    var owned_strings = std.ArrayListUnmanaged([]u8).empty;
+    errdefer {
+        for (owned_strings.items) |s| alloc.free(s);
+        owned_strings.deinit(alloc);
+    }
     var cfg = config.Config{};
-    if (argc > 2 and argv[2] != null) cfg = parseOptions(env, argv[2], alloc);
+    if (argc > 2 and argv[2] != null) cfg = parseOptions(env, argv[2], alloc, &owned_strings);
 
-    return .{ .filename = filename_owned, .source = source_owned, .cfg = cfg };
+    return .{
+        .filename = filename_owned,
+        .source = source_owned,
+        .cfg = cfg,
+        .owned_cfg_strings = try owned_strings.toOwnedSlice(alloc),
+    };
 }
 
 fn transformCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) napi_value {
@@ -332,6 +376,10 @@ const AsyncBox = struct {
     work: c.napi_async_work = null,
     result: ?CompileResult = null,
     err_msg: ?[]u8 = null,
+    // Box-owned copies of cfg string fields borrowed from ParsedArgs.
+    jsx_factory: ?[]u8 = null,
+    jsx_fragment: ?[]u8 = null,
+    jsx_import_source: ?[]u8 = null,
 };
 
 fn rejectWith(env: napi_env, deferred: c.napi_deferred, msg: []const u8) void {
@@ -358,6 +406,9 @@ fn asyncComplete(env: napi_env, status: c.napi_status, data: ?*anyopaque) callco
     defer {
         alloc.free(box.filename);
         alloc.free(box.source);
+        if (box.jsx_factory) |s| alloc.free(s);
+        if (box.jsx_fragment) |s| alloc.free(s);
+        if (box.jsx_import_source) |s| alloc.free(s);
         if (box.err_msg) |m| alloc.free(m);
         if (box.result) |r| r.deinit(alloc);
         if (box.work) |w| _ = c.napi_delete_async_work(env, w);
@@ -417,11 +468,22 @@ fn transformAsyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c
         rejectWith(env, deferred, "transform: out of memory");
         return promise;
     };
+    // cfg string fields borrowed from args (freed on callback return):
+    // give the box its own copies for the worker thread.
+    box.jsx_factory = alloc.dupe(u8, args.cfg.transform.react.jsx_factory) catch null;
+    if (box.jsx_factory) |s| box.cfg.transform.react.jsx_factory = s;
+    box.jsx_fragment = alloc.dupe(u8, args.cfg.transform.react.jsx_fragment) catch null;
+    if (box.jsx_fragment) |s| box.cfg.transform.react.jsx_fragment = s;
+    box.jsx_import_source = alloc.dupe(u8, args.cfg.transform.react.jsx_import_source) catch null;
+    if (box.jsx_import_source) |s| box.cfg.transform.react.jsx_import_source = s;
 
     const resource_name = createString(env, "transform") orelse null;
     if (!ok(c.napi_create_async_work(env, null, resource_name, asyncExecute, asyncComplete, box, &box.work))) {
         alloc.free(box.filename);
         alloc.free(box.source);
+        if (box.jsx_factory) |s| alloc.free(s);
+        if (box.jsx_fragment) |s| alloc.free(s);
+        if (box.jsx_import_source) |s| alloc.free(s);
         alloc.destroy(box);
         rejectWith(env, deferred, "transform: failed to create work");
         return promise;
@@ -430,6 +492,9 @@ fn transformAsyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c
         _ = c.napi_delete_async_work(env, box.work);
         alloc.free(box.filename);
         alloc.free(box.source);
+        if (box.jsx_factory) |s| alloc.free(s);
+        if (box.jsx_fragment) |s| alloc.free(s);
+        if (box.jsx_import_source) |s| alloc.free(s);
         alloc.destroy(box);
         rejectWith(env, deferred, "transform: failed to queue work");
         return promise;

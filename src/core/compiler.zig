@@ -343,6 +343,10 @@ pub fn compile(
         .decorators = cfg.parser.decorators,
         .source_type = .module,
         .check = cfg.check,
+        .jsx_factory = cfg.transform.react.jsx_factory,
+        .jsx_fragment = cfg.transform.react.jsx_fragment,
+        .jsx_automatic = cfg.transform.react.jsx_runtime == .automatic,
+        .jsx_import_source = cfg.transform.react.jsx_import_source,
     };
 
     var p = parser.Parser.init(source, filename, &node_arena, a, &diags, parse_opts);

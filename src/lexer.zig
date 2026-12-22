@@ -600,7 +600,6 @@ pub const Lexer = struct {
         }
 
         self.advance();
-        const sp = self.spanFrom(start, sl, sc);
 
         const kind: TokenKind = switch (c) {
             '(' => .lparen,
@@ -628,7 +627,8 @@ pub const Lexer = struct {
                 break :blk .dot;
             },
             '?' => blk: {
-                if (self.cur() == '.') {
+                // `a?.5:b` is a ternary with a .5 literal, not optional chaining.
+                if (self.cur() == '.' and !(self.pos + 1 < self.src.len and std.ascii.isDigit(self.src[self.pos + 1]))) {
                     self.advance();
                     break :blk .question_dot;
                 }
@@ -797,6 +797,9 @@ pub const Lexer = struct {
             else => .invalid,
         };
 
-        return .{ .kind = kind, .span = sp, .raw = self.src[start..self.pos] };
+        // Span computed AFTER multi-char operator consumption: freezing it
+        // after the first advance truncated every multi-char operator span
+        // to length 1.
+        return .{ .kind = kind, .span = self.spanFrom(start, sl, sc), .raw = self.src[start..self.pos] };
     }
 };

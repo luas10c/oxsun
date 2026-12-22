@@ -20,6 +20,14 @@ pub const ParseOptions = struct {
     source_type: SourceType = .module,
     check: bool = false,
     is_strict: bool = false,
+    /// Classic-runtime JSX factory/fragment expressions (e.g.
+    /// "React.createElement" / "React.Fragment" or "h" / "Fragment").
+    jsx_factory: []const u8 = "React.createElement",
+    jsx_fragment: []const u8 = "React.Fragment",
+    /// Automatic runtime: emit _jsx/_jsxs calls and inject the runtime
+    /// import (`jsx_import_source ++ "/jsx-runtime"`).
+    jsx_automatic: bool = false,
+    jsx_import_source: []const u8 = "react",
 };
 
 pub const Parser = struct {
@@ -37,6 +45,9 @@ pub const Parser = struct {
     stmt_depth: u32 = 0,
     depth_error_reported: bool = false,
     parse_error_count: u32 = 0,
+    jsx_uses_jsx: bool = false,
+    jsx_uses_jsxs: bool = false,
+    jsx_uses_fragment: bool = false,
 
     pub fn init(src: []const u8, filename: []const u8, node_arena: *@import("ast").Arena, alloc: std.mem.Allocator, diags: *diagnostics.DiagnosticList, opts: ParseOptions) Parser {
         var p = Parser{
@@ -139,6 +150,10 @@ pub const Parser = struct {
                 continue;
             };
             try body.append(self.alloc, stmt);
+        }
+        if (self.opts.jsx_automatic and (self.jsx_uses_jsx or self.jsx_uses_jsxs or self.jsx_uses_fragment)) {
+            const import_id = try self.makeJsxRuntimeImport();
+            try body.insert(self.alloc, 0, import_id);
         }
         const span = @import("ast").Span{ .start = 0, .end = @intCast(self.src.len), .line = 1, .col = 1 };
         return try self.arena.push(.{ .program = .{ .body = try body.toOwnedSlice(self.alloc), .source_type = self.opts.source_type, .span = span } });
@@ -2487,11 +2502,14 @@ pub const Parser = struct {
                             depth -= 1;
                         }
                         i += 1;
-                        if (depth <= 0) {}
                         break;
                     }
                     i += 1;
                 }
+                // A self-closing tag that balanced the outermost element
+                // ends the raw JSX slice here; continuing would swallow
+                // following statements into this element's raw text.
+                if (depth <= 0) break;
                 continue;
             }
             i += 1;
@@ -2578,6 +2596,40 @@ pub const Parser = struct {
         return try self.arena.push(.{ .ts_namespace = .{ .id = idnode, .body = body, .span = sp } });
     }
 
+    fn makeJsxRuntimeImport(self: *Parser) anyerror!@import("ast").NodeId {
+        const zero_sp = @import("ast").Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
+        const base: []const u8 = if (self.opts.jsx_import_source.len > 0) self.opts.jsx_import_source else "react";
+        const source_text = try std.fmt.allocPrint(self.alloc, "{s}/jsx-runtime", .{base});
+        const quoted = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{source_text});
+        const source_node = try self.arena.push(.{ .str_lit = .{ .raw = quoted, .value = source_text, .span = zero_sp } });
+
+        var specs = std.ArrayListUnmanaged(@import("ast").ImportSpecifier).empty;
+        const wanted = [_]struct { imported: []const u8, local: []const u8, needed: bool }{
+            .{ .imported = "jsx", .local = "_jsx", .needed = self.jsx_uses_jsx },
+            .{ .imported = "jsxs", .local = "_jsxs", .needed = self.jsx_uses_jsxs },
+            .{ .imported = "Fragment", .local = "_Fragment", .needed = self.jsx_uses_fragment },
+        };
+        for (wanted) |w| {
+            if (!w.needed) continue;
+            const imported_id = try self.arena.push(.{ .ident = .{ .name = w.imported, .span = zero_sp } });
+            const local_id = try self.arena.push(.{ .ident = .{ .name = w.local, .span = zero_sp } });
+            try specs.append(self.alloc, .{
+                .kind = .named,
+                .local = local_id,
+                .imported = imported_id,
+                .is_type_only = false,
+                .span = zero_sp,
+            });
+        }
+        return try self.arena.push(.{ .import_decl = .{
+            .specifiers = try specs.toOwnedSlice(self.alloc),
+            .source = source_node,
+            .is_type_only = false,
+            .attributes = &.{},
+            .span = zero_sp,
+        } });
+    }
+
     fn transformJsx(self: *Parser, src: []const u8) []const u8 {
         var i: usize = 0;
         const res = self.jsxParseElement(src, &i);
@@ -2610,25 +2662,56 @@ pub const Parser = struct {
         return name; // component identifier / member
     }
 
+    fn jsxFactoryExpr(self: *Parser) []const u8 {
+        return if (self.opts.jsx_factory.len > 0) self.opts.jsx_factory else "React.createElement";
+    }
+
+    fn jsxFragmentExpr(self: *Parser) []const u8 {
+        return if (self.opts.jsx_fragment.len > 0) self.opts.jsx_fragment else "React.Fragment";
+    }
+
+    fn jsxAutomaticCall(self: *Parser, tag_expr: []const u8, props: []const u8, children: JsxChildren) []const u8 {
+        if (children.count == 0) {
+            self.jsx_uses_jsx = true;
+            const p: []const u8 = if (std.mem.eql(u8, props, "null")) "{}" else props;
+            return std.fmt.allocPrint(self.alloc, "_jsx({s}, {s})", .{ tag_expr, p }) catch "";
+        }
+        if (children.count == 1) {
+            self.jsx_uses_jsx = true;
+            if (std.mem.eql(u8, props, "null")) {
+                return std.fmt.allocPrint(self.alloc, "_jsx({s}, {{ children: {s} }})", .{ tag_expr, children.text }) catch "";
+            }
+            return std.fmt.allocPrint(self.alloc, "_jsx({s}, {s}, children: {s} }})", .{ tag_expr, props[0 .. props.len - 1], children.text }) catch "";
+        }
+        self.jsx_uses_jsxs = true;
+        if (std.mem.eql(u8, props, "null")) {
+            return std.fmt.allocPrint(self.alloc, "_jsxs({s}, {{ children: [{s}] }})", .{ tag_expr, children.text }) catch "";
+        }
+        return std.fmt.allocPrint(self.alloc, "_jsxs({s}, {s}, children: [{s}] }})", .{ tag_expr, props[0 .. props.len - 1], children.text }) catch "";
+    }
+
     fn jsxParseElement(self: *Parser, src: []const u8, i: *usize) []const u8 {
         jsxSkipWs(src, i);
         if (i.* >= src.len or src[i.*] != '<') return "";
         i.* += 1; // <
+        const factory = self.jsxFactoryExpr();
         // fragment?
         if (i.* < src.len and src[i.*] == '>') {
             i.* += 1; // >
             const children = self.jsxParseChildren(src, i);
-            // expect </>
-            // skip until />
             // consume closing </>
             if (i.* + 1 < src.len and src[i.*] == '<' and src[i.* + 1] == '/') {
                 i.* += 2;
-                // skip name
                 while (i.* < src.len and src[i.*] != '>') i.* += 1;
                 if (i.* < src.len) i.* += 1;
             }
-            if (children.len == 0) return std.fmt.allocPrint(self.alloc, "React.createElement(React.Fragment, null)", .{}) catch "React.createElement(React.Fragment, null)";
-            return std.fmt.allocPrint(self.alloc, "React.createElement(React.Fragment, null, {s})", .{children}) catch "React.createElement(React.Fragment, null)";
+            if (self.opts.jsx_automatic) {
+                self.jsx_uses_fragment = true;
+                return self.jsxAutomaticCall("_Fragment", "null", children);
+            }
+            const frag = self.jsxFragmentExpr();
+            if (children.count == 0) return std.fmt.allocPrint(self.alloc, "{s}({s}, null)", .{ factory, frag }) catch "";
+            return std.fmt.allocPrint(self.alloc, "{s}({s}, null, {s})", .{ factory, frag, children.text }) catch "";
         }
         const name = self.jsxReadName(src, i);
         const name_expr = self.jsxNameToExpr(name);
@@ -2644,10 +2727,13 @@ pub const Parser = struct {
             i.* += 1;
         }
         if (self_closing) {
-            if (std.mem.eql(u8, props, "null")) {
-                return std.fmt.allocPrint(self.alloc, "React.createElement({s}, null)", .{name_expr}) catch "React.createElement()";
+            if (self.opts.jsx_automatic) {
+                return self.jsxAutomaticCall(name_expr, props, .{ .text = "", .count = 0 });
             }
-            return std.fmt.allocPrint(self.alloc, "React.createElement({s}, {s})", .{ name_expr, props }) catch "React.createElement()";
+            if (std.mem.eql(u8, props, "null")) {
+                return std.fmt.allocPrint(self.alloc, "{s}({s}, null)", .{ factory, name_expr }) catch "";
+            }
+            return std.fmt.allocPrint(self.alloc, "{s}({s}, {s})", .{ factory, name_expr, props }) catch "";
         }
         const children = self.jsxParseChildren(src, i);
         // consume closing tag </name>
@@ -2655,21 +2741,23 @@ pub const Parser = struct {
         if (i.* < src.len and src[i.*] == '<') {
             i.* += 1;
             if (i.* < src.len and src[i.*] == '/') i.* += 1;
-            // skip name
             while (i.* < src.len and (std.ascii.isAlphanumeric(src[i.*]) or src[i.*] == '.' or src[i.*] == '_' or src[i.*] == '$' or src[i.*] == '-')) i.* += 1;
             jsxSkipWs(src, i);
             if (i.* < src.len and src[i.*] == '>') i.* += 1;
         }
-        if (children.len == 0) {
+        if (self.opts.jsx_automatic) {
+            return self.jsxAutomaticCall(name_expr, props, children);
+        }
+        if (children.count == 0) {
             if (std.mem.eql(u8, props, "null")) {
-                return std.fmt.allocPrint(self.alloc, "React.createElement({s}, null)", .{name_expr}) catch "React.createElement()";
+                return std.fmt.allocPrint(self.alloc, "{s}({s}, null)", .{ factory, name_expr }) catch "";
             }
-            return std.fmt.allocPrint(self.alloc, "React.createElement({s}, {s})", .{ name_expr, props }) catch "React.createElement()";
+            return std.fmt.allocPrint(self.alloc, "{s}({s}, {s})", .{ factory, name_expr, props }) catch "";
         }
         if (std.mem.eql(u8, props, "null")) {
-            return std.fmt.allocPrint(self.alloc, "React.createElement({s}, null, {s})", .{ name_expr, children }) catch "React.createElement()";
+            return std.fmt.allocPrint(self.alloc, "{s}({s}, null, {s})", .{ factory, name_expr, children.text }) catch "";
         }
-        return std.fmt.allocPrint(self.alloc, "React.createElement({s}, {s}, {s})", .{ name_expr, props, children }) catch "React.createElement()";
+        return std.fmt.allocPrint(self.alloc, "{s}({s}, {s}, {s})", .{ factory, name_expr, props, children.text }) catch "";
     }
 
     fn jsxParseAttrs(self: *Parser, src: []const u8, i: *usize) []const u8 {
@@ -2773,7 +2861,9 @@ pub const Parser = struct {
         return obj.toOwnedSlice(self.alloc) catch "null";
     }
 
-    fn jsxParseChildren(self: *Parser, src: []const u8, i: *usize) []const u8 {
+    const JsxChildren = struct { text: []const u8, count: usize };
+
+    fn jsxParseChildren(self: *Parser, src: []const u8, i: *usize) JsxChildren {
         var children: std.ArrayListUnmanaged([]const u8) = .empty;
         while (i.* < src.len) {
             jsxSkipWs(src, i);
@@ -2824,7 +2914,7 @@ pub const Parser = struct {
             if (idx > 0) buf.appendSlice(self.alloc, ", ") catch {};
             buf.appendSlice(self.alloc, c) catch {};
         }
-        return buf.toOwnedSlice(self.alloc) catch "";
+        return .{ .text = buf.toOwnedSlice(self.alloc) catch "", .count = children.items.len };
     }
 
     fn jsxEscapeString(self: *Parser, s: []const u8) ![]const u8 {
