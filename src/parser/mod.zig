@@ -347,7 +347,7 @@ pub const Parser = struct {
                             exported = try self.arena.push(.{ .ident = .{ .name = raw, .span = ssp } });
                         }
                     }
-                    try specifiers.append(self.alloc, .{ .local = local, .exported = exported orelse local, .is_type_only = spec_type_only or is_type_only, .span = self.arena.get(local).ident.span });
+                    try specifiers.append(self.alloc, .{ .local = local, .exported = exported orelse local, .is_type_only = spec_type_only or is_type_only, .span = self.arena.get(local).span() });
                     if (!self.eat(.comma)) break;
                 }
                 try self.expect(.rbrace);
@@ -869,7 +869,7 @@ pub const Parser = struct {
                     .local = local,
                     .imported = null,
                     .is_type_only = is_type_only,
-                    .span = self.arena.get(local).ident.span,
+                    .span = self.arena.get(local).span(),
                 });
             } else if (self.cur.kind == .ident or self.cur.kind == .kw_default) {
                 const local = try self.parseBindingPattern();
@@ -878,7 +878,7 @@ pub const Parser = struct {
                     .local = local,
                     .imported = null,
                     .is_type_only = is_type_only,
-                    .span = self.arena.get(local).ident.span,
+                    .span = self.arena.get(local).span(),
                 });
                 if (self.eat(.comma)) {
                     if (self.cur.kind == .star) {
@@ -890,7 +890,7 @@ pub const Parser = struct {
                             .local = ns_local,
                             .imported = null,
                             .is_type_only = is_type_only,
-                            .span = self.arena.get(ns_local).ident.span,
+                            .span = self.arena.get(ns_local).span(),
                         });
                     } else if (self.cur.kind == .lbrace) {
                         self.advance();
@@ -968,7 +968,7 @@ pub const Parser = struct {
                 .local = local,
                 .imported = imported,
                 .is_type_only = spec_type_only,
-                .span = self.arena.get(imported).ident.span,
+                .span = self.arena.get(imported).span(),
             });
             if (!self.eat(.comma)) break;
         }
@@ -1438,7 +1438,7 @@ pub const Parser = struct {
                 const argument = try self.parseBindingPattern();
                 try items.append(self.alloc, try self.arena.push(.{ .rest_elem = .{
                     .argument = argument,
-                    .span = self.arena.get(argument).ident.span,
+                    .span = self.arena.get(argument).span(),
                 } }));
                 has_rest = true;
                 _ = self.eat(.comma);
@@ -2054,7 +2054,7 @@ pub const Parser = struct {
                 const id = try self.parseBindingPattern();
                 const rest = try self.arena.push(.{ .rest_elem = .{
                     .argument = id,
-                    .span = self.arena.get(id).ident.span,
+                    .span = self.arena.get(id).span(),
                 } });
                 try ids.append(self.alloc, rest);
                 try types.append(self.alloc, null);

@@ -120,6 +120,8 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned:
             }
         }
         if (getProp(env, jsc, "transform")) |tr| {
+            if (getBoolProp(env, tr, "legacyDecorator")) |legacy| cfg.transform.legacy_decorator = legacy;
+            if (getBoolProp(env, tr, "decoratorMetadata")) |meta| cfg.transform.decorator_metadata = meta;
             if (getProp(env, tr, "react")) |react| {
                 if (getStringProp(env, react, "runtime", alloc)) |rt| {
                     defer rt.deinit(alloc);

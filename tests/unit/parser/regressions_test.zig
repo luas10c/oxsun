@@ -204,6 +204,16 @@ test "contextual keywords work as binding and function names" {
     try testing.expect(std.mem.indexOf(u8, out, "function set()") != null);
 }
 
+test "rest pattern with array pattern in arrow params does not crash" {
+    // Regression: parseParenExprOrArrow accessed `.ident.span` on an
+    // array_pat node (panic in safe builds, UB in release).
+    const alloc = testing.allocator;
+    var parsed = try util.parseTs("(...[x = (a) = 1]) => {};\n", alloc);
+    defer parsed.deinit();
+    // Completing without crashing is the assertion; diagnostics may be
+    // present for this exotic pattern.
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

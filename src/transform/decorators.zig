@@ -127,8 +127,29 @@ fn transformLegacyDecorators(
     needs_decorate_helper: *bool,
     needs_metadata_helper: *bool,
     needs_param_helper: *bool,
-) !void {
-    for (original_body) |stmt_id| {
+) anyerror!void {
+    const lowered = try transformLegacyBody(arena, alloc, cfg, original_body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+    defer alloc.free(lowered);
+    try new_body.appendSlice(alloc, lowered);
+}
+
+/// Lower decorated classes in one statement list, recursing into nested
+/// statement containers first so decorated classes inside blocks,
+/// functions, methods and namespaces are lowered too (previously only
+/// top-level classes were handled).
+fn transformLegacyBody(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    body: []const NodeId,
+    needs_decorate_helper: *bool,
+    needs_metadata_helper: *bool,
+    needs_param_helper: *bool,
+) anyerror![]NodeId {
+    var out = std.ArrayListUnmanaged(NodeId).empty;
+    errdefer out.deinit(alloc);
+    for (body) |stmt_id| {
+        try transformNestedInStmt(arena, alloc, cfg, stmt_id, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
         const n = arena.get(stmt_id);
 
         // --- export class X {} with decorators ---
@@ -145,7 +166,7 @@ fn transformLegacyDecorators(
                             cfg,
                             inner_id,
                             inner.class_decl,
-                            new_body,
+                            &out,
                             needs_decorate_helper,
                             needs_metadata_helper,
                             needs_param_helper,
@@ -164,7 +185,7 @@ fn transformLegacyDecorators(
                             cfg,
                             inner_id,
                             inner.class_decl,
-                            new_body,
+                            &out,
                             needs_decorate_helper,
                             needs_metadata_helper,
                             needs_param_helper,
@@ -186,7 +207,7 @@ fn transformLegacyDecorators(
                 cfg,
                 stmt_id,
                 n.class_decl,
-                new_body,
+                &out,
                 needs_decorate_helper,
                 needs_metadata_helper,
                 needs_param_helper,
@@ -194,7 +215,243 @@ fn transformLegacyDecorators(
             continue;
         }
 
-        try new_body.append(alloc, stmt_id);
+        try out.append(alloc, stmt_id);
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+/// Transform a single statement occupying a body-less slot (e.g. an
+/// if-consequent). If lowering expands it to multiple statements, wrap
+/// the result in a block so the slot still holds one statement.
+fn transformStmtSlot(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    stmt_id: NodeId,
+    needs_decorate_helper: *bool,
+    needs_metadata_helper: *bool,
+    needs_param_helper: *bool,
+) anyerror!NodeId {
+    const out = try transformLegacyBody(arena, alloc, cfg, &.{stmt_id}, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+    if (out.len == 1 and out[0] == stmt_id) {
+        alloc.free(out);
+        return stmt_id;
+    }
+    const span = arena.get(stmt_id).span();
+    return arena.push(.{ .block = .{ .body = out, .span = span } });
+}
+
+fn transformClassMemberBodies(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    members: []const ast.ClassMember,
+    needs_decorate_helper: *bool,
+    needs_metadata_helper: *bool,
+    needs_param_helper: *bool,
+) anyerror!void {
+    for (members) |m| {
+        if (m.value) |v| {
+            if (arena.get(v).* == .fn_expr) {
+                try transformNestedInStmt(arena, alloc, cfg, arena.get(v).fn_expr.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            } else {
+                try transformExprContainers(arena, alloc, cfg, v, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            }
+        }
+    }
+}
+
+/// Recurse into statement containers nested inside `stmt_id`, lowering
+/// decorated classes found there. Node pointers are never held across
+/// calls that may push nodes (arena reallocation); always re-acquire
+/// by id after recursing.
+fn transformNestedInStmt(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    stmt_id: NodeId,
+    needs_decorate_helper: *bool,
+    needs_metadata_helper: *bool,
+    needs_param_helper: *bool,
+) anyerror!void {
+    switch (arena.get(stmt_id).*) {
+        .block => |b| {
+            const new_body = try transformLegacyBody(arena, alloc, cfg, b.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            arena.getMut(stmt_id).block.body = new_body;
+        },
+        .program => |p| {
+            const new_body = try transformLegacyBody(arena, alloc, cfg, p.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            arena.getMut(stmt_id).program.body = new_body;
+        },
+        .if_stmt => |s| {
+            const cons = try transformStmtSlot(arena, alloc, cfg, s.consequent, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            arena.getMut(stmt_id).if_stmt.consequent = cons;
+            if (s.alternate) |alt| {
+                const new_alt = try transformStmtSlot(arena, alloc, cfg, alt, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+                arena.getMut(stmt_id).if_stmt.alternate = new_alt;
+            }
+            try transformExprContainers(arena, alloc, cfg, s.cond, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .for_stmt => |s| {
+            if (s.init) |init| try transformNestedInStmt(arena, alloc, cfg, init, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            if (s.cond) |c| try transformExprContainers(arena, alloc, cfg, c, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            if (s.update) |u| try transformExprContainers(arena, alloc, cfg, u, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            const body = try transformStmtSlot(arena, alloc, cfg, s.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            arena.getMut(stmt_id).for_stmt.body = body;
+        },
+        .while_stmt => |s| {
+            try transformExprContainers(arena, alloc, cfg, s.cond, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            const body = try transformStmtSlot(arena, alloc, cfg, s.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            arena.getMut(stmt_id).while_stmt.body = body;
+        },
+        .labeled_stmt => |s| {
+            const body = try transformStmtSlot(arena, alloc, cfg, s.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            arena.getMut(stmt_id).labeled_stmt.body = body;
+        },
+        .try_stmt => |s| {
+            try transformNestedInStmt(arena, alloc, cfg, s.block, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            if (s.handler) |h| try transformNestedInStmt(arena, alloc, cfg, h.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            if (s.finalizer) |f| {
+                const new_f = try transformStmtSlot(arena, alloc, cfg, f, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+                arena.getMut(stmt_id).try_stmt.finalizer = new_f;
+            }
+        },
+        .switch_stmt => |s| {
+            try transformExprContainers(arena, alloc, cfg, s.disc, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            for (0..s.cases.len) |ci| {
+                const case_body = arena.get(stmt_id).switch_stmt.cases[ci].body;
+                if (arena.get(stmt_id).switch_stmt.cases[ci].cond) |c| {
+                    try transformExprContainers(arena, alloc, cfg, c, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+                }
+                const new_body = try transformLegacyBody(arena, alloc, cfg, case_body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+                arena.getMut(stmt_id).switch_stmt.cases[ci].body = new_body;
+            }
+        },
+        .fn_decl => |f| try transformNestedInStmt(arena, alloc, cfg, f.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .export_decl => |e| switch (e.kind) {
+            .decl => |d| try transformNestedInStmt(arena, alloc, cfg, d, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+            .default_decl => |d| try transformNestedInStmt(arena, alloc, cfg, d, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+            .default_expr => |x| try transformExprContainers(arena, alloc, cfg, x, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+            else => {},
+        },
+        .class_decl => |c| try transformClassMemberBodies(arena, alloc, cfg, c.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .class_expr => |c| try transformClassMemberBodies(arena, alloc, cfg, c.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .ts_namespace => |ns| {
+            const new_body = try transformLegacyBody(arena, alloc, cfg, ns.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            arena.getMut(stmt_id).ts_namespace.body = new_body;
+        },
+        .var_decl => |v| {
+            for (v.declarators) |d| {
+                if (d.init) |init| try transformExprContainers(arena, alloc, cfg, init, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            }
+        },
+        .return_stmt => |s| {
+            if (s.argument) |a| try transformExprContainers(arena, alloc, cfg, a, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .throw_stmt => |s| try transformExprContainers(arena, alloc, cfg, s.argument, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .expr_stmt => |s| try transformExprContainers(arena, alloc, cfg, s.expr, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        else => {},
+    }
+}
+
+/// Recurse into expression-position containers (function/arrow bodies,
+/// class expressions) looking for nested decorated classes.
+fn transformExprContainers(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    expr_id: NodeId,
+    needs_decorate_helper: *bool,
+    needs_metadata_helper: *bool,
+    needs_param_helper: *bool,
+) anyerror!void {
+    switch (arena.get(expr_id).*) {
+        .fn_expr => |f| try transformNestedInStmt(arena, alloc, cfg, f.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .arrow_fn => |f| try transformNestedInStmt(arena, alloc, cfg, f.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .class_expr => |c| try transformClassMemberBodies(arena, alloc, cfg, c.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .call_expr => |c| {
+            try transformExprContainers(arena, alloc, cfg, c.callee, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            for (c.args) |a| try transformExprContainers(arena, alloc, cfg, a.expr, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .new_expr => |c| {
+            try transformExprContainers(arena, alloc, cfg, c.callee, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            for (c.args) |a| try transformExprContainers(arena, alloc, cfg, a.expr, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .binary_expr => |b| {
+            try transformExprContainers(arena, alloc, cfg, b.left, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            try transformExprContainers(arena, alloc, cfg, b.right, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .unary_expr => |u| try transformExprContainers(arena, alloc, cfg, u.argument, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .update_expr => |u| try transformExprContainers(arena, alloc, cfg, u.argument, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .assign_expr => |a| {
+            try transformExprContainers(arena, alloc, cfg, a.left, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            try transformExprContainers(arena, alloc, cfg, a.right, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .cond_expr => |c| {
+            try transformExprContainers(arena, alloc, cfg, c.cond, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            try transformExprContainers(arena, alloc, cfg, c.consequent, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            try transformExprContainers(arena, alloc, cfg, c.alternate, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .seq_expr => |s| {
+            for (s.exprs) |e| try transformExprContainers(arena, alloc, cfg, e, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .member_expr => |m| {
+            try transformExprContainers(arena, alloc, cfg, m.object, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            if (m.computed) try transformExprContainers(arena, alloc, cfg, m.prop, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .object_expr => |o| {
+            for (o.props) |prop| {
+                switch (prop) {
+                    .kv => |kv| try transformExprContainers(arena, alloc, cfg, kv.value, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+                    .shorthand => |s| try transformExprContainers(arena, alloc, cfg, s, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+                    .spread => |s| try transformExprContainers(arena, alloc, cfg, s, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+                    .method => |m| try transformExprContainers(arena, alloc, cfg, m.value, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+                }
+            }
+        },
+        .array_expr => |a| {
+            for (a.elements) |el| {
+                if (el) |e| try transformExprContainers(arena, alloc, cfg, e, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            }
+        },
+        .template_lit => |t| {
+            for (t.exprs) |e| try transformExprContainers(arena, alloc, cfg, e, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .tagged_template => |t| {
+            try transformExprContainers(arena, alloc, cfg, t.tag, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            try transformExprContainers(arena, alloc, cfg, t.quasi, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .spread_elem => |s| try transformExprContainers(arena, alloc, cfg, s.argument, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .yield_expr => |y| {
+            if (y.argument) |a| try transformExprContainers(arena, alloc, cfg, a, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .await_expr => |a| try transformExprContainers(arena, alloc, cfg, a.argument, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .ts_as_expr => |e| try transformExprContainers(arena, alloc, cfg, e.expr, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .ts_satisfies => |e| try transformExprContainers(arena, alloc, cfg, e.expr, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .ts_non_null => |e| try transformExprContainers(arena, alloc, cfg, e.expr, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .ts_instantiation => |e| try transformExprContainers(arena, alloc, cfg, e.expr, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .ts_type_assert => |e| try transformExprContainers(arena, alloc, cfg, e.expr, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .assign_pat => |p| {
+            try transformExprContainers(arena, alloc, cfg, p.left, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            try transformExprContainers(arena, alloc, cfg, p.right, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .rest_elem => |r| try transformExprContainers(arena, alloc, cfg, r.argument, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+        .jsx_element => |e| {
+            for (e.opening.attrs) |attr| switch (attr) {
+                .named => |kv| {
+                    if (kv.value) |v| try transformExprContainers(arena, alloc, cfg, v, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+                },
+                .spread => |sv| try transformExprContainers(arena, alloc, cfg, sv, needs_decorate_helper, needs_metadata_helper, needs_param_helper),
+            };
+            for (e.children) |child| try transformExprContainers(arena, alloc, cfg, child, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .jsx_fragment => |f| {
+            for (f.children) |child| try transformExprContainers(arena, alloc, cfg, child, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        .jsx_expr_container => |c| {
+            if (c.expr) |e| try transformExprContainers(arena, alloc, cfg, e, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        },
+        else => {},
     }
 }
 
@@ -251,7 +508,7 @@ fn handleDecoratedClass(
     needs_decorate_helper: *bool,
     needs_metadata_helper: *bool,
     needs_param_helper: *bool,
-) !void {
+) anyerror!void {
     var member_infos = try captureMemberInfos(arena, alloc, class);
     defer member_infos.deinit(alloc);
 
@@ -297,7 +554,7 @@ fn handleDecoratedExportClass(
     needs_decorate_helper: *bool,
     needs_metadata_helper: *bool,
     needs_param_helper: *bool,
-) !void {
+) anyerror!void {
     var member_infos = try captureMemberInfos(arena, alloc, class);
     defer member_infos.deinit(alloc);
 
@@ -343,7 +600,7 @@ fn handleDecoratedExportDefaultClass(
     needs_decorate_helper: *bool,
     needs_metadata_helper: *bool,
     needs_param_helper: *bool,
-) !void {
+) anyerror!void {
     var member_infos = try captureMemberInfos(arena, alloc, class);
     defer member_infos.deinit(alloc);
 
@@ -496,7 +753,7 @@ fn emitMemberDecorateStmts(
     needs_decorate_helper: *bool,
     needs_metadata_helper: *bool,
     needs_param_helper: *bool,
-) !void {
+) anyerror!void {
     if (!cfg.legacy) return;
 
     for (member_infos) |info| {
@@ -584,7 +841,7 @@ fn buildConstructorParamDecoratorCalls(
     alloc: std.mem.Allocator,
     class: ast.ClassDecl,
     needs_param_helper: *bool,
-) ![]NodeId {
+) anyerror![]NodeId {
     for (class.body) |member| {
         if (member.kind != .constructor) continue;
         const v = member.value orelse continue;

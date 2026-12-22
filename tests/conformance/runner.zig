@@ -6,12 +6,9 @@
 //! Suites (matching fetch_conformance.sh layout):
 //!   all | ts | typescript | test262 | tc39 | babel
 //!
-//! NOTE: full syntactic conformance requires the `parser` package. The
-//! `src/parser/` package in this tree is incomplete (no `mod.zig` /
-//! `types.zig` / `statements.zig` / ...), so this runner currently performs
-//! a *syntactic smoke conformance*: every fixture source file is tokenized
-//! to EOF without crashing and `invalid` tokens are reported. See the
-//! printed notice at the end.
+//! NOTE: this is smoke conformance: every fixture is lexed to EOF without
+//! crashing (invalid tokens reported), and with `--parse` also parsed
+//! (diagnostics counted as failures). It does not verify AST shapes.
 const std = @import("std");
 const Lexer = @import("lexer").Lexer;
 const Parser = @import("parser").Parser;
@@ -93,7 +90,7 @@ fn printUsage() void {
         \\Conformance runner
         \\
         \\Usage: conformance [--suite all|ts|typescript|test262|tc39|babel]
-        \\                   [--fixtures DIR] [--verbose]
+        \\                   [--fixtures DIR] [--verbose] [--parse]
         \\
         \\Fetch fixtures first: ./fetch_conformance.sh --force
         \\
@@ -141,13 +138,20 @@ fn tokenize(src: []const u8) TokenizeOutcome {
     }
     return out;
 }
-fn parseOk(src: []const u8) bool {
+fn parseOk(src: []const u8, filename: []const u8) bool {
     var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var diags = @import("diagnostics").DiagnosticList{};
     var node_arena = ast.Arena.init(a);
-    var p = Parser.init(src, "f", &node_arena, a, &diags, .{});
+    const is_ts = std.mem.endsWith(u8, filename, ".ts") or std.mem.endsWith(u8, filename, ".tsx") or
+        std.mem.endsWith(u8, filename, ".mts") or std.mem.endsWith(u8, filename, ".cts");
+    const is_jsx = std.mem.endsWith(u8, filename, ".tsx") or std.mem.endsWith(u8, filename, ".jsx");
+    var p = Parser.init(src, filename, &node_arena, a, &diags, .{
+        .typescript = is_ts,
+        .jsx = is_jsx,
+        .decorators = true,
+    });
     const prog = p.parseProgram() catch return false;
     _ = prog;
     if (diags.hasErrors()) return false;
@@ -197,7 +201,7 @@ fn runOnTree(io: std.Io, alloc: std.mem.Allocator, root: []const u8, verbose: bo
             if (verbose) std.debug.print("  FAIL {s} (no progress)\n", .{full});
         }
         if (do_parse) {
-            if (parseOk(src)) {
+            if (parseOk(src, full)) {
                 stats.parse_passed += 1;
             } else {
                 stats.parse_failed += 1;
@@ -253,10 +257,11 @@ pub fn main(init: std.process.Init) !void {
 
     std.debug.print(
         \\
-        \\NOTE: full syntactic conformance requires the `parser` package, which is
-        \\incomplete in this tree (src/parser/ is missing types.zig/statements.zig/...
-        \\and mod.zig cannot build). This runner performs lexer-level syntactic
-        \\smoke conformance only; it does not verify parsing or type errors.
+        \\NOTE: this is smoke conformance: every fixture is lexed to EOF
+        \\without crashing, and with --parse also parsed (diagnostics count
+        \\as failures). It does not verify AST shapes or type errors; the
+        \\parser is a focused subset, so parse failures on advanced syntax
+        \\are expected and reported, not hidden.
         \\
     , .{});
 
