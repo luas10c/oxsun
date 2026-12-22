@@ -18,17 +18,20 @@ const CrossModuleEnumRef = struct {
     member_name: []const u8,
 };
 
-pub fn stripTypes(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
+pub fn stripTypes(arena: *ast.Arena, alloc: std.mem.Allocator) !bool {
     return stripTypesImpl(arena, alloc, false);
 }
 
 /// stripTypes with `using` lowering fused into the same node pass
 /// (previously a separate full-arena scan in the pipeline).
-pub fn stripTypesAndLowerUsing(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
+/// Returns whether any JSX nodes were seen, so the pipeline can skip
+/// the JSX pass's own prescan in the common (parser-lowered) case.
+pub fn stripTypesAndLowerUsing(arena: *ast.Arena, alloc: std.mem.Allocator) !bool {
     return stripTypesImpl(arena, alloc, true);
 }
 
-fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool) !void {
+fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool) !bool {
+    var has_jsx_nodes = false;
     var const_enums = std.StringHashMapUnmanaged(ConstEnumInfo){};
     var cross_module_refs = std.ArrayListUnmanaged(CrossModuleEnumRef).empty;
     defer {
@@ -47,6 +50,10 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
     var i: u32 = 0;
     while (i < arena.nodes.items.len) : (i += 1) {
         const node = arena.getMut(i);
+        switch (node.*) {
+            .jsx_element, .jsx_fragment, .jsx_expr_container, .jsx_text => has_jsx_nodes = true,
+            else => {},
+        }
         switch (node.*) {
             .ts_interface, .ts_type_alias, .raw_decl => {
                 node.* = .{ .empty_stmt = .{ .span = node.span() } };
@@ -185,6 +192,7 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
         }
     }
     if (lower_using) try lowerUsingBodies(arena, alloc);
+    return has_jsx_nodes;
 }
 
 fn collectConstEnums(

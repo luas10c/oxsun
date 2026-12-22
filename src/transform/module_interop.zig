@@ -393,13 +393,24 @@ fn rewriteNodeInteropExport(
             var default_local: ?NodeId = null;
             var pattern_specs = std.ArrayListUnmanaged(ast.ExportSpecifier).empty;
             defer pattern_specs.deinit(alloc);
+            var out_specs = std.ArrayListUnmanaged(ast.ExportSpecifier).empty;
+            defer out_specs.deinit(alloc);
 
             for (named.specifiers) |spec| {
                 const local_name = arena.get(spec.local).ident.name;
                 if (std.mem.eql(u8, local_name, "default")) {
-                    default_local = spec.local;
+                    // `export { default as X }`: bind X (the exported name),
+                    // never emit `const default = ...` (SyntaxError).
+                    default_local = spec.exported;
+                    try out_specs.append(alloc, .{
+                        .local = spec.exported,
+                        .exported = spec.exported,
+                        .is_type_only = spec.is_type_only,
+                        .span = spec.span,
+                    });
                 } else {
                     try pattern_specs.append(alloc, spec);
+                    try out_specs.append(alloc, spec);
                 }
             }
 
@@ -415,7 +426,7 @@ fn rewriteNodeInteropExport(
 
             try stmts.append(alloc, try arena.push(.{ .export_decl = .{
                 .kind = .{ .named = .{
-                    .specifiers = named.specifiers,
+                    .specifiers = try out_specs.toOwnedSlice(alloc),
                     .source = null,
                     .is_type_only = false,
                 } },
@@ -721,8 +732,10 @@ fn pathKind(path: []const u8, io: std.Io) !PathKind {
 }
 
 fn readTextFile(path: []const u8, io: std.Io, alloc: std.mem.Allocator) !?[]u8 {
-    return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .unlimited) catch |err| switch (err) {
-        error.FileNotFound, error.IsDir => null,
+    // Bounded read: interop probes dependency files that must not be
+    // materialized without limit (previously .unlimited).
+    return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, std.Io.Limit.limited(16 * 1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound, error.IsDir, error.StreamTooLong => null,
         else => return err,
     };
 }
@@ -730,7 +743,9 @@ fn readTextFile(path: []const u8, io: std.Io, alloc: std.mem.Allocator) !?[]u8 {
 fn readJsonFile(path: []const u8, io: std.Io, alloc: std.mem.Allocator) !?std.json.Parsed(std.json.Value) {
     const content = (try readTextFile(path, io, alloc)) orelse return null;
     defer alloc.free(content);
-    return try json5.parse(content, alloc);
+    // A malformed package.json in some dependency must not fail the whole
+    // compile: treat it as absent and fall back to index resolution.
+    return json5.parse(content, alloc) catch return null;
 }
 
 fn resolveDirectoryEntryPath(dir_path: []const u8, io: std.Io, alloc: std.mem.Allocator) !?[]u8 {
@@ -739,6 +754,47 @@ fn resolveDirectoryEntryPath(dir_path: []const u8, io: std.Io, alloc: std.mem.Al
     if (try readJsonFile(package_json_path, io, alloc)) |parsed| {
         defer parsed.deinit();
         if (parsed.value == .object) {
+            // Modern packages declare entries via "exports" (which Node
+            // prioritizes over "main"): string form, "." string, or
+            // conditional "." object (import/default/require).
+            if (parsed.value.object.get("exports")) |exports_value| {
+                var candidates: [4]?[]const u8 = .{ null, null, null, null };
+                var n_candidates: usize = 0;
+                const add_candidate = struct {
+                    fn f(list: *[4]?[]const u8, n: *usize, v: std.json.Value) void {
+                        if (v == .string and n.* < 4) {
+                            list[n.*] = v.string;
+                            n.* += 1;
+                        }
+                    }
+                }.f;
+                switch (exports_value) {
+                    .string => add_candidate(&candidates, &n_candidates, exports_value),
+                    .object => {
+                        if (exports_value.object.get(".")) |dot| {
+                            add_candidate(&candidates, &n_candidates, dot);
+                            if (dot == .object) {
+                                for ([_][]const u8{ "import", "default", "require" }) |cond| {
+                                    if (dot.object.get(cond)) |cv| add_candidate(&candidates, &n_candidates, cv);
+                                }
+                            }
+                        }
+                    },
+                    else => {},
+                }
+                for (candidates[0..n_candidates]) |cand| {
+                    const rel = cand.?;
+                    var escapes = false;
+                    var seg_it = std.mem.splitScalar(u8, rel, '/');
+                    while (seg_it.next()) |seg| {
+                        if (std.mem.eql(u8, seg, "..")) escapes = true;
+                    }
+                    if (escapes) continue;
+                    const exp_path = try std.fs.path.join(alloc, &.{ dir_path, rel });
+                    if (try pathKind(exp_path, io) == .file) return exp_path;
+                    alloc.free(exp_path);
+                }
+            }
             if (parsed.value.object.get("main")) |main_value| {
                 if (main_value == .string) {
                     const main_path = try std.fs.path.join(alloc, &.{ dir_path, main_value.string });

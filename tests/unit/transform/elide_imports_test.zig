@@ -10,7 +10,7 @@ fn elideAndRender(source: []const u8, alloc: std.mem.Allocator, run_strip: bool)
     var parsed = try util.parseTs(source, alloc);
     defer parsed.deinit();
     try elide.elideTypeOnlyImports(&parsed.arena, parsed.alloc, parsed.program_id);
-    if (run_strip) try strip_types.stripTypes(&parsed.arena, parsed.alloc);
+    if (run_strip) _ = try strip_types.stripTypes(&parsed.arena, parsed.alloc);
     return util.render(&parsed, alloc);
 }
 
@@ -104,7 +104,7 @@ test "import used only as a parameter decorator is kept" {
     );
     defer parsed.deinit();
     try elide.elideTypeOnlyImports(&parsed.arena, parsed.alloc, parsed.program_id);
-    try strip_types.stripTypes(&parsed.arena, parsed.alloc);
+    _ = try strip_types.stripTypes(&parsed.arena, parsed.alloc);
     const out = try util.render(&parsed, alloc);
     defer alloc.free(out);
     // Repo is referenced only by the parameter decorator: eliding it

@@ -8,7 +8,7 @@ const util = @import("../../util.zig");
 fn stripAndRender(source: []const u8, alloc: std.mem.Allocator) ![]const u8 {
     var parsed = try util.parseTs(source, alloc);
     defer parsed.deinit();
-    try strip_types.stripTypes(&parsed.arena, parsed.alloc);
+    _ = try strip_types.stripTypes(&parsed.arena, parsed.alloc);
     return util.render(&parsed, alloc);
 }
 

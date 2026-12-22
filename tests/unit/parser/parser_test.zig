@@ -16,7 +16,7 @@ fn render(source: []const u8, alloc: std.mem.Allocator) ![]const u8 {
 fn stripAndRender(source: []const u8, alloc: std.mem.Allocator) ![]const u8 {
     var parsed = try util.parseTs(source, alloc);
     defer parsed.deinit();
-    try strip_types.stripTypes(&parsed.arena, parsed.alloc);
+    _ = try strip_types.stripTypes(&parsed.arena, parsed.alloc);
     return util.render(&parsed, alloc);
 }
 
@@ -305,7 +305,7 @@ test "angle-bracket assertions are not parsed as JSX in .ts files" {
         .jsx = false,
     });
     defer parsed.deinit();
-    try strip_types.stripTypes(&parsed.arena, parsed.alloc);
+    _ = try strip_types.stripTypes(&parsed.arena, parsed.alloc);
     const out = try util.render(&parsed, alloc);
     defer alloc.free(out);
 

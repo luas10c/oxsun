@@ -45,17 +45,22 @@ pub fn run(
         .emit_metadata = cfg.decorator_metadata,
     }, program_id);
     if (cfg.typescript) try elide.elideTypeOnlyImports(arena, alloc, program_id);
+    var strip_saw_jsx = false;
+    var strip_ran = false;
     if (cfg.typescript) {
         // Fused single pass when both applies (the common case).
+        strip_ran = true;
         if (cfg.target != .esnext) {
-            try strip.stripTypesAndLowerUsing(arena, alloc);
+            strip_saw_jsx = try strip.stripTypesAndLowerUsing(arena, alloc);
         } else {
-            try strip.stripTypes(arena, alloc);
+            strip_saw_jsx = try strip.stripTypes(arena, alloc);
         }
     } else if (cfg.target != .esnext) {
         try strip.lowerUsingDecls(arena, alloc);
     }
-    if (cfg.jsx) try jsx.transformJsx(arena, alloc, cfg.jsx_cfg, program_id);
+    // The parser lowers JSX itself (raw_js), so on the strip path the
+    // JSX pass is a no-op unless strip actually saw jsx_* nodes.
+    if (cfg.jsx and (!strip_ran or strip_saw_jsx)) try jsx.transformJsx(arena, alloc, cfg.jsx_cfg, program_id);
     try resolveAliasesAndPaths(arena, alloc, io, cfg.aliases_cfg, cfg.paths_cfg);
     if (cfg.esmodule_interop) {
         try modules.transformEsmInterop(arena, alloc, io, cfg.src_file, cfg.import_interop, program_id);

@@ -204,6 +204,9 @@ const kw_map = std.StaticStringMap(TokenKind).initComptime(.{
 });
 
 pub fn lookupKeyword(s: []const u8) ?TokenKind {
+    // Longest keyword is 10 chars ("instanceof"/"implements"): skip the
+    // hash for longer identifiers entirely.
+    if (s.len > 10) return null;
     return kw_map.get(s);
 }
 

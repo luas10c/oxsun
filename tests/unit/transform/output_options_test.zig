@@ -12,7 +12,7 @@ const util = @import("../../util.zig");
 fn renderWith(source: []const u8, alloc: std.mem.Allocator, opts: codegen.CodegenOptions) !struct { code: []const u8, map: ?[]const u8 } {
     var parsed = try util.parseTs(source, alloc);
     defer parsed.deinit();
-    try strip_types.stripTypes(&parsed.arena, parsed.alloc);
+    _ = try strip_types.stripTypes(&parsed.arena, parsed.alloc);
 
     var tmp = std.heap.ArenaAllocator.init(alloc);
     defer tmp.deinit();

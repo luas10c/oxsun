@@ -324,14 +324,15 @@ pub const Codegen = struct {
     }
 
     fn advanceGenerated(self: *Codegen, text: []const u8) void {
-        for (text) |c| {
-            if (c == '\n') {
-                self.gen_line += 1;
-                self.gen_col = 0;
-            } else {
-                self.gen_col += 1;
-            }
+        // Segment counting instead of per-byte: same line/col result.
+        const newlines = std.mem.count(u8, text, "\n");
+        if (newlines == 0) {
+            self.gen_col += @intCast(text.len);
+            return;
         }
+        self.gen_line += @intCast(newlines);
+        const last = std.mem.lastIndexOfScalar(u8, text, '\n').?;
+        self.gen_col = @intCast(text.len - last - 1);
     }
 
     fn recordNodeMapping(self: *Codegen, node: *const ast.Node) !void {
