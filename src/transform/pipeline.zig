@@ -61,10 +61,15 @@ pub fn run(
     // The parser lowers JSX itself (raw_js), so on the strip path the
     // JSX pass is a no-op unless strip actually saw jsx_* nodes.
     if (cfg.jsx and (!strip_ran or strip_saw_jsx)) try jsx.transformJsx(arena, alloc, cfg.jsx_cfg, program_id);
-    try resolveAliasesAndPaths(arena, alloc, io, cfg.aliases_cfg, cfg.paths_cfg);
+    // Interop must run before alias/path rewriting: that rewrite turns
+    // bare specifiers into relative file paths, and the interop pass
+    // only considers bare package specifiers — running it afterwards
+    // silently skipped every resolvable CJS dependency, leaving named
+    // imports that throw at runtime under Node ESM.
     if (cfg.esmodule_interop) {
         try modules.transformEsmInterop(arena, alloc, io, cfg.src_file, cfg.import_interop, program_id);
     }
+    try resolveAliasesAndPaths(arena, alloc, io, cfg.aliases_cfg, cfg.paths_cfg);
     if (cfg.remove_comments) try removeCommentNodes(arena, alloc, program_id);
 }
 

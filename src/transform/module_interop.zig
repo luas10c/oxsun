@@ -7,7 +7,7 @@ const json5 = @import("./json5.zig");
 const Span = lexer.token.Span;
 const NodeId = ast.NodeId;
 
-pub const ImportInterop = enum { node, none };
+pub const ImportInterop = enum { node, none, esm };
 
 fn hasEsModuleFlag(code: []const u8) bool {
     if (std.mem.indexOf(u8, code, "Object.defineProperty(exports, \"__esModule\", { value: true })") != null) return true;
@@ -40,7 +40,28 @@ pub const CjsScanResult = struct {
     has_esmodule_flag: bool,
     has_named_exports: bool,
     has_require_calls: bool,
+    has_esm_syntax: bool = false,
 };
+
+/// Heuristic ESM detection: top-level `export`/`import` statements.
+/// CJS files only mention these inside strings, which at worst makes
+/// us leave the import untouched (the safe outcome).
+fn hasEsmSyntax(code: []const u8) bool {
+    var i: usize = 0;
+    while (i < code.len) {
+        if (std.mem.startsWith(u8, code[i..], "export ") or
+            std.mem.startsWith(u8, code[i..], "export{") or
+            std.mem.startsWith(u8, code[i..], "export*") or
+            std.mem.startsWith(u8, code[i..], "import ") or
+            std.mem.startsWith(u8, code[i..], "import{") or
+            std.mem.startsWith(u8, code[i..], "import*"))
+        {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
 
 /// Detects `require()` calls in CJS code that should be converted to `import()`.
 fn hasRequireCalls(code: []const u8) bool {
@@ -80,6 +101,7 @@ pub const CjsScanner = struct {
                 .has_esmodule_flag = false,
                 .has_named_exports = false,
                 .has_require_calls = false,
+                .has_esm_syntax = std.mem.endsWith(u8, path, ".mjs"),
             };
         };
         defer self.alloc.free(code);
@@ -88,6 +110,7 @@ pub const CjsScanner = struct {
             .has_esmodule_flag = hasEsModuleFlag(code),
             .has_named_exports = hasNamedExports(code),
             .has_require_calls = hasRequireCalls(code),
+            .has_esm_syntax = std.mem.endsWith(u8, path, ".mjs") or hasEsmSyntax(code),
         };
 
         const path_dup = try self.alloc.dupe(u8, path);
@@ -130,6 +153,7 @@ pub fn transformEsmInterop(
     const original_body = arena.get(program_id).program.body;
     var new_body = std.ArrayListUnmanaged(NodeId).empty;
     var needs_node_interop_helpers = false;
+    var needs_star_helper = false;
 
     for (original_body) |stmt_id| {
         const node = arena.get(stmt_id);
@@ -138,6 +162,12 @@ pub fn transformEsmInterop(
                 const rewritten = try rewriteEsmInteropImport(arena, alloc, io, src_file, stmt_id, imp, mode, &scanner);
                 if (rewritten) |stmts| {
                     if (try importUsesNodeInterop(arena, io, src_file, imp, mode, alloc, &scanner)) needs_node_interop_helpers = true;
+                    for (imp.specifiers) |spec| {
+                        if (spec.kind == .namespace) {
+                            needs_node_interop_helpers = true;
+                            needs_star_helper = true;
+                        }
+                    }
                     try new_body.appendSlice(alloc, stmts);
                 } else {
                     try new_body.append(alloc, stmt_id);
@@ -159,7 +189,7 @@ pub fn transformEsmInterop(
     if (needs_node_interop_helpers) {
         const zs = Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
         var final_body = std.ArrayListUnmanaged(NodeId).empty;
-        try final_body.appendSlice(alloc, try buildNodeInteropHelpers(arena, alloc, zs));
+        try final_body.appendSlice(alloc, try buildNodeInteropHelpers(arena, alloc, zs, needs_star_helper));
         try final_body.appendSlice(alloc, new_body.items);
         arena.getMut(program_id).program.body = try final_body.toOwnedSlice(alloc);
         return;
@@ -240,6 +270,7 @@ fn rewriteEsmInteropImport(
     const source_val = arena.get(imp.source).str_lit.value;
     if (!isBarePackageSpecifier(source_val)) return null;
     const resolved_mode = try resolveImportInterop(source_val, io, src_file, mode, alloc, scanner);
+    if (resolved_mode == .esm) return null;
 
     var has_named = false;
     var has_namespace = false;
@@ -252,7 +283,21 @@ fn rewriteEsmInteropImport(
         }
     }
 
-    if (!has_named or has_namespace) return null;
+    if (has_namespace) {
+        // Namespace import of a CJS package: Node's ESM namespace has
+        // `default` = module.exports always and only lexer-detected
+        // named props, which breaks opaque packages and __esModule
+        // packages. __importStar(require(...)) matches TS semantics
+        // for both. Only when interop is active for this specifier
+        // (node mode, or a detected CJS package).
+        if (resolved_mode == .node) return rewriteNodeInteropNamespaceImport(arena, alloc, imp);
+        if (try scanHasEsModuleFlag(source_val, io, src_file, alloc, scanner)) {
+            return rewriteNodeInteropNamespaceImport(arena, alloc, imp);
+        }
+        return null;
+    }
+
+    if (!has_named) return null;
 
     if (resolved_mode == .node) return rewriteNodeInteropImport(arena, alloc, imp);
 
@@ -261,13 +306,20 @@ fn rewriteEsmInteropImport(
 
     const base_local = default_local.?;
 
+    // __esModule packages: TS default-import semantics unwrap
+    // `exports.default`; Node's ESM default binding is the whole
+    // module.exports. Import into a temp and unwrap via a conditional
+    // so the user binding gets TS semantics.
+    const unwrap = try scanHasEsModuleFlag(source_val, io, src_file, alloc, scanner);
+    const whole_local = if (unwrap) try makeInteropLocal(arena, alloc, source_val, imp.span) else base_local;
+
     var import_specs = try alloc.alloc(ast.ImportSpecifier, 1);
     import_specs[0] = .{
         .kind = .default,
-        .local = base_local,
+        .local = whole_local,
         .imported = null,
         .is_type_only = false,
-        .span = arena.get(base_local).span(),
+        .span = arena.get(whole_local).span(),
     };
 
     var stmts = std.ArrayListUnmanaged(NodeId).empty;
@@ -279,15 +331,19 @@ fn rewriteEsmInteropImport(
         .span = imp.span,
     } }));
 
+    if (unwrap) {
+        try stmts.append(alloc, try buildConst(arena, alloc, base_local, try buildEsModuleDefaultUnwrap(arena, whole_local, imp.span), imp.span));
+    }
+
     for (imp.specifiers) |spec| {
         if (spec.kind != .named) continue;
 
         const imported_name = if (spec.imported) |im| arena.get(im).ident.name else arena.get(spec.local).ident.name;
         const init = if (std.mem.eql(u8, imported_name, "default"))
-            base_local
+            (if (unwrap) try buildEsModuleDefaultUnwrap(arena, whole_local, spec.span) else whole_local)
         else
             try arena.push(.{ .member_expr = .{
-                .object = base_local,
+                .object = whole_local,
                 .prop = try arena.push(.{ .ident = .{ .name = imported_name, .span = spec.span } }),
                 .computed = false,
                 .optional = false,
@@ -338,6 +394,44 @@ fn shouldRewriteExportSourceForNodeInterop(
 ) !bool {
     if (!isBarePackageSpecifier(source_val)) return false;
     return try resolveImportInterop(source_val, io, src_file, mode, alloc, scanner) == .node;
+}
+
+fn scanHasEsModuleFlag(specifier: []const u8, io: std.Io, src_file: []const u8, alloc: std.mem.Allocator, scanner: *CjsScanner) !bool {
+    const module_path = try resolvePackageEntryPath(specifier, io, src_file, alloc) orelse return false;
+    defer alloc.free(module_path);
+    return (try scanner.scan(module_path, io)).has_esmodule_flag;
+}
+
+/// `whole && whole.__esModule ? whole.default : whole` — the
+/// __importDefault unwrap inline (no helper needed).
+fn buildEsModuleDefaultUnwrap(arena: *ast.Arena, whole: NodeId, span: Span) !NodeId {
+    const esm_prop = try arena.push(.{ .ident = .{ .name = "__esModule", .span = span } });
+    const esm_member = try arena.push(.{ .member_expr = .{ .object = whole, .prop = esm_prop, .computed = false, .optional = false, .span = span } });
+    const cond = try arena.push(.{ .binary_expr = .{ .op = .amp2, .left = whole, .right = esm_member, .span = span } });
+    const def_prop = try arena.push(.{ .ident = .{ .name = "default", .span = span } });
+    const def_member = try arena.push(.{ .member_expr = .{ .object = whole, .prop = def_prop, .computed = false, .optional = false, .span = span } });
+    return arena.push(.{ .cond_expr = .{ .cond = cond, .consequent = def_member, .alternate = whole, .span = span } });
+}
+
+fn rewriteNodeInteropNamespaceImport(arena: *ast.Arena, alloc: std.mem.Allocator, imp: ast.ImportDecl) !?[]NodeId {
+    var local: ?NodeId = null;
+    for (imp.specifiers) |spec| {
+        if (spec.kind != .namespace) return null;
+        local = spec.local;
+    }
+    const ns_local = local orelse return null;
+
+    const require_ident = try makeNodeRequireIdent(arena, imp.span);
+    const require_call = try buildNamedRequireCall(arena, alloc, require_ident, imp.source, imp.span);
+    const star_ident = try arena.push(.{ .ident = .{ .name = "__importStar", .span = imp.span } });
+    var args = try alloc.alloc(ast.Argument, 1);
+    args[0] = .{ .expr = require_call, .spread = false };
+    const star_call = try arena.push(.{ .call_expr = .{ .callee = star_ident, .type_args = &.{}, .args = args, .optional = false, .span = imp.span } });
+
+    var stmts = std.ArrayListUnmanaged(NodeId).empty;
+    try stmts.append(alloc, try buildConst(arena, alloc, ns_local, star_call, imp.span));
+    const owned = try stmts.toOwnedSlice(alloc);
+    return owned;
 }
 
 fn rewriteNodeInteropImport(arena: *ast.Arena, alloc: std.mem.Allocator, imp: ast.ImportDecl) !?[]NodeId {
@@ -466,7 +560,7 @@ fn rewriteNodeInteropExport(
     }
 }
 
-fn buildNodeInteropHelpers(arena: *ast.Arena, alloc: std.mem.Allocator, span: Span) ![]NodeId {
+fn buildNodeInteropHelpers(arena: *ast.Arena, alloc: std.mem.Allocator, span: Span, include_star_helper: bool) ![]NodeId {
     const create_require_imported = try arena.push(.{ .ident = .{ .name = "createRequire", .span = span } });
     const create_require_local = try arena.push(.{ .ident = .{ .name = "createRequire", .span = span } });
     const module_source = try arena.push(.{ .str_lit = .{ .raw = "\"node:module\"", .value = "node:module", .span = span } });
@@ -488,16 +582,24 @@ fn buildNodeInteropHelpers(arena: *ast.Arena, alloc: std.mem.Allocator, span: Sp
         .span = span,
     } });
 
+    // createRequire expects a filename/URL, not a directory: passing
+    // import.meta.dirname makes relative requires resolve against the
+    // parent of the output directory. import.meta.url is correct
+    // (codegen prints a bare import_meta node without `.url`).
     const import_meta = try arena.push(.{ .import_meta = .{ .span = span } });
-    const dirname_ident = try arena.push(.{ .ident = .{ .name = "dirname", .span = span } });
-    const import_meta_dirname = try arena.push(.{ .member_expr = .{ .object = import_meta, .prop = dirname_ident, .computed = false, .optional = false, .span = span } });
+    const url_ident = try arena.push(.{ .ident = .{ .name = "url", .span = span } });
+    const import_meta_url = try arena.push(.{ .member_expr = .{ .object = import_meta, .prop = url_ident, .computed = false, .optional = false, .span = span } });
 
     var args = try alloc.alloc(ast.Argument, 1);
-    args[0] = .{ .expr = import_meta_dirname, .spread = false };
+    args[0] = .{ .expr = import_meta_url, .spread = false };
     const create_require_call = try arena.push(.{ .call_expr = .{ .callee = create_require_imported, .type_args = &.{}, .args = args, .optional = false, .span = span } });
     const require_ident = try makeNodeRequireIdent(arena, span);
     const require_decl = try buildConst(arena, alloc, require_ident, create_require_call, span);
 
+    if (include_star_helper) {
+        const star_helper = try arena.push(.{ .raw_js = .{ .code = IMPORT_STAR_HELPER, .span = span } });
+        return alloc.dupe(NodeId, &.{ import_decl, require_decl, star_helper });
+    }
     return alloc.dupe(NodeId, &.{ import_decl, require_decl });
 }
 
@@ -574,6 +676,7 @@ fn resolveImportInterop(specifier: []const u8, io: std.Io, src_file: []const u8,
     const module_path = try resolvePackageEntryPath(specifier, io, src_file, alloc) orelse return .none;
     defer alloc.free(module_path);
     const result = try scanner.scan(module_path, io);
+    if (result.has_esm_syntax) return .esm;
     if (result.has_esmodule_flag or result.has_named_exports) return .none;
     return configured;
 }
@@ -642,6 +745,36 @@ fn packageSubpath(specifier: []const u8, alloc: std.mem.Allocator) ![]const u8 {
     return std.fmt.allocPrint(alloc, ".{s}", .{specifier[pkg.len..]});
 }
 
+/// Resolve the "." entry of a package.json `exports` field (string
+/// shorthand, direct string, or a conditions object). Returns alloc'd
+/// path or null when no existing file matches.
+fn resolveExportsDot(exports_value: std.json.Value, package_dir: []const u8, io: std.Io, alloc: std.mem.Allocator) !?[]u8 {
+    const dot: ?[]const u8 = switch (exports_value) {
+        .string => exports_value.string,
+        .object => blk: {
+            const entry = exports_value.object.get(".") orelse break :blk null;
+            switch (entry) {
+                .string => break :blk entry.string,
+                .object => {
+                    for ([_][]const u8{ "import", "default", "node", "require" }) |cond| {
+                        if (entry.object.get(cond)) |cv| {
+                            if (cv == .string) break :blk cv.string;
+                        }
+                    }
+                    break :blk null;
+                },
+                else => break :blk null,
+            }
+        },
+        else => null,
+    };
+    const target = dot orelse return null;
+    const entry_path = try std.fs.path.join(alloc, &.{ package_dir, target });
+    if (try pathExists(entry_path, io)) return entry_path;
+    alloc.free(entry_path);
+    return null;
+}
+
 fn resolvePackageEntryPath(specifier: []const u8, io: std.Io, src_file: []const u8, alloc: std.mem.Allocator) !?[]const u8 {
     const package_name = packageName(specifier);
     const subpath = try packageSubpath(specifier, alloc);
@@ -678,6 +811,12 @@ fn resolvePackageEntryPath(specifier: []const u8, io: std.Io, src_file: []const 
     if (try readJsonFile(package_json_path, io, alloc)) |parsed| {
         defer parsed.deinit();
         if (parsed.value == .object) {
+            // `exports` takes precedence over `main` in Node resolution;
+            // without it, exports-only packages resolved to null here and
+            // were misclassified by the interop scan below.
+            if (parsed.value.object.get("exports")) |exports_value| {
+                if (try resolveExportsDot(exports_value, package_dir, io, alloc)) |entry| return entry;
+            }
             if (parsed.value.object.get("main")) |main_value| {
                 if (main_value == .string) {
                     const main_path = try std.fs.path.join(alloc, &.{ package_dir, main_value.string });

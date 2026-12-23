@@ -109,6 +109,102 @@ test "CjsScanner detects __esModule marker and named exports" {
     try testing.expect(again.has_named_exports == flagged.has_named_exports);
 }
 
+fn writePkg(tmp: *std.testing.TmpDir, io: std.Io, alloc: std.mem.Allocator, pkg: []const u8, files: []const struct { path: []const u8, data: []const u8 }) !void {
+    for (files) |f| {
+        const full = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ pkg, f.path });
+        defer alloc.free(full);
+        const slash = std.mem.lastIndexOfScalar(u8, full, '/').?;
+        try tmp.dir.createDirPath(io, full[0..slash]);
+        try tmp.dir.writeFile(io, .{ .sub_path = full, .data = f.data });
+    }
+}
+
+/// Parse + run the interop pass with src_file inside the tmp tree so
+/// package resolution walks the tmp node_modules.
+fn interopWithTmpPkg(tmp: *std.testing.TmpDir, alloc: std.mem.Allocator, source: []const u8) ![]const u8 {
+    var parsed = try util.parseTs(source, alloc);
+    defer parsed.deinit();
+
+    var threaded = std.Io.Threaded.init(alloc, .{});
+    defer threaded.deinit();
+
+    const src_file = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/src/main.ts", .{tmp.sub_path});
+    defer alloc.free(src_file);
+    try module_interop.transformEsmInterop(&parsed.arena, parsed.alloc, threaded.io(), src_file, .node, parsed.program_id);
+    return util.render(&parsed, alloc);
+}
+
+test "opaque CJS named import rewrites to require destructure" {
+    const alloc = testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try writePkg(&tmp, io, alloc, "node_modules/cjs-pkg", &.{
+        .{ .path = "package.json", .data = "{\"main\":\"index.js\"}" },
+        .{ .path = "index.js", .data = "module.exports = { foo: 1 };\n" },
+    });
+
+    const out = try interopWithTmpPkg(&tmp, alloc, "import { foo } from \"cjs-pkg\";\nconsole.log(foo);");
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "createRequire(import.meta.url)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "require(\"cjs-pkg\")") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const { foo }") != null);
+}
+
+test "__esModule default import unwraps exports.default" {
+    const alloc = testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try writePkg(&tmp, io, alloc, "node_modules/tsc-pkg", &.{
+        .{ .path = "package.json", .data = "{\"main\":\"index.js\"}" },
+        .{ .path = "index.js", .data = "Object.defineProperty(exports, \"__esModule\", { value: true });\nexports.foo = 2;\nexports.default = 3;\n" },
+    });
+
+    const out = try interopWithTmpPkg(&tmp, alloc, "import dflt, { foo } from \"tsc-pkg\";\nconsole.log(dflt, foo);");
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "__esModule") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const dflt =") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const foo =") != null);
+}
+
+test "namespace import of CJS rewrites through __importStar" {
+    const alloc = testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try writePkg(&tmp, io, alloc, "node_modules/cjs-pkg", &.{
+        .{ .path = "package.json", .data = "{\"main\":\"index.js\"}" },
+        .{ .path = "index.js", .data = "module.exports = { foo: 1 };\n" },
+    });
+
+    const out = try interopWithTmpPkg(&tmp, alloc, "import * as ns from \"cjs-pkg\";\nconsole.log(ns.foo);");
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "__importStar(require(") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "var __importStar") != null);
+}
+
+test "ESM package imports are left untouched by interop" {
+    const alloc = testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try writePkg(&tmp, io, alloc, "node_modules/esm-pkg", &.{
+        .{ .path = "package.json", .data = "{\"type\":\"module\",\"exports\":{\".\":\"./entry.js\"}}" },
+        .{ .path = "entry.js", .data = "export const bar = 4; export default 5;\n" },
+    });
+
+    const out = try interopWithTmpPkg(&tmp, alloc, "import dflt, { bar } from \"esm-pkg\";\nconsole.log(dflt, bar);");
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "require(") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "createRequire") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "import dflt, { bar } from \"esm-pkg\";") != null);
+}
+
 test "CjsScanner reports a missing file without failing" {
     const alloc = testing.allocator;
     var scanner = module_interop.CjsScanner.init(alloc);
