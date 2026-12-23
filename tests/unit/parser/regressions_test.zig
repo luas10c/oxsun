@@ -574,6 +574,31 @@ test "as const in conditional branches parses" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "import specifier named type parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("import { type, as, something } from \"./e.js\";\nconsole.log(type, as, something);\nimport { type Foo } from \"./t.js\";\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "{ type, as, something }") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "static public generic method named public parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class Outer { static public<T>() {} public m() {} }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "static public()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "m()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "method signature without semicolon does not swallow index signature" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class C {\n    hasOwnProperty(objectId: number): boolean\n    [objectId: number]: string[]\n    m() {}\n}\ntype K<T> = T extends string ? T[string] : number;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "m()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

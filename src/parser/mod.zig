@@ -401,8 +401,11 @@ pub const Parser = struct {
                 while (self.cur.kind != .rbrace and self.cur.kind != .eof) {
                     var spec_type_only = false;
                     if (self.cur.kind == .kw_type) {
-                        spec_type_only = true;
-                        self.advance();
+                        const next = self.lx.peek().kind;
+                        if (next != .comma and next != .rbrace and next != .kw_as and next != .eof) {
+                            spec_type_only = true;
+                            self.advance();
+                        }
                     }
                     var local: @import("ast").NodeId = 0;
                     if (self.cur.kind == .ident or self.cur.kind == .string) {
@@ -1059,8 +1062,14 @@ pub const Parser = struct {
         while (self.cur.kind != .rbrace and self.cur.kind != .eof) {
             var spec_type_only = base_type_only;
             if (self.cur.kind == .kw_type) {
-                spec_type_only = true;
-                self.advance();
+                // `type` is the inline type-only modifier only when a
+                // specifier name follows; `{ type }` / `{ type as X }`
+                // import the binding literally named `type`.
+                const next = self.lx.peek().kind;
+                if (next != .comma and next != .rbrace and next != .kw_as and next != .eof) {
+                    spec_type_only = true;
+                    self.advance();
+                }
             }
             // imported name
             var imported: @import("ast").NodeId = 0;
@@ -2043,6 +2052,10 @@ pub const Parser = struct {
                 if (k == .arrow and prev_kind != .rparen) break;
                 if (!expecting_operand and k == .lbrace) break;
                 if (!expecting_operand and isStatementStartKind(k)) break;
+                // A bracket group followed by `:` is the next class
+                // member's index signature, not an indexed-access type
+                // (a conditional `? T[K] : ...` has pending_conditional).
+                if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByColon()) break;
                 if (!expecting_operand and k == .ident and !asserts_mode) break;
             }
             if (k == .template_head) {
@@ -2307,6 +2320,24 @@ pub const Parser = struct {
     /// True when the current `[` group is followed by a token that can
     /// only be a computed member-name continuation (method call,
     /// initializer, type annotation, terminator or body).
+    fn bracketGroupFollowedByColon(self: *Parser) bool {
+        var lx = self.lx;
+        var depth: u32 = 1;
+        var scanned: u32 = 0;
+        while (scanned < 8192) : (scanned += 1) {
+            switch (lx.next().kind) {
+                .lbracket => depth += 1,
+                .rbracket => {
+                    depth -= 1;
+                    if (depth == 0) return lx.next().kind == .colon;
+                },
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
+    }
+
     fn bracketFollowedByMemberEnd(self: *Parser) bool {
         var lx = self.lx;
         var depth: u32 = 1;
@@ -2635,6 +2666,14 @@ pub const Parser = struct {
                     .ident => {
                         const access = accessibilityFromName(self.cur.raw) orelse break;
                         if (!self.nextCanStartMemberName()) break;
+                        // `public`/`private`/`protected` as the member
+                        // name itself: `static public<T>() {}`
+                        if (self.opts.typescript) {
+                            switch (self.lx.peek().kind) {
+                                .lt, .lparen, .eq, .colon, .question => break,
+                                else => {},
+                            }
+                        }
                         accessibility = access;
                         self.advance();
                     },
