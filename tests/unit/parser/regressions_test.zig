@@ -626,6 +626,25 @@ test "UTF-16LE input with BOM is transcoded before parsing" {
     try testing.expect(std.mem.indexOf(u8, result.code, "const x = 1") != null);
 }
 
+test "export default object literal parses as expression" {
+    const alloc = testing.allocator;
+    const out = try renderTs("export default {\n a: \"a\",\n b: \"b\",\n};\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "export default") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "nested JSX inside children container is transformed" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse("const x = <ul>{items.map((c) => (<li key={c}>{c}</li>))}</ul>;\n", alloc, .{ .typescript = true, .jsx = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "<li") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "createElement(\"li\"") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

@@ -361,7 +361,14 @@ pub const Parser = struct {
             }
             if (self.cur.kind == .kw_default) {
                 self.advance();
-                const decl = try self.parseStatement();
+                // `export default { ... }` is an object literal, not a
+                // block: parse it as an expression statement.
+                const decl = if (self.cur.kind == .lbrace) blk: {
+                    const esp = self.cur.span;
+                    const expr = try self.parseAssign();
+                    _ = self.eat(.semicolon);
+                    break :blk try self.arena.push(.{ .expr_stmt = .{ .expr = expr, .span = esp } });
+                } else try self.parseStatement();
                 const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
                 return try self.arena.push(.{ .export_decl = .{ .kind = .{ .default_decl = decl }, .span = sp } });
             }
@@ -3291,7 +3298,7 @@ pub const Parser = struct {
                 obj.appendSlice(self.alloc, "...") catch {};
                 // expr_src currently "...expr"? we started after '{', so expr_src = "...expr"? Actually start after {, so includes "...expr". Need strip leading ...
                 // expr_src starts with "..." already? We did i.*+=1 for {, then start=i (at .). So expr_src = "...expr"? The source has {...expr}; after { is "...expr". So expr_src = "...expr". Good.
-                obj.appendSlice(self.alloc, expr_src) catch {};
+                obj.appendSlice(self.alloc, self.jsxTransformNested(expr_src)) catch {};
                 if (i.* < src.len) i.* += 1; // }
                 continue;
             }
@@ -3326,7 +3333,7 @@ pub const Parser = struct {
                         if (depth > 0) i.* += 1;
                     }
                     const expr_src = src[vstart..i.*];
-                    val = expr_src;
+                    val = self.jsxTransformNested(expr_src);
                     if (i.* < src.len) i.* += 1; // }
                 } else {
                     val = "true";
@@ -3360,6 +3367,43 @@ pub const Parser = struct {
 
     const JsxChildren = struct { text: []const u8, count: usize };
 
+    /// Transform JSX elements appearing inside a captured expression
+    /// (children container, attribute value, spread): `{items.map(x =>
+    /// <li/>)}` previously leaked the inner JSX into the output
+    /// verbatim. String literals are skipped so `"<div>"` stays text.
+    fn jsxTransformNested(self: *Parser, src: []const u8) []const u8 {
+        var out = std.ArrayListUnmanaged(u8).empty;
+        var seg_start: usize = 0;
+        var j: usize = 0;
+        while (j < src.len) {
+            const c = src[j];
+            if (c == '"' or c == '\'' or c == '`') {
+                const q = c;
+                j += 1;
+                while (j < src.len and src[j] != q) {
+                    if (src[j] == '\\' and j + 1 < src.len) j += 1;
+                    j += 1;
+                }
+                if (j < src.len) j += 1;
+                continue;
+            }
+            if (c == '<' and j + 1 < src.len and (std.ascii.isAlphabetic(src[j + 1]) or src[j + 1] == '>' or src[j + 1] == '_')) {
+                var k = j;
+                const el = self.jsxParseElement(src, &k);
+                if (el.len > 0 and k > j) {
+                    out.appendSlice(self.alloc, src[seg_start..j]) catch {};
+                    out.appendSlice(self.alloc, el) catch {};
+                    seg_start = k;
+                    j = k;
+                    continue;
+                }
+            }
+            j += 1;
+        }
+        out.appendSlice(self.alloc, src[seg_start..]) catch {};
+        return out.toOwnedSlice(self.alloc) catch src;
+    }
+
     fn jsxParseChildren(self: *Parser, src: []const u8, i: *usize) JsxChildren {
         var children: std.ArrayListUnmanaged([]const u8) = .empty;
         while (i.* < src.len) {
@@ -3384,7 +3428,7 @@ pub const Parser = struct {
                 }
                 const expr_src = src[start..i.*];
                 if (i.* < src.len) i.* += 1; // }
-                children.append(self.alloc, expr_src) catch {};
+                children.append(self.alloc, self.jsxTransformNested(expr_src)) catch {};
                 continue;
             }
             // text
