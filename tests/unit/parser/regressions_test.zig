@@ -236,6 +236,42 @@ test "function type alias does not leak into JS" {
     try testing.expect(std.mem.indexOf(u8, out, "=>") == null);
 }
 
+test "await is a valid binding name outside async scopes" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function await() {}\nvar await = () => {};\nfunction f(await) { return await }\nconst c = (await) => await;\nlet d = 1;\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "function await()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "var await") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "function f(await)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "return await;") != null);
+}
+
+test "await identifier call and member access parse as references" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function g(await) { await(); return await.x }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "await();") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "await.x") != null);
+}
+
+test "await operator still parses inside async functions" {
+    const alloc = testing.allocator;
+    const out = try renderTs("async function f() { await g(); await (h()); const z = await i }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "await g();") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "await h();") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "await i") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "await as label and break label parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function f() { await: for (;;) { break await } }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "await:") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "break await;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
