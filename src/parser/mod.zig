@@ -1165,7 +1165,11 @@ pub const Parser = struct {
         // `p?: T` in an arrow parameter list reaches here as `?` then
         // `:`; that is the optional-parameter marker, not a conditional
         // (a conditional always has a consequent expression after `?`).
-        if (self.cur.kind == .question and !(self.opts.typescript and self.lx.peek().kind == .colon)) {
+        // Same for `x?=0`, `x?,` and `x?)`.
+        if (self.cur.kind == .question and !(self.opts.typescript and switch (self.lx.peek().kind) {
+            .colon, .eq, .comma, .rparen => true,
+            else => false,
+        })) {
             self.advance();
             const cons = try self.parseAssign();
             try self.expect(.colon);
@@ -1557,6 +1561,15 @@ pub const Parser = struct {
                     self.advance();
                     return self.parseFunctionExpression(true, sp0);
                 }
+                if (self.opts.typescript and self.cur.kind == .lt) {
+                    // Generic async arrow: `async <T>(x: T) => x`.
+                    self.skipTypeParams();
+                    if (self.cur.kind == .lparen and self.parenFollowedByArrow()) {
+                        return self.parseParenExprOrArrow(true, sp0);
+                    }
+                    // Not an arrow after all: `async` is an identifier.
+                    return try self.arena.push(.{ .ident = .{ .name = "async", .span = sp0 } });
+                }
                 if (self.cur.kind == .lparen and self.parenFollowedByArrow()) {
                     return self.parseParenExprOrArrow(true, sp0);
                 }
@@ -1619,7 +1632,14 @@ pub const Parser = struct {
                 .lparen => depth += 1,
                 .rparen => {
                     depth -= 1;
-                    if (depth == 0) return lx.next().kind == .arrow;
+                    if (depth == 0) {
+                        const next = lx.next().kind;
+                        if (next == .arrow) return true;
+                        // `(x): T => ...` return-type annotation: in TS
+                        // a colon after a parenthesized group is only
+                        // valid in arrow position.
+                        return self.opts.typescript and next == .colon;
+                    }
                 },
                 .eof => return false,
                 else => {},
@@ -1650,12 +1670,31 @@ pub const Parser = struct {
                     self.advance();
                     _ = try self.parseAssign();
                 }
-                _ = self.eat(.comma);
-                break;
+                if (!self.eat(.comma)) break;
+                continue;
             }
 
             var item = try self.parseAssign();
+            // `x!:` / `x!?` / `x! = default`: the bang was the definite
+            // assignment marker, not a non-null assertion.
+            if (self.opts.typescript and self.arena.get(item).* == .ts_non_null) {
+                switch (self.cur.kind) {
+                    .colon, .question, .eq, .comma, .rparen => item = self.arena.get(item).ts_non_null.expr,
+                    else => {},
+                }
+            }
             if (self.opts.typescript and self.cur.kind == .question) self.advance();
+            if (self.opts.typescript and self.cur.kind == .eq) {
+                // `(x? = 0)` / `(x?=0)`: default without type annotation.
+                self.advance();
+                const right = try self.parseAssign();
+                item = try self.arena.push(.{ .assign_expr = .{
+                    .op = .eq,
+                    .left = item,
+                    .right = right,
+                    .span = expr_span(self.arena, item),
+                } });
+            }
             if (self.opts.typescript and self.cur.kind == .colon) {
                 self.advance();
                 _ = try self.parseTsType();
@@ -2398,7 +2437,13 @@ pub const Parser = struct {
         var decorators = std.ArrayListUnmanaged(@import("ast").NodeId).empty;
         while (self.cur.kind == .at) {
             self.advance();
-            try decorators.append(self.alloc, try self.parseAssign());
+            // Decorator expressions are LeftHandSideExpressions, not
+            // full binary expressions: parsing with parseUnary prevents
+            // `@g<number> class C {}` from swallowing the class as the
+            // right operand of `>`.
+            try decorators.append(self.alloc, try self.parseUnary());
+            // Instantiation-expression decorator: `@g<number> class`.
+            if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
         }
         return decorators.toOwnedSlice(self.alloc);
     }
@@ -2546,12 +2591,16 @@ pub const Parser = struct {
                 try decorators.append(self.alloc, param_decorators);
                 try access.append(self.alloc, param_access);
                 try readonly.append(self.alloc, param_readonly);
-                break;
+                // Invalid TS (rest must be last) but parses: keep going
+                // after a comma instead of failing the whole file.
+                if (!self.eat(.comma)) break;
+                continue;
             }
 
             const id = try self.parseBindingPattern();
             try ids.append(self.alloc, id);
             var t: ?@import("ast").NodeId = null;
+            if (self.opts.typescript and self.cur.kind == .bang) self.advance();
             if (self.cur.kind == .question) self.advance();
             if (self.cur.kind == .colon and self.opts.typescript) {
                 self.advance();

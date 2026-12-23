@@ -661,6 +661,29 @@ test "arrow parameter shorthand default in object pattern parses" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "optional markers and definite assertions in arrow params parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const f = (x?=0) => 1;\nconst g = (x!: number) => x;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "(x = 0) =>") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "generic async arrow parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const f = async <T>(value: T): Promise<T> => value;\nconst o = { test: async <T = undefined>(v: T) => v };\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "async (value) =>") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "decorator with type arguments parses" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse("{ @g<number> class C {} }\nconst y = 1\n", alloc, .{ .typescript = true, .decorators = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
