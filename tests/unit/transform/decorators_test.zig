@@ -103,6 +103,37 @@ test "decorators before export and export default are accepted" {
     try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
 }
 
+test "legacy decorated class expression lowers via temp binding" {
+    const alloc = testing.allocator;
+    const out = try legacyAndRender("const C = @Dec class { @Log m() {} };", alloc, false);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "let _class = class") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_class.prototype") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const C = _class;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "@Log") == null);
+}
+
+test "legacy decorated members on class expression lower" {
+    const alloc = testing.allocator;
+    const out = try legacyAndRender("const C = class { @Log m() {} };", alloc, false);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "__decorate") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_class.prototype") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "@Log") == null);
+}
+
+test "undecorated class expression is left untouched" {
+    const alloc = testing.allocator;
+    const out = try legacyAndRender("const C = class { m() {} };", alloc, false);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "const C = class") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "__decorate") == null);
+}
+
 test "stage 3 preserve mode keeps decorator syntax" {
     const alloc = testing.allocator;
     const out = try stage3AndRender("@Dec class Foo { @Log method() {} }", alloc);

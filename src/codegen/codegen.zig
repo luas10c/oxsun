@@ -633,6 +633,11 @@ pub const Codegen = struct {
     }
 
     fn genClassExpr(self: *Codegen, c: ast.ClassExpr) !void {
+        for (c.decorators) |decorator| {
+            try self.w("@");
+            try self.gen(decorator);
+            try self.nl();
+        }
         try self.w("class");
         if (c.id) |id| {
             try self.wb(' ');

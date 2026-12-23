@@ -197,6 +197,21 @@ fn transformLegacyBody(
             }
         }
 
+        // --- const C = class {} whose class/members carry decorators ---
+        if (n.* == .var_decl) {
+            if (try handleDecoratedVarClassExpr(arena, alloc, cfg, stmt_id, false, &out, needs_decorate_helper, needs_metadata_helper, needs_param_helper)) continue;
+        }
+        if (n.* == .export_decl) {
+            switch (n.export_decl.kind) {
+                .decl => |inner_id| {
+                    if (arena.get(inner_id).* == .var_decl) {
+                        if (try handleDecoratedVarClassExpr(arena, alloc, cfg, inner_id, true, &out, needs_decorate_helper, needs_metadata_helper, needs_param_helper)) continue;
+                    }
+                },
+                else => {},
+            }
+        }
+
         // --- class X {} with decorators (no export) ---
         if (n.* == .class_decl and
             (classHasDecoratorsOrMembersWithDecorators(arena, n.class_decl) or classHasConstructorParamDecoratorsArena(arena, n.class_decl)))
@@ -495,6 +510,100 @@ fn makeVarDecl(arena: *ast.Arena, alloc: std.mem.Allocator, name: []const u8, in
     const declarator = try alloc.alloc(ast.VarDeclarator, 1);
     declarator[0] = .{ .id = id, .init = init, .type_ann = null, .span = ZERO_SPAN };
     return arena.push(.{ .var_decl = .{ .kind = .@"var", .declarators = declarator, .span = ZERO_SPAN } });
+}
+
+fn classExprNeedsLowering(arena: *ast.Arena, c: ast.ClassExpr) bool {
+    if (c.decorators.len > 0) return true;
+    for (c.body) |m| {
+        if (m.decorators.len > 0) return true;
+        if (m.value) |v| {
+            if (arena.get(v).* == .fn_expr) {
+                for (arena.get(v).fn_expr.param_decorators) |decs| {
+                    if (decs.len > 0) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/// `const C = class { @dec m() {} }` (optionally under `export`): the
+/// class expression moves to a mutable `let _class` binding so member
+/// and class __decorate calls can run against it, then the original
+/// binding is initialized from the temp.
+fn handleDecoratedVarClassExpr(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    var_stmt_id: NodeId,
+    exported: bool,
+    out: *std.ArrayListUnmanaged(NodeId),
+    needs_decorate_helper: *bool,
+    needs_metadata_helper: *bool,
+    needs_param_helper: *bool,
+) anyerror!bool {
+    const vd = arena.get(var_stmt_id).var_decl;
+    if (vd.kind == .using or vd.declarators.len != 1) return false;
+    const d = vd.declarators[0];
+    const init_id = d.init orelse return false;
+    if (arena.get(init_id).* != .class_expr) return false;
+    if (arena.get(d.id).* != .ident) return false;
+    const cx = arena.get(init_id).class_expr;
+    if (!classExprNeedsLowering(arena, cx)) return false;
+
+    const shim = ast.ClassDecl{
+        .id = cx.id,
+        .type_params = cx.type_params,
+        .super_class = cx.super_class,
+        .body = cx.body,
+        .decorators = try alloc.dupe(NodeId, cx.decorators),
+        .span = cx.span,
+    };
+    var member_infos = try captureMemberInfos(arena, alloc, shim);
+    defer member_infos.deinit(alloc);
+
+    // Strip decorators from the class expression.
+    {
+        const node = arena.getMut(init_id);
+        node.class_expr.decorators = &.{};
+        for (node.class_expr.body) |*m| m.decorators = &.{};
+    }
+
+    const temp_id = try arena.push(.{ .ident = .{ .name = "_class", .span = cx.span } });
+
+    // Rewrite the original declaration into `let _class = class {...}`.
+    const temp_decls = try alloc.alloc(ast.VarDeclarator, 1);
+    temp_decls[0] = .{ .id = temp_id, .init = init_id, .type_ann = null, .span = d.span };
+    {
+        const vnode = arena.getMut(var_stmt_id);
+        vnode.var_decl.kind = .let;
+        vnode.var_decl.declarators = temp_decls;
+    }
+    try out.append(alloc, var_stmt_id);
+
+    try emitMemberDecorateStmts(arena, alloc, cfg, temp_id, member_infos.items, out, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+
+    const ctor_params = try buildConstructorParamDecoratorCalls(arena, alloc, shim, needs_param_helper);
+    defer alloc.free(ctor_params);
+    if (cx.decorators.len > 0 or ctor_params.len > 0) {
+        const metadata = try buildClassMetadata(arena, alloc, shim, cfg, needs_metadata_helper);
+        defer alloc.free(metadata);
+        try emitClassDecorateStmt(arena, alloc, temp_id, cx.decorators, ctor_params, metadata, out);
+        needs_decorate_helper.* = true;
+    }
+
+    // Final binding: `const C = _class;` (wrapped in export when needed).
+    const ref = try arena.push(.{ .ident = .{ .name = "_class", .span = cx.span } });
+    const final_decls = try alloc.alloc(ast.VarDeclarator, 1);
+    final_decls[0] = .{ .id = d.id, .init = ref, .type_ann = null, .span = d.span };
+    const final_var = try arena.push(.{ .var_decl = .{ .kind = vd.kind, .declarators = final_decls, .is_await = vd.is_await, .span = vd.span } });
+    if (exported) {
+        const exp = try arena.push(.{ .export_decl = .{ .kind = .{ .decl = final_var }, .span = vd.span } });
+        try out.append(alloc, exp);
+    } else {
+        try out.append(alloc, final_var);
+    }
+    return true;
 }
 
 // @Dec class X {} → let X = class X {}; X = __decorate([Dec], X);

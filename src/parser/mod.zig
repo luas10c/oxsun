@@ -1334,6 +1334,14 @@ pub const Parser = struct {
 
     fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
         const sp0 = self.cur.span;
+        // Decorated class expression: `@dec class { ... }` in operand
+        // position (statement-level decorated declarations never reach
+        // here). Decorators attach to the class expression node.
+        var pending_decorators: []@import("ast").NodeId = &.{};
+        if (self.cur.kind == .at) {
+            pending_decorators = try self.parseDecoratorList();
+            if (self.cur.kind != .kw_class) return error.ParseError;
+        }
         switch (self.cur.kind) {
             .ident => {
                 const raw = self.cur.raw;
@@ -1431,6 +1439,7 @@ pub const Parser = struct {
                     .type_params = &.{},
                     .super_class = super_class,
                     .body = body,
+                    .decorators = pending_decorators,
                     .span = sp0,
                 } });
             },

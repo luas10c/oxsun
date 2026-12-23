@@ -408,6 +408,7 @@ pub const ClassExpr = struct {
     type_params: []TsTypeParam,
     super_class: ?NodeId,
     body: []ClassMember,
+    decorators: []const NodeId = &.{},
     span: Span,
 };
 
