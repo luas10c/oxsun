@@ -1940,6 +1940,31 @@ pub const Parser = struct {
         };
     }
 
+    /// Continuation check used after a type closer reaches depth 0.
+    /// Besides the operator continuations, a `(` group followed by
+    /// `=>` continues the type (generic function type `<T>(x) => R`);
+    /// a plain call `Foo<T>(args)` in expression position must not be
+    /// swallowed (e.g. `(fn as Foo<T>)(1)`).
+    fn typeContinuesHere(self: *Parser) bool {
+        if (isTypeContinuationKind(self.cur.kind)) return true;
+        if (self.cur.kind != .lparen) return false;
+        var lx = self.lx;
+        var depth: u32 = 1;
+        var scanned: u32 = 0;
+        while (scanned < 8192) : (scanned += 1) {
+            switch (lx.next().kind) {
+                .lparen => depth += 1,
+                .rparen => {
+                    depth -= 1;
+                    if (depth == 0) return lx.next().kind == .arrow;
+                },
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
+    }
+
     fn isTypeContinuationKind(k: lexer_mod.TokenKind) bool {
         return switch (k) {
             .arrow, .pipe, .amp, .amp2, .caret, .question, .colon, .dot, .lbracket, .kw_extends => true,
@@ -1975,7 +2000,7 @@ pub const Parser = struct {
                     // operators (`|`, `&`, `?`, `extends`, `[`, `.`);
                     // anything else ends the type (previous behavior
                     // broke unconditionally here).
-                    if (depth == 0 and !isTypeContinuationKind(self.cur.kind)) break;
+                    if (depth == 0 and !self.typeContinuesHere()) break;
                     continue;
                 }
                 break;
@@ -1985,7 +2010,7 @@ pub const Parser = struct {
                     depth -= 1;
                     expecting_operand = false;
                     self.advance();
-                    if (depth == 0 and !isTypeContinuationKind(self.cur.kind)) break;
+                    if (depth == 0 and !self.typeContinuesHere()) break;
                     continue;
                 }
                 break;
@@ -2016,7 +2041,7 @@ pub const Parser = struct {
                     depth -= 1;
                     expecting_operand = false;
                     self.advance();
-                    if (depth == 0 and !isTypeContinuationKind(self.cur.kind)) break;
+                    if (depth == 0 and !self.typeContinuesHere()) break;
                     continue;
                 }
                 break;

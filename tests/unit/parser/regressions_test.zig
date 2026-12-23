@@ -506,6 +506,23 @@ test "template literal type in conditional branch parses" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "generic function type parses in params and aliases" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function g(f: <T>(x: T) => void) { f(1); }\ntype F = <T>(x: T) => T;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "function g(f)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "=> T;") == null);
+}
+
+test "call after as-expression with generic type still parses as call" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const r = (fn as Foo<T>)(1);\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "fn(1)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
