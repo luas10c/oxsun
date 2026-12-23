@@ -684,6 +684,22 @@ test "decorator with type arguments parses" {
     try testing.expect(!parsed.diags.hasErrors());
 }
 
+test "arrow return type ending in parenthesized function type parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const fn = Math.random() ? arg : (): (() => arg) => {};\nconst g = (): () => void => () => {};\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "accessibility modifiers in object literals are discarded" {
+    const alloc = testing.allocator;
+    const out = try renderTs("let data = { public foo: \"hey\", private bar: \"nay\" };\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "foo: \"hey\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "bar: \"nay\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

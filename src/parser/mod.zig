@@ -1797,6 +1797,16 @@ pub const Parser = struct {
             var kind: @import("ast").ClassMemberKind = .method;
             var is_async = false;
             var is_generator = false;
+            // Stray accessibility/readonly modifiers in object literals
+            // (`{ public foo: 1 }`, error-recovery fixtures): consume and
+            // discard when a member name follows.
+            while (self.cur.kind == .ident or self.cur.kind == .kw_readonly or self.cur.kind == .kw_abstract or self.cur.kind == .kw_override) {
+                const raw = self.cur.raw;
+                const is_mod = self.cur.kind == .kw_readonly or self.cur.kind == .kw_abstract or self.cur.kind == .kw_override or
+                    std.mem.eql(u8, raw, "public") or std.mem.eql(u8, raw, "private") or std.mem.eql(u8, raw, "protected");
+                if (!is_mod or !self.nextCanStartObjectMemberName()) break;
+                self.advance();
+            }
             if (self.cur.kind == .kw_async and self.nextCanStartObjectMemberName()) {
                 is_async = true;
                 self.advance();
@@ -2119,8 +2129,12 @@ pub const Parser = struct {
                 if (k == .question) pending_conditional = true;
                 // `=>` continues a type only after `)` (function type);
                 // anywhere else it belongs to the arrow function itself
-                // (return-type annotation `(): T => body`).
+                // (return-type annotation `(): T => body`). After `)`
+                // the arrow is the arrow function's only when a block
+                // body follows immediately (`(): (() => arg) => {}`):
+                // otherwise `() => void` etc. is a function type.
                 if (k == .arrow and prev_kind != .rparen) break;
+                if (k == .arrow and prev_kind == .rparen and self.lx.peek().kind == .lbrace) break;
                 if (!expecting_operand and k == .lbrace) break;
                 if (!expecting_operand and isStatementStartKind(k)) break;
                 // A bracket group followed by `:` is the next class
