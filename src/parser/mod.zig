@@ -321,6 +321,18 @@ pub const Parser = struct {
         }
         if (self.cur.kind == .kw_export) {
             self.advance();
+            // Export-assignment: `export = A;` lowers to a
+            // `module.exports = A;` assignment statement.
+            if (self.opts.typescript and self.cur.kind == .eq) {
+                self.advance();
+                const esp = self.cur.span;
+                const target = try self.parseAssign();
+                _ = self.eat(.semicolon);
+                const module_id = try self.arena.push(.{ .ident = .{ .name = "module", .span = esp } });
+                const exports_id = try self.arena.push(.{ .ident = .{ .name = "exports", .span = esp } });
+                const member = try self.arena.push(.{ .member_expr = .{ .object = module_id, .prop = exports_id, .computed = false, .optional = false, .span = esp } });
+                return try self.arena.push(.{ .assign_expr = .{ .op = .eq, .left = member, .right = target, .span = esp } });
+            }
             // `export type X = ...` / `export type X<T> = ...` declares a type
             // alias — not a type-only re-export. `export type { ... }` and
             // `export type *` are re-export syntax and keep the is_type_only
@@ -906,6 +918,13 @@ pub const Parser = struct {
             self.advance();
         }
 
+        // Import-assignment target once parsed (`import A = require(..)`,
+        // or `import type = require(..)` where the local name is `type`).
+        var equals_local: ?@import("ast").NodeId = null;
+        if (is_type_only and self.cur.kind == .eq) {
+            equals_local = try self.arena.push(.{ .ident = .{ .name = "type", .span = self.cur.span } });
+        }
+
         const is_deferred = false;
         // `defer` keyword not in lexer; ignore.
 
@@ -935,6 +954,7 @@ pub const Parser = struct {
                     .is_type_only = is_type_only,
                     .span = self.arena.get(local).span(),
                 });
+                if (self.cur.kind == .eq) equals_local = local;
                 if (self.eat(.comma)) {
                     if (self.cur.kind == .star) {
                         self.advance();
@@ -961,6 +981,22 @@ pub const Parser = struct {
                 try self.parseImportNamedList(&specifiers, is_type_only);
                 try self.expect(.rbrace);
             }
+        }
+
+        if (equals_local) |local| {
+            // Import-assignment: value form lowers to
+            // `const A = require("m");`, type-only form is erased.
+            try self.expect(.eq);
+            const init_expr = try self.parseAssign();
+            _ = self.eat(.semicolon);
+            const sp2 = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
+            if (is_type_only) {
+                return try self.arena.push(.{ .block = .{ .body = &.{}, .span = sp2 } });
+            }
+            const declarator = @import("ast").VarDeclarator{ .id = local, .init = init_expr, .type_ann = null, .span = sp2 };
+            const declarators = try self.alloc.alloc(@import("ast").VarDeclarator, 1);
+            declarators[0] = declarator;
+            return try self.arena.push(.{ .var_decl = .{ .kind = .@"const", .declarators = declarators, .is_await = false, .span = sp2 } });
         }
 
         if (self.cur.kind == .kw_from) self.advance();
@@ -1085,7 +1121,10 @@ pub const Parser = struct {
 
     fn parseCondInner(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
         const test_expr = try self.parseBinary(min_prec);
-        if (self.cur.kind == .question) {
+        // `p?: T` in an arrow parameter list reaches here as `?` then
+        // `:`; that is the optional-parameter marker, not a conditional
+        // (a conditional always has a consequent expression after `?`).
+        if (self.cur.kind == .question and !(self.opts.typescript and self.lx.peek().kind == .colon)) {
             self.advance();
             const cons = try self.parseAssign();
             try self.expect(.colon);
@@ -1377,6 +1416,7 @@ pub const Parser = struct {
                 if (self.cur.kind == .kw_extends) {
                     self.advance();
                     super_class = try self.parseUnary();
+                    if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
                 }
                 if (self.opts.typescript and self.cur.kind == .kw_implements) {
                     self.advance();
@@ -1533,6 +1573,7 @@ pub const Parser = struct {
             }
 
             var item = try self.parseAssign();
+            if (self.opts.typescript and self.cur.kind == .question) self.advance();
             if (self.opts.typescript and self.cur.kind == .colon) {
                 self.advance();
                 _ = try self.parseTsType();
@@ -2141,6 +2182,7 @@ pub const Parser = struct {
         if (self.cur.kind == .kw_extends) {
             self.advance();
             super_class = try self.parseUnary();
+            if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
         }
         if (self.opts.typescript and self.cur.kind == .kw_implements) {
             self.advance();
@@ -2388,6 +2430,8 @@ pub const Parser = struct {
                 member_optional = true;
                 self.advance();
             }
+            // Definite-assignment assertion on fields: `a!: string`.
+            if (self.opts.typescript and self.cur.kind == .bang) self.advance();
             if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
 
             var value: ?@import("ast").NodeId = null;

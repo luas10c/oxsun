@@ -353,6 +353,45 @@ test "import call with type arguments parses" {
     try testing.expect(std.mem.indexOf(u8, out, "import(\"m\")") != null);
 }
 
+test "optional arrow parameter with type annotation parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("export const bar = (p?: Foo) => {};\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "p =>") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "definite assignment assertion on class fields parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class A { a!: string; readonly b!: number }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "class A") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "class extends with type arguments parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class C extends React.PureComponent<P, void> {}\nconst D = class extends Base<T> {};\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "extends React.PureComponent") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "import assignment lowers to a require binding" {
+    const alloc = testing.allocator;
+    const out = try renderTs("import A = require(\"./a\");\nA.prototype;\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "require(\"./a\")") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "A.prototype;") != null);
+}
+
+test "export assignment lowers to module.exports" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class A {}\nexport = A;\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "module.exports = A") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
