@@ -645,6 +645,22 @@ test "nested JSX inside children container is transformed" {
     try testing.expect(std.mem.indexOf(u8, out, "createElement(\"li\"") != null);
 }
 
+test "catch clause type annotation parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("try { } catch (x: any) { }\ntry { } catch (e: unknown) { console.log(e) }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "catch (e)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "arrow parameter shorthand default in object pattern parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const fn2 = ({ headers = {} }) => {};\nfn2({ headers: { foo: 1 } });\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "fn2") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

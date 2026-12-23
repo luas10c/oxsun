@@ -1833,6 +1833,25 @@ pub const Parser = struct {
                     .computed = computed,
                     .span = sp,
                 } });
+            } else if (self.cur.kind == .eq) {
+                // Shorthand with default (`{ headers = {} }` in a
+                // parameter/destructuring pattern): represented as a
+                // kv entry whose value is the assignment so pattern
+                // conversion sees the default.
+                self.advance();
+                const default_value = try self.parseAssign();
+                const assign_node = try self.arena.push(.{ .assign_expr = .{
+                    .op = .eq,
+                    .left = key,
+                    .right = default_value,
+                    .span = self.arena.get(key).span(),
+                } });
+                try props.append(self.alloc, .{ .kv = .{
+                    .key = key,
+                    .value = assign_node,
+                    .computed = computed,
+                    .span = sp,
+                } });
             } else {
                 try props.append(self.alloc, .{ .shorthand = key });
             }
@@ -2836,6 +2855,10 @@ pub const Parser = struct {
             if (self.cur.kind == .lparen) {
                 self.advance();
                 if (self.cur.kind != .rparen) param = try self.parseBindingPattern();
+                if (self.opts.typescript and self.cur.kind == .colon) {
+                    self.advance();
+                    _ = try self.parseTsType();
+                }
                 try self.expect(.rparen);
             } else if (self.cur.kind == .ident) {
                 param = try self.parseIdentExpr();
