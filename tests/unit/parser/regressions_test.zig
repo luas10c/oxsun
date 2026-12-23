@@ -400,6 +400,54 @@ test "empty JSX fragment parses in ts inputs but comparisons stay intact" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "class field type stops at next member without semicolon" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class G extends E { p1: 'z'\n constructor() { super(); this.p1 = 'z' } }\nclass H { p1: number\n m() { return 1 } }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "constructor()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "m()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "asserts return type still parses after skipType ident boundary" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function f(x: any): asserts x is string {}\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "function f(x)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "class index signatures are skipped" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class B { [i: string]: Object; readonly [i: number]: number; m() {} }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "m()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "import member access beyond meta parses leniently" {
+    const alloc = testing.allocator;
+    const out = try renderTs("export let y = import.metal;\nexport const u = import.meta.url;\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "import.meta") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "import.meta.url") != null);
+}
+
+test "export star as string name parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("export * as \"<Z>\" from \"./m\";\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "\"<Z>\"") != null);
+}
+
+test "rest parameter optional marker and initializer are consumed" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function a3(...b?) {}\nfunction a4(...b = [1,2,3]) {}\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "function a3(...b)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

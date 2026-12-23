@@ -363,7 +363,17 @@ pub const Parser = struct {
             if (self.cur.kind == .star) {
                 self.advance(); // *
                 var exported: ?@import("ast").NodeId = null;
-                if (self.eat(.kw_as)) exported = try self.parseIdentExpr();
+                if (self.eat(.kw_as)) {
+                    if (self.cur.kind == .string) {
+                        // Arbitrary module namespace identifier: `export * as "<Z>"`.
+                        const raw = self.cur.raw;
+                        const ssp = self.cur.span;
+                        self.advance();
+                        exported = try self.arena.push(.{ .ident = .{ .name = raw, .span = ssp } });
+                    } else {
+                        exported = try self.parseIdentExpr();
+                    }
+                }
                 if (self.cur.kind == .kw_from) self.advance();
                 var source_node: @import("ast").NodeId = 0;
                 if (self.cur.kind == .string) {
@@ -1412,9 +1422,15 @@ pub const Parser = struct {
                 if (self.cur.kind == .dot) {
                     self.advance();
                     const prop = try self.parseIdentExpr();
+                    const meta_id = try self.arena.push(.{ .import_meta = .{ .span = sp0 } });
                     if (std.mem.eql(u8, self.arena.get(prop).ident.name, "meta")) {
-                        return try self.arena.push(.{ .import_meta = .{ .span = sp0 } });
+                        return meta_id;
                     }
+                    // Lenient: `import.<anything>` parses as a member of
+                    // import.meta (TS error-recovery fixtures use
+                    // import.metal etc.; valid JS only allows .meta).
+                    const sp = expr_span(self.arena, meta_id);
+                    return try self.arena.push(.{ .member_expr = .{ .object = meta_id, .prop = prop, .computed = false, .optional = false, .span = sp } });
                 }
                 if (had_type_args) {
                     return try self.arena.push(.{ .ident = .{ .name = "import", .span = sp0 } });
@@ -1927,6 +1943,11 @@ pub const Parser = struct {
         var depth: u32 = 0;
         var expecting_operand = true;
         var prev_kind: ?lexer_mod.TokenKind = null;
+        // `asserts x is T` juxtaposes identifiers legitimately; every
+        // other juxtaposed identifier at depth 0 is the next statement
+        // or class member (ASI), e.g. a field type followed by the
+        // constructor declaration without a semicolon.
+        const asserts_mode = self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "asserts");
         while (self.cur.kind != .eof) {
             const k = self.cur.kind;
             defer prev_kind = k;
@@ -1963,6 +1984,7 @@ pub const Parser = struct {
                 if (k == .arrow and prev_kind != .rparen) break;
                 if (!expecting_operand and k == .lbrace) break;
                 if (!expecting_operand and isStatementStartKind(k)) break;
+                if (!expecting_operand and k == .ident and !asserts_mode) break;
             }
             if (k == .lparen or k == .lt or k == .lbracket or k == .lbrace) {
                 depth += 1;
@@ -2194,6 +2216,14 @@ pub const Parser = struct {
         return decorators.toOwnedSlice(self.alloc);
     }
 
+    /// True when current token is `[` followed by `ident :` — a TS
+    /// index signature rather than a computed property name.
+    fn peekIsIndexSignature(self: *Parser) bool {
+        var lx = self.lx;
+        if (lx.next().kind != .ident) return false;
+        return lx.next().kind == .colon;
+    }
+
     fn parseClassDeclStmtWithDecorators(self: *Parser, decorators: []@import("ast").NodeId) anyerror!@import("ast").NodeId {
         const start_pos = self.cur.span.start;
         const start_line = self.cur.span.line;
@@ -2273,9 +2303,16 @@ pub const Parser = struct {
                 } });
                 try ids.append(self.alloc, rest);
                 try types.append(self.alloc, null);
+                if (self.cur.kind == .question) self.advance();
                 if (self.cur.kind == .colon and self.opts.typescript) {
                     self.advance();
                     _ = try self.parseTsType();
+                }
+                if (self.cur.kind == .eq) {
+                    // Rest with initializer (`...b = [1,2,3]`): invalid
+                    // TS, but consume it instead of failing the parse.
+                    self.advance();
+                    _ = try self.parseAssign();
                 }
                 try defaults.append(self.alloc, null);
                 try decorators.append(self.alloc, param_decorators);
@@ -2431,6 +2468,22 @@ pub const Parser = struct {
 
             if (self.eat(.semicolon)) continue;
             if (self.cur.kind == .rbrace) break;
+
+            // Index signature member: `[i: string]: T` (skipped, like
+            // interface members — it has no runtime footprint).
+            if (self.opts.typescript and self.cur.kind == .lbracket and self.peekIsIndexSignature()) {
+                self.advance(); // [
+                self.advance(); // parameter name
+                self.advance(); // :
+                self.skipType();
+                try self.expect(.rbracket);
+                if (self.cur.kind == .colon) {
+                    self.advance();
+                    self.skipType();
+                }
+                _ = self.eat(.semicolon);
+                continue;
+            }
 
             var key: @import("ast").NodeId = 0;
             var is_constructor = false;
