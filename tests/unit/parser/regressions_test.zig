@@ -448,6 +448,64 @@ test "rest parameter optional marker and initializer are consumed" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "function type with asserts predicate parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function f03(x: string, assert: (value: unknown) => asserts value) { assert(x); }\ntype F = (v: unknown) => asserts v is string;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "function f03(x, assert)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "template literal types are skipped whole" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function test<T extends 'foo' | 'bar'>(name: `get${Capitalize<T>}`) {}\ntype S = `a${string}b${number}c`;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "function test(name)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "generic call type arguments are dropped" {
+    const alloc = testing.allocator;
+    const out = try renderTs("noParams<string>();\nfoo<Array<Array<number>>>(x);\nconst cmp = a < b > c;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "noParams();") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "foo(x);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "a < b > c") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "definite assignment on variable declarations parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("var b!: string;\nlet aa!: number[];\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "var b;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "let aa;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "typed rest parameter in arrow parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const f = (...rest: U) => g(...rest);\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "(...rest) =>") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "generic call with object type arguments containing semicolons parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("var a9b = someGenerics9<{ a?: number; b?: string; }>({ a: 0 }, { b: '' }, null);\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "someGenerics9({") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "template literal type in conditional branch parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("type Join<T extends unknown[], D extends string> = T extends [string, ...infer U] ? `${T[0]}${D}${Join<U, D>}` : string;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

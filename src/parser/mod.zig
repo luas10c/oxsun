@@ -695,6 +695,7 @@ pub const Parser = struct {
         while (true) {
             const id = try self.parseBindingPattern();
             var type_ann: ?@import("ast").NodeId = null;
+            if (self.opts.typescript and self.cur.kind == .bang) self.advance();
             if (self.opts.typescript and self.cur.kind == .colon) {
                 self.advance();
                 type_ann = try self.parseTsType();
@@ -1302,6 +1303,10 @@ pub const Parser = struct {
                 try self.expect(.rbracket);
                 const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = true, .optional = false, .span = sp } });
+            } else if (self.opts.typescript and self.cur.kind == .lt and self.ltStartsTypeArgsCall()) {
+                // Generic instantiation call: `foo<T>(...)`. Type
+                // arguments are dropped for JS emit (strip semantics).
+                self.skipTypeParams();
             } else if (self.cur.kind == .lparen) {
                 self.advance();
                 const args = try self.parseArguments();
@@ -1607,6 +1612,15 @@ pub const Parser = struct {
                     .span = self.arena.get(argument).span(),
                 } }));
                 has_rest = true;
+                if (self.opts.typescript and self.cur.kind == .question) self.advance();
+                if (self.opts.typescript and self.cur.kind == .colon) {
+                    self.advance();
+                    _ = try self.parseTsType();
+                }
+                if (self.cur.kind == .eq) {
+                    self.advance();
+                    _ = try self.parseAssign();
+                }
                 _ = self.eat(.comma);
                 break;
             }
@@ -1928,7 +1942,7 @@ pub const Parser = struct {
 
     fn isTypeContinuationKind(k: lexer_mod.TokenKind) bool {
         return switch (k) {
-            .arrow, .pipe, .amp, .amp2, .caret, .question, .dot, .lbracket, .kw_extends => true,
+            .arrow, .pipe, .amp, .amp2, .caret, .question, .colon, .dot, .lbracket, .kw_extends => true,
             else => false,
         };
     }
@@ -1947,7 +1961,7 @@ pub const Parser = struct {
         // other juxtaposed identifier at depth 0 is the next statement
         // or class member (ASI), e.g. a field type followed by the
         // constructor declaration without a semicolon.
-        const asserts_mode = self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "asserts");
+        var asserts_mode = self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "asserts");
         while (self.cur.kind != .eof) {
             const k = self.cur.kind;
             defer prev_kind = k;
@@ -1986,11 +2000,40 @@ pub const Parser = struct {
                 if (!expecting_operand and isStatementStartKind(k)) break;
                 if (!expecting_operand and k == .ident and !asserts_mode) break;
             }
+            if (k == .template_head) {
+                depth += 1;
+                expecting_operand = true;
+                self.advance();
+                continue;
+            }
+            if (k == .template_middle) {
+                expecting_operand = true;
+                self.advance();
+                continue;
+            }
+            if (k == .template_tail) {
+                if (depth > 0) {
+                    depth -= 1;
+                    expecting_operand = false;
+                    self.advance();
+                    if (depth == 0 and !isTypeContinuationKind(self.cur.kind)) break;
+                    continue;
+                }
+                break;
+            }
+            if (k == .template_no_sub) {
+                expecting_operand = false;
+                self.advance();
+                continue;
+            }
             if (k == .lparen or k == .lt or k == .lbracket or k == .lbrace) {
                 depth += 1;
                 expecting_operand = true;
                 self.advance();
                 continue;
+            }
+            if (k == .ident and expecting_operand and std.mem.eql(u8, self.cur.raw, "asserts")) {
+                asserts_mode = true;
             }
             expecting_operand = typeTokenExpectsOperand(k);
             self.advance();
@@ -2042,6 +2085,7 @@ pub const Parser = struct {
                 while (true) {
                     const id = try self.parseBindingPattern();
                     var type_ann: ?@import("ast").NodeId = null;
+                    if (self.opts.typescript and self.cur.kind == .bang) self.advance();
                     if (self.opts.typescript and self.cur.kind == .colon) {
                         self.advance();
                         type_ann = try self.parseTsType();
@@ -2222,6 +2266,47 @@ pub const Parser = struct {
         var lx = self.lx;
         if (lx.next().kind != .ident) return false;
         return lx.next().kind == .colon;
+    }
+
+    /// True when the current `<` opens type arguments that end (at
+    /// matching `>`) right before a call argument list or tagged
+    /// template — i.e. a generic instantiation call `foo<T>(...)`
+    /// rather than a `<` comparison. Lookahead clones the lexer and
+    /// is bounded; expressions like `a < b > c` return false.
+    fn ltStartsTypeArgsCall(self: *Parser) bool {
+        var lx = self.lx;
+        var depth: u32 = 1; // the current `<`
+        var scanned: u32 = 0;
+        while (scanned < 4096) : (scanned += 1) {
+            const t = lx.next();
+            switch (t.kind) {
+                .lt => depth += 1,
+                .gt => {
+                    depth -= 1;
+                    if (depth == 0) {
+                        const n = lx.next().kind;
+                        return n == .lparen or n == .template_no_sub or n == .template_head;
+                    }
+                },
+                .gt2, .gt2_eq => {
+                    depth -= @min(depth, 2);
+                    if (depth == 0) {
+                        const n = lx.next().kind;
+                        return n == .lparen or n == .template_no_sub or n == .template_head;
+                    }
+                },
+                .gt3, .gt3_eq => {
+                    depth -= @min(depth, 3);
+                    if (depth == 0) {
+                        const n = lx.next().kind;
+                        return n == .lparen or n == .template_no_sub or n == .template_head;
+                    }
+                },
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
     }
 
     fn parseClassDeclStmtWithDecorators(self: *Parser, decorators: []@import("ast").NodeId) anyerror!@import("ast").NodeId {
