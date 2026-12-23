@@ -30,6 +30,9 @@ pub const PipelineConfig = struct {
     paths_cfg: paths.FullPathsConfig = .{},
     remove_comments: bool = true,
     target: Target = .es2024,
+    /// Parser presence flags (default true = conservative, run passes).
+    has_decorators: bool = true,
+    has_module_specifiers: bool = true,
 };
 
 pub fn run(
@@ -40,11 +43,11 @@ pub fn run(
     program_id: u32,
 ) !void {
     // Select legacy lowering when requested; otherwise use Stage 3 lowering.
-    if (cfg.decorators) try decorators.transformDecorators(arena, alloc, .{
+    if (cfg.decorators and cfg.has_decorators) try decorators.transformDecorators(arena, alloc, .{
         .legacy = cfg.legacy_decorator,
         .emit_metadata = cfg.decorator_metadata,
     }, program_id);
-    if (cfg.typescript) try elide.elideTypeOnlyImports(arena, alloc, program_id);
+    if (cfg.typescript and cfg.has_module_specifiers) try elide.elideTypeOnlyImports(arena, alloc, program_id);
     var strip_saw_jsx = false;
     var strip_ran = false;
     if (cfg.typescript) {
@@ -66,10 +69,10 @@ pub fn run(
     // only considers bare package specifiers — running it afterwards
     // silently skipped every resolvable CJS dependency, leaving named
     // imports that throw at runtime under Node ESM.
-    if (cfg.esmodule_interop) {
+    if (cfg.esmodule_interop and cfg.has_module_specifiers) {
         try modules.transformEsmInterop(arena, alloc, io, cfg.src_file, cfg.import_interop, program_id);
     }
-    try resolveAliasesAndPaths(arena, alloc, io, cfg.aliases_cfg, cfg.paths_cfg);
+    if (cfg.has_module_specifiers) try resolveAliasesAndPaths(arena, alloc, io, cfg.aliases_cfg, cfg.paths_cfg);
     if (cfg.remove_comments) try removeCommentNodes(arena, alloc, program_id);
 }
 

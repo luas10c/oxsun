@@ -55,6 +55,11 @@ pub const Parser = struct {
     /// Whether `yield` is the yield operator in the current scope
     /// (generator function body). Outside, `yield` is an identifier.
     gen_ctx: bool = false,
+    /// Presence flags so later passes can skip whole-program scans when
+    /// the feature never appears in this source.
+    saw_decorators: bool = false,
+    saw_imports: bool = false,
+    saw_module_specifier: bool = false,
 
     pub fn init(src: []const u8, filename: []const u8, node_arena: *@import("ast").Arena, alloc: std.mem.Allocator, diags: *diagnostics.DiagnosticList, opts: ParseOptions) Parser {
         var p = Parser{
@@ -369,6 +374,7 @@ pub const Parser = struct {
                 } else {
                     source_node = try self.arena.push(.{ .str_lit = .{ .raw = "\"\"", .value = "", .span = self.cur.span } });
                 }
+                self.saw_module_specifier = true;
                 const import_attributes = try self.parseImportAttributes();
                 _ = self.eat(.semicolon);
                 const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
@@ -418,6 +424,7 @@ pub const Parser = struct {
                         source = try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = ssp } });
                     }
                 }
+                if (source != null) self.saw_module_specifier = true;
                 const import_attributes = try self.parseImportAttributes();
                 _ = self.eat(.semicolon);
                 const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
@@ -911,6 +918,8 @@ pub const Parser = struct {
         const start_line = self.cur.span.line;
         const start_col = self.cur.span.col;
         try self.expect(.kw_import);
+        self.saw_imports = true;
+        self.saw_module_specifier = true;
 
         var is_type_only = false;
         if (self.cur.kind == .kw_type) {
@@ -1385,6 +1394,7 @@ pub const Parser = struct {
                     had_type_args = true;
                 }
                 if (self.cur.kind == .lparen) {
+                    self.saw_module_specifier = true;
                     self.advance();
                     const source = try self.parseAssign();
                     if (self.eat(.comma) and self.cur.kind != .rparen) {
@@ -2175,6 +2185,7 @@ pub const Parser = struct {
     }
 
     fn parseDecoratorList(self: *Parser) anyerror![]@import("ast").NodeId {
+        if (self.cur.kind == .at) self.saw_decorators = true;
         var decorators = std.ArrayListUnmanaged(@import("ast").NodeId).empty;
         while (self.cur.kind == .at) {
             self.advance();

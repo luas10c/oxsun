@@ -362,7 +362,7 @@ pub fn compile(
         return err;
     };
 
-    try validateDuplicateImportBindings(&node_arena, a, source, filename, program_id, &diags);
+    if (p.saw_imports) try validateDuplicateImportBindings(&node_arena, a, source, filename, program_id, &diags);
     if (diags.hasErrors()) {
         return CompileResult{
             .code = try alloc.dupe(u8, ""),
@@ -372,7 +372,7 @@ pub fn compile(
         };
     }
 
-    try validateImportAttributeTarget(&node_arena, a, source, filename, cfg.target, program_id, &diags);
+    if (p.saw_imports) try validateImportAttributeTarget(&node_arena, a, source, filename, cfg.target, program_id, &diags);
     if (diags.hasErrors()) {
         return CompileResult{
             .code = try alloc.dupe(u8, ""),
@@ -419,6 +419,8 @@ pub fn compile(
             .base_url = cfg.base_url,
         },
         .remove_comments = cfg.remove_comments,
+        .has_decorators = p.saw_decorators,
+        .has_module_specifiers = p.saw_module_specifier,
         .target = switch (cfg.target) {
             .es2020 => .es2020,
             .es2022 => .es2022,
