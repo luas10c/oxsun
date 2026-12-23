@@ -307,6 +307,52 @@ test "template literal as property name parses" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "let and reserved words are valid binding identifiers in patterns" {
+    const alloc = testing.allocator;
+    const out = try renderTs("var let = {};\n(let[0] = 100);\nvar { while: while } = { while: 1 };\nfor (let let2 of []) {}\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "var let") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "let[0] = 100") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "empty parameter slots are skipped" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class X { get x(,) { return 0 } }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "get x()") != null);
+}
+
+test "optional-chained tagged templates parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("a?.`b`;\na?.`b${1}c`;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "a?.`b`") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "`b${1}c`") != null);
+}
+
+test "template with substitutions as property name parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("var x = { `abc${123}def`: 321 };\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, ": 321") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "object kv assignment in rest destructuring parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("var a, b;\n[...{ 0: a = \"\", b }] = [\"\", 1];\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "import call with type arguments parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const a = import<string>(\"m\");\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "import(\"m\")") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

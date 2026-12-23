@@ -457,6 +457,7 @@ pub const TemplateLit = struct {
 pub const TaggedTemplate = struct {
     tag: NodeId,
     quasi: NodeId,
+    optional: bool = false,
     span: Span,
 };
 

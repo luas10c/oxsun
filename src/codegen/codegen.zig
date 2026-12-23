@@ -249,6 +249,7 @@ pub const Codegen = struct {
             .template_lit => try self.genTemplate(node.template_lit),
             .tagged_template => {
                 try self.gen(node.tagged_template.tag);
+                if (node.tagged_template.optional) try self.w("?.");
                 try self.genTemplate(self.arena.get(node.tagged_template.quasi).template_lit);
             },
             .spread_elem => {

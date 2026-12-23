@@ -700,7 +700,17 @@ pub const Parser = struct {
             },
             .lbrace => return self.parseObjectBindingPattern(),
             .lbracket => return self.parseArrayBindingPattern(),
-            else => return error.ParseError,
+            else => {
+                // Any keyword name is accepted as a binding identifier
+                // (`var let`, `{ while: while }`): this function is only
+                // reached where a binding name is required, and TS
+                // grammars admit keyword identifiers in patterns.
+                const name = keywordName(self.cur.kind);
+                if (name.len == 0) return error.ParseError;
+                const sp = self.cur.span;
+                self.advance();
+                return try self.arena.push(.{ .ident = .{ .name = name, .span = sp } });
+            },
         }
     }
 
@@ -1219,6 +1229,12 @@ pub const Parser = struct {
                     expr = try self.arena.push(.{ .call_expr = .{ .callee = expr, .type_args = &.{}, .args = args, .optional = true, .span = sp } });
                     continue;
                 }
+                if (self.cur.kind == .template_no_sub or self.cur.kind == .template_head) {
+                    const quasi = try self.parseTemplateLiteral();
+                    const sp = expr_span(self.arena, expr);
+                    expr = try self.arena.push(.{ .tagged_template = .{ .tag = expr, .quasi = quasi, .optional = true, .span = sp } });
+                    continue;
+                }
                 const prop = try self.parseIdentExpr();
                 const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = false, .optional = true, .span = sp } });
@@ -1315,6 +1331,12 @@ pub const Parser = struct {
             },
             .kw_import => {
                 self.advance();
+                var had_type_args = false;
+                if (self.opts.typescript and self.cur.kind == .lt) {
+                    // Instantiation: `import<T>("m")` / bare `import<T>`.
+                    self.skipTypeParams();
+                    had_type_args = true;
+                }
                 if (self.cur.kind == .lparen) {
                     self.advance();
                     const source = try self.parseAssign();
@@ -1336,6 +1358,9 @@ pub const Parser = struct {
                     if (std.mem.eql(u8, self.arena.get(prop).ident.name, "meta")) {
                         return try self.arena.push(.{ .import_meta = .{ .span = sp0 } });
                     }
+                }
+                if (had_type_args) {
+                    return try self.arena.push(.{ .ident = .{ .name = "import", .span = sp0 } });
                 }
                 return error.ParseError;
             },
@@ -1633,7 +1658,11 @@ pub const Parser = struct {
 
             if (self.cur.kind == .colon) {
                 self.advance();
-                const value = try self.parseCond(1);
+                // Assignment is accepted so destructuring-assignment
+                // patterns reused as object expressions (`{0: a = ""}`)
+                // in rest elements parse; plain object literals never
+                // reach here with a following `=`.
+                const value = try self.parseAssign();
                 try props.append(self.alloc, .{ .kv = .{
                     .key = key,
                     .value = value,
@@ -1720,6 +1749,11 @@ pub const Parser = struct {
             const sp = self.cur.span;
             self.advance();
             return try self.arena.push(.{ .ident = .{ .name = raw, .span = sp } });
+        }
+        if (self.cur.kind == .template_head) {
+            // Template literal with substitutions as a property name:
+            // `` `abc${123}def`: 321 ``.
+            return self.parseTemplateLiteral();
         }
         if (self.cur.kind == .lbracket) {
             self.last_prop_key_computed = true;
@@ -2137,6 +2171,8 @@ pub const Parser = struct {
         var readonly: std.ArrayListUnmanaged(bool) = .empty;
 
         while (self.cur.kind != .rparen and self.cur.kind != .eof) {
+            // Empty parameter slots (`get x(,)`) carry no parameter.
+            if (self.eat(.comma)) continue;
             const param_decorators = if (self.opts.decorators)
                 try self.parseDecoratorList()
             else
@@ -3158,7 +3194,7 @@ pub const Parser = struct {
         // not tokenize them as .ident. Reserved words stay excluded.
         if (k == .ident) return true;
         return switch (k) {
-            .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => true,
+            .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_let, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => true,
             else => false,
         };
     }
