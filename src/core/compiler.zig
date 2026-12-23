@@ -322,12 +322,53 @@ fn validateDuplicateImportBindings(
 }
 
 pub fn compile(
-    source: []const u8,
+    source_in: []const u8,
     filename: []const u8,
     cfg: Config,
     io: std.Io,
     alloc: std.mem.Allocator,
 ) !CompileResult {
+    var source = source_in;
+    var decoded_source: ?[]u8 = null;
+    defer {
+        if (decoded_source) |s| alloc.free(s);
+    }
+    // Strip a UTF-8 BOM, and transcode UTF-16 inputs (BOM-marked) to
+    // UTF-8: the lexer would otherwise choke on the NUL bytes.
+    // Diagnostics/code are fully duped before return, so the decoded
+    // buffer can be freed at scope exit.
+    if (source.len >= 2 and ((source[0] == 0xFF and source[1] == 0xFE) or (source[0] == 0xFE and source[1] == 0xFF))) {
+        const endian: std.builtin.Endian = if (source[0] == 0xFF) .little else .big;
+        const body = source[2..];
+        var decoded = std.ArrayListUnmanaged(u8).empty;
+        errdefer decoded.deinit(alloc);
+        var i: usize = 0;
+        while (i + 1 < body.len) : (i += 2) {
+            const first = std.mem.readInt(u16, body[i..][0..2], endian);
+            var cp: u21 = undefined;
+            if (first >= 0xD800 and first <= 0xDBFF and i + 3 < body.len) {
+                const second = std.mem.readInt(u16, body[i + 2 ..][0..2], endian);
+                if (second >= 0xDC00 and second <= 0xDFFF) {
+                    cp = 0x10000 + ((@as(u21, first - 0xD800) << 10) | (second - 0xDC00));
+                    i += 2;
+                } else {
+                    cp = 0xFFFD;
+                }
+            } else if (first >= 0xD800 and first <= 0xDFFF) {
+                cp = 0xFFFD;
+            } else {
+                cp = first;
+            }
+            var buf: [4]u8 = undefined;
+            const len = std.unicode.utf8Encode(cp, &buf) catch continue;
+            try decoded.appendSlice(alloc, buf[0..len]);
+        }
+        decoded_source = try decoded.toOwnedSlice(alloc);
+        source = decoded_source.?;
+    } else if (source.len >= 3 and source[0] == 0xEF and source[1] == 0xBB and source[2] == 0xBF) {
+        source = source[3..];
+    }
+
     var arena_backing = std.heap.ArenaAllocator.init(alloc);
     defer arena_backing.deinit();
     const a = arena_backing.allocator();

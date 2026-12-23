@@ -599,6 +599,33 @@ test "method signature without semicolon does not swallow index signature" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "non-null assertion chains with calls and members parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("o.test!();\no.test!!!();\nconst v = o.test!.x;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "o.test();") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "o.test.x") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "UTF-16LE input with BOM is transcoded before parsing" {
+    const alloc = testing.allocator;
+    const core = @import("core");
+    const text = "const x: number = 1\n";
+    var buf = std.ArrayListUnmanaged(u8).empty;
+    defer buf.deinit(alloc);
+    try buf.appendSlice(alloc, &.{ 0xFF, 0xFE });
+    for (text) |c| {
+        try buf.appendSlice(alloc, &.{ c, 0 });
+    }
+    var result = try core.compiler.compile(buf.items, "x.ts", .{}, std.testing.io, alloc);
+    defer result.deinit(alloc);
+    for (result.diagnostics) |d| {
+        try testing.expect(d.severity != .err);
+    }
+    try testing.expect(std.mem.indexOf(u8, result.code, "const x = 1") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

@@ -1279,6 +1279,16 @@ pub const Parser = struct {
                 self.depthError();
                 return error.ParseError;
             }
+            if (self.opts.typescript and self.cur.kind == .bang) {
+                // Non-null assertion inside the chain so `x!.y`,
+                // `x!(...)` and repeated `x!!!` all parse (`!=` is a
+                // single lexer token, so a bare bang here is never
+                // the comparison operator).
+                self.advance();
+                const sp = expr_span(self.arena, expr);
+                expr = try self.arena.push(.{ .ts_non_null = .{ .expr = expr, .span = sp } });
+                continue;
+            }
             if (self.cur.kind == .dot) {
                 self.advance();
                 if (isPropertyNameKind(self.cur.kind)) {
@@ -1334,12 +1344,8 @@ pub const Parser = struct {
                 expr = try self.arena.push(.{ .tagged_template = .{ .tag = expr, .quasi = quasi, .span = sp } });
             } else break;
         }
-        // TS non-null
-        if (self.opts.typescript and self.cur.kind == .bang) {
-            self.advance();
-            const sp = expr_span(self.arena, expr);
-            expr = try self.arena.push(.{ .ts_non_null = .{ .expr = expr, .span = sp } });
-        }
+        // TS non-null assertions are handled inside the postfix loop
+        // above so chains like `x!.y` and calls `x!()` parse.
         // TS as/satisfies
         if (self.opts.typescript) {
             if (self.cur.kind == .kw_as) {
