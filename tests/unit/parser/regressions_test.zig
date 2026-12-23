@@ -700,6 +700,18 @@ test "accessibility modifiers in object literals are discarded" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "non-null assertions in JSX attribute expressions are stripped" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse("const x = <meta content={c.a!.b} title={!flag} other={a !== b} />;\n", alloc, .{ .typescript = true, .jsx = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "c.a.b") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "!flag") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "a !== b") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

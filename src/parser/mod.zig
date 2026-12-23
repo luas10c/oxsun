@@ -3458,26 +3458,27 @@ pub const Parser = struct {
     /// <li/>)}` previously leaked the inner JSX into the output
     /// verbatim. String literals are skipped so `"<div>"` stays text.
     fn jsxTransformNested(self: *Parser, src: []const u8) []const u8 {
+        const cleaned = self.jsxStripNonNull(src);
         var out = std.ArrayListUnmanaged(u8).empty;
         var seg_start: usize = 0;
         var j: usize = 0;
-        while (j < src.len) {
-            const c = src[j];
+        while (j < cleaned.len) {
+            const c = cleaned[j];
             if (c == '"' or c == '\'' or c == '`') {
                 const q = c;
                 j += 1;
-                while (j < src.len and src[j] != q) {
-                    if (src[j] == '\\' and j + 1 < src.len) j += 1;
+                while (j < cleaned.len and cleaned[j] != q) {
+                    if (cleaned[j] == '\\' and j + 1 < cleaned.len) j += 1;
                     j += 1;
                 }
-                if (j < src.len) j += 1;
+                if (j < cleaned.len) j += 1;
                 continue;
             }
-            if (c == '<' and j + 1 < src.len and (std.ascii.isAlphabetic(src[j + 1]) or src[j + 1] == '>' or src[j + 1] == '_')) {
+            if (c == '<' and j + 1 < cleaned.len and (std.ascii.isAlphabetic(cleaned[j + 1]) or cleaned[j + 1] == '>' or cleaned[j + 1] == '_')) {
                 var k = j;
-                const el = self.jsxParseElement(src, &k);
+                const el = self.jsxParseElement(cleaned, &k);
                 if (el.len > 0 and k > j) {
-                    out.appendSlice(self.alloc, src[seg_start..j]) catch {};
+                    out.appendSlice(self.alloc, cleaned[seg_start..j]) catch {};
                     out.appendSlice(self.alloc, el) catch {};
                     seg_start = k;
                     j = k;
@@ -3486,7 +3487,46 @@ pub const Parser = struct {
             }
             j += 1;
         }
-        out.appendSlice(self.alloc, src[seg_start..]) catch {};
+        out.appendSlice(self.alloc, cleaned[seg_start..]) catch {};
+        return out.toOwnedSlice(self.alloc) catch cleaned;
+    }
+
+    /// Drop TS postfix non-null assertions from a captured JSX
+    /// expression: the expression is copied verbatim into JS output,
+    /// where `x!` is invalid. A `!` is postfix when the previous
+    /// non-space character ends an operand and it is not part of
+    /// `!=`/`!==`; unary `!x` keeps its `!`. String literals skipped.
+    fn jsxStripNonNull(self: *Parser, src: []const u8) []const u8 {
+        var out = std.ArrayListUnmanaged(u8).empty;
+        var prev: u8 = 0;
+        var j: usize = 0;
+        while (j < src.len) {
+            const c = src[j];
+            if (c == '"' or c == '\'' or c == '`') {
+                const q = c;
+                const start = j;
+                j += 1;
+                while (j < src.len and src[j] != q) {
+                    if (src[j] == '\\' and j + 1 < src.len) j += 1;
+                    j += 1;
+                }
+                if (j < src.len) j += 1;
+                out.appendSlice(self.alloc, src[start..j]) catch {};
+                prev = q;
+                continue;
+            }
+            if (c == '!') {
+                const next: u8 = if (j + 1 < src.len) src[j + 1] else 0;
+                const prev_ends_operand = std.ascii.isAlphanumeric(prev) or prev == '_' or prev == '$' or prev == ')' or prev == ']' or prev == '}';
+                if (prev_ends_operand and next != '=') {
+                    j += 1;
+                    continue;
+                }
+            }
+            out.append(self.alloc, c) catch {};
+            if (!std.ascii.isWhitespace(c)) prev = c;
+            j += 1;
+        }
         return out.toOwnedSlice(self.alloc) catch src;
     }
 
