@@ -1519,7 +1519,11 @@ pub const Parser = struct {
             else => {
                 // JSX is only enabled for TSX/JSX inputs. In a .ts file,
                 // `<Foo>bar` is a TypeScript type assertion, not an element.
-                if (self.cur.kind == .lt and self.jsxEnabled() and self.peekNextIsJsxTag()) {
+                // An empty fragment `<>` cannot be a type assertion, so it
+                // is recognized in .ts inputs too (e.g. JSDoc-typed files).
+                if (self.cur.kind == .lt and self.peekNextIsJsxTag() and
+                    (self.jsxEnabled() or self.lx.peek().kind == .gt))
+                {
                     const raw = self.consumeJsxRaw();
                     const out = self.transformJsx(raw);
                     return try self.arena.push(.{ .raw_js = .{ .code = out, .span = @import("ast").Span{ .start = 0, .end = 0, .line = 1, .col = 1 } } });

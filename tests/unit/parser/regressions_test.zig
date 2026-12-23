@@ -392,6 +392,14 @@ test "export assignment lowers to module.exports" {
     try testing.expect(std.mem.indexOf(u8, out, "module.exports = A") != null);
 }
 
+test "empty JSX fragment parses in ts inputs but comparisons stay intact" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const e = <>Hello</>;\nconst cmp = a < b > c;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const cmp = a < b > c;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
