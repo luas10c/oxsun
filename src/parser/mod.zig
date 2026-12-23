@@ -58,6 +58,11 @@ pub const Parser = struct {
     /// Presence flags so later passes can skip whole-program scans when
     /// the feature never appears in this source.
     saw_decorators: bool = false,
+    /// While parsing class-member decorators, a `[` that starts a
+    /// computed member name (followed by `(`, `=`, `:`, `;` or `{`
+    /// after its `]`) must not be eaten as index access on the
+    /// decorator expression: `@dec(2) ["m"]() {}`.
+    decorator_stop_at_computed: bool = false,
     saw_imports: bool = false,
     saw_module_specifier: bool = false,
 
@@ -1172,6 +1177,7 @@ pub const Parser = struct {
                 return error.ParseError;
             }
             if (min_prec >= 1 and self.cur.kind == .comma) break;
+            if (self.decorator_stop_at_computed and self.cur.kind == .lbracket and self.bracketFollowedByMemberEnd()) break;
             const prec = infixPrec(self.cur.kind);
             if (prec == 0 or prec < min_prec) break;
             const op = self.cur.kind;
@@ -1298,6 +1304,7 @@ pub const Parser = struct {
                 const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = false, .optional = true, .span = sp } });
             } else if (self.cur.kind == .lbracket) {
+                if (self.decorator_stop_at_computed and self.bracketFollowedByMemberEnd()) break;
                 self.advance();
                 const prop = try self.parseExpr();
                 try self.expect(.rbracket);
@@ -1901,7 +1908,11 @@ pub const Parser = struct {
             const b = try self.parseBlock();
             return b;
         }
-        return try self.parseExpr();
+        // The body is an AssignmentExpression, not a full Expression:
+        // a comma ends the arrow (object property, argument, declarator
+        // or parameter separator), it does not join a sequence into the
+        // body. Sequence bodies require parentheses.
+        return try self.parseAssign();
     }
 
     fn parseBlock(self: *Parser) anyerror!@import("ast").NodeId {
@@ -1985,6 +1996,7 @@ pub const Parser = struct {
         var depth: u32 = 0;
         var expecting_operand = true;
         var prev_kind: ?lexer_mod.TokenKind = null;
+        var pending_conditional = false;
         // `asserts x is T` juxtaposes identifiers legitimately; every
         // other juxtaposed identifier at depth 0 is the next statement
         // or class member (ASI), e.g. a field type followed by the
@@ -2020,6 +2032,11 @@ pub const Parser = struct {
             }
             if (depth == 0) {
                 if (k == .comma or k == .eq or k == .semicolon) break;
+                // A colon ends the type unless a conditional type's
+                // `?` at this depth is still awaiting its branch
+                // (`x as const` in a ternary must stop at the colon).
+                if (k == .colon and !pending_conditional) break;
+                if (k == .question) pending_conditional = true;
                 // `=>` continues a type only after `)` (function type);
                 // anywhere else it belongs to the arrow function itself
                 // (return-type annotation `(): T => body`).
@@ -2101,13 +2118,22 @@ pub const Parser = struct {
         var update: ?@import("ast").NodeId = null;
         var kind: @import("ast").ForKind = .plain;
         if (self.cur.kind != .semicolon) {
-            if (self.cur.kind == .kw_var or self.cur.kind == .kw_let or self.cur.kind == .kw_const) {
+            if (self.cur.kind == .kw_var or self.cur.kind == .kw_let or self.cur.kind == .kw_const or
+                self.cur.kind == .kw_using or
+                (self.cur.kind == .kw_await and self.lx.peek().kind == .kw_using))
+            {
                 const vkind: @import("ast").VarKind = switch (self.cur.kind) {
                     .kw_var => .@"var",
                     .kw_let => .let,
                     .kw_const => .@"const",
+                    .kw_using, .kw_await => .using,
                     else => .let,
                 };
+                var decl_is_await = false;
+                if (self.cur.kind == .kw_await) {
+                    decl_is_await = true;
+                    self.advance();
+                }
                 self.advance();
                 var declarators: std.ArrayListUnmanaged(@import("ast").VarDeclarator) = .empty;
                 while (true) {
@@ -2129,7 +2155,7 @@ pub const Parser = struct {
                     self.advance();
                 }
                 const sp = @import("ast").Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
-                init_node = try self.arena.push(.{ .var_decl = .{ .kind = vkind, .declarators = try declarators.toOwnedSlice(self.alloc), .is_await = false, .span = sp } });
+                init_node = try self.arena.push(.{ .var_decl = .{ .kind = vkind, .declarators = try declarators.toOwnedSlice(self.alloc), .is_await = decl_is_await, .span = sp } });
             } else {
                 init_node = try self.parseExpr();
             }
@@ -2276,6 +2302,32 @@ pub const Parser = struct {
 
     fn parseClassDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
         return self.parseClassDeclStmtWithDecorators(&.{});
+    }
+
+    /// True when the current `[` group is followed by a token that can
+    /// only be a computed member-name continuation (method call,
+    /// initializer, type annotation, terminator or body).
+    fn bracketFollowedByMemberEnd(self: *Parser) bool {
+        var lx = self.lx;
+        var depth: u32 = 1;
+        var scanned: u32 = 0;
+        while (scanned < 8192) : (scanned += 1) {
+            switch (lx.next().kind) {
+                .lbracket => depth += 1,
+                .rbracket => {
+                    depth -= 1;
+                    if (depth == 0) {
+                        return switch (lx.next().kind) {
+                            .lparen, .eq, .colon, .semicolon, .lbrace => true,
+                            else => false,
+                        };
+                    }
+                },
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
     }
 
     fn parseDecoratorList(self: *Parser) anyerror![]@import("ast").NodeId {
@@ -2489,7 +2541,14 @@ pub const Parser = struct {
             if (self.eat(.semicolon)) continue;
 
             var member_decorators: []@import("ast").NodeId = &.{};
-            if (self.opts.decorators) member_decorators = try self.parseDecoratorList();
+            if (self.opts.decorators) {
+                self.decorator_stop_at_computed = true;
+                member_decorators = self.parseDecoratorList() catch |err| {
+                    self.decorator_stop_at_computed = false;
+                    return err;
+                };
+                self.decorator_stop_at_computed = false;
+            }
 
             // A static block is not a modifier followed by a member.
             if (self.cur.kind == .kw_static and self.lx.peek().kind == .lbrace) {

@@ -200,6 +200,9 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                     arena.getMut(i).block.body = new_body;
                 }
             },
+            .for_stmt => {
+                if (lower_using) try lowerUsingForOf(arena, alloc, i);
+            },
             else => {},
         }
     }
@@ -510,9 +513,43 @@ fn lowerUsingBodies(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
                 const new_body = try wrapUsingInBody(arena, alloc, old_body);
                 arena.getMut(i).block.body = new_body;
             },
+            .for_stmt => {
+                try lowerUsingForOf(arena, alloc, i);
+            },
             else => {},
         }
     }
+}
+
+/// `for (using x of xs) body` — dispose after each iteration by
+/// wrapping the loop body in try/finally; init becomes const.
+fn lowerUsingForOf(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: ast.NodeId) !void {
+    const fs = arena.get(stmt_id).for_stmt;
+    if (fs.kind != .of) return;
+    const init_id = fs.init orelse return;
+    if (arena.get(init_id).* != .var_decl) return;
+    const vd = arena.get(init_id).var_decl;
+    if (vd.kind != .using) return;
+    const is_await = vd.is_await;
+    const span = fs.span;
+    arena.getMut(init_id).var_decl.kind = .@"const";
+    arena.getMut(init_id).var_decl.is_await = false;
+
+    const try_block = try arena.push(.{ .block = .{ .body = try alloc.dupe(ast.NodeId, &.{fs.body}), .span = span } });
+    var finally_body = std.ArrayListUnmanaged(ast.NodeId).empty;
+    defer finally_body.deinit(alloc);
+    var k = vd.declarators.len;
+    while (k > 0) {
+        k -= 1;
+        const d = vd.declarators[k];
+        if (arena.get(d.id).* != .ident) continue;
+        const call = try makeDisposeCall(arena, d.id, is_await, span);
+        const stmt = try arena.push(.{ .expr_stmt = .{ .expr = call, .span = span } });
+        try finally_body.append(alloc, stmt);
+    }
+    const finally_block = try arena.push(.{ .block = .{ .body = try finally_body.toOwnedSlice(alloc), .span = span } });
+    const try_stmt = try arena.push(.{ .try_stmt = .{ .block = try_block, .handler = null, .finalizer = finally_block, .span = span } });
+    arena.getMut(stmt_id).for_stmt.body = try_stmt;
 }
 
 fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.NodeId) ![]ast.NodeId {

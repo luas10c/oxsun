@@ -532,6 +532,48 @@ test "generic methods named get and set parse" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "arrow body does not consume comma-separated siblings" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const o = { getCanonicalFileName: path => path, getCurrentDirectory: ts.sys.getCurrentDirectory, getNewLine: () => ts.sys.newLine };\nfoo({ produce: () => 0, consume: n => n.toFixed() });\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "getCurrentDirectory: ts.sys.getCurrentDirectory") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "consume: n => n.toFixed()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "decorated computed-name methods parse" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse("class C { @dec(1) method1() {} @dec(2) [\"method2\"]() {} @dec(3) [method3]() {} }\nconst y = 1\n", alloc, .{ .typescript = true, .decorators = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "[\"method2\"]") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "[method3]") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "using declaration in for-of parses" {
+    const alloc = testing.allocator;
+    var parsed = try util.parseTs("for (using x of xs) { console.log(x) }\n", alloc);
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    try strip_types.lowerUsingDecls(&parsed.arena, parsed.alloc);
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "for (const x of xs)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "Symbol.dispose") != null);
+}
+
+test "as const in conditional branches parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const b = Math.random() ? (arg) => \"first\" as const : (arg) => \"two\" as const;\ntype C<T> = T extends string ? number : boolean;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "\"first\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"two\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
