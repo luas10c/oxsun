@@ -52,6 +52,9 @@ pub const Parser = struct {
     /// function body, or module top level). Outside such scopes `await`
     /// may be an ordinary identifier reference.
     await_ctx: bool = false,
+    /// Whether `yield` is the yield operator in the current scope
+    /// (generator function body). Outside, `yield` is an identifier.
+    gen_ctx: bool = false,
 
     pub fn init(src: []const u8, filename: []const u8, node_arena: *@import("ast").Arena, alloc: std.mem.Allocator, diags: *diagnostics.DiagnosticList, opts: ParseOptions) Parser {
         var p = Parser{
@@ -76,10 +79,29 @@ pub const Parser = struct {
     fn peek(self: *Parser) lexer_mod.TokenKind {
         return self.cur.kind;
     }
-    fn enterAwaitCtx(self: *Parser, is_async: bool) bool {
-        const saved = self.await_ctx;
+    const SavedFunctionCtx = struct { await_ctx: bool, gen_ctx: bool };
+    fn enterFunctionCtx(self: *Parser, is_async: bool, is_generator: bool) SavedFunctionCtx {
+        const saved = SavedFunctionCtx{ .await_ctx = self.await_ctx, .gen_ctx = self.gen_ctx };
         self.await_ctx = is_async;
+        self.gen_ctx = is_generator;
         return saved;
+    }
+    fn restoreFunctionCtx(self: *Parser, saved: SavedFunctionCtx) void {
+        self.await_ctx = saved.await_ctx;
+        self.gen_ctx = saved.gen_ctx;
+    }
+    /// Mirror of awaitIsOperator for `yield`: operator when the next
+    /// token can start its operand (or `*` delegates inside a
+    /// generator); an identifier reference otherwise, so `yield()` and
+    /// `yield.x` call/access the identifier outside generators while
+    /// `yield (x)` and `yield* it` stay operators inside one.
+    fn yieldIsOperator(self: *Parser) bool {
+        return switch (self.lx.peek().kind) {
+            .star => self.gen_ctx,
+            .lparen, .lbracket, .dot, .question_dot, .template_no_sub, .template_head => self.gen_ctx,
+            .ident, .number, .string, .regex, .lbrace, .bang, .tilde, .plus, .minus, .plus2, .minus2, .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_this, .kw_super, .kw_null, .kw_true, .kw_false, .kw_function, .kw_class, .kw_new, .kw_delete, .kw_typeof, .kw_void, .kw_import, .kw_static, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_using => true,
+            else => false,
+        };
     }
     /// Decide whether the current `await` token is the await operator.
     /// It is an operator when the next token can start its operand; when
@@ -232,7 +254,7 @@ pub const Parser = struct {
             return error.ParseError;
         }
         // labeled statement
-        if (self.cur.kind == .ident or self.cur.kind == .kw_await) {
+        if (self.cur.kind == .ident or self.cur.kind == .kw_await or self.cur.kind == .kw_yield) {
             const nxt = self.lx.peek();
             if (nxt.kind == .colon) {
                 const saved = self.cur;
@@ -670,7 +692,7 @@ pub const Parser = struct {
 
     fn parseBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
         switch (self.cur.kind) {
-            .ident, .kw_get, .kw_set, .kw_async, .kw_await, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => {
+            .ident, .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => {
                 const raw = self.cur.raw;
                 const sp = self.cur.span;
                 self.advance();
@@ -1026,12 +1048,12 @@ pub const Parser = struct {
         const left = try self.parseCond(1);
         if (self.cur.kind == .arrow) {
             self.advance();
-            const saved_await_ctx = self.enterAwaitCtx(false);
+            const saved_await_ctx = self.enterFunctionCtx(false, false);
             const body = self.parseArrowBody() catch |err| {
-                self.await_ctx = saved_await_ctx;
+                self.restoreFunctionCtx(saved_await_ctx);
                 return err;
             };
-            self.await_ctx = saved_await_ctx;
+            self.restoreFunctionCtx(saved_await_ctx);
             const sp = expr_span(self.arena, left);
             const params = try self.alloc.dupe(@import("ast").NodeId, &[_]@import("ast").NodeId{left});
             return try self.arena.push(.{ .arrow_fn = .{ .type_params = &.{}, .params = params, .param_types = &.{}, .param_defaults = &.{}, .body = body, .is_async = false, .is_expr_body = self.arena.get(body).* != .block, .span = sp } });
@@ -1105,7 +1127,7 @@ pub const Parser = struct {
             const sp = expr_span(self.arena, arg);
             return try self.arena.push(.{ .await_expr = .{ .argument = arg, .span = sp } });
         }
-        if (self.cur.kind == .kw_yield) {
+        if (self.cur.kind == .kw_yield and self.yieldIsOperator()) {
             self.advance();
             var delegate = false;
             if (self.cur.kind == .star) {
@@ -1407,12 +1429,12 @@ pub const Parser = struct {
                 if (self.cur.kind == .ident and self.lx.peek().kind == .arrow) {
                     const param = try self.parseIdentExpr();
                     self.advance(); // =>
-                    const saved_await_ctx = self.enterAwaitCtx(true);
+                    const saved_await_ctx = self.enterFunctionCtx(true, false);
                     const body = self.parseArrowBody() catch |err| {
-                        self.await_ctx = saved_await_ctx;
+                        self.restoreFunctionCtx(saved_await_ctx);
                         return err;
                     };
-                    self.await_ctx = saved_await_ctx;
+                    self.restoreFunctionCtx(saved_await_ctx);
                     const params = try self.alloc.dupe(@import("ast").NodeId, &.{param});
                     return try self.arena.push(.{ .arrow_fn = .{
                         .type_params = &.{},
@@ -1532,12 +1554,12 @@ pub const Parser = struct {
                     },
                 }
             }
-            const saved_await_ctx = self.enterAwaitCtx(is_async);
+            const saved_await_ctx = self.enterFunctionCtx(is_async, false);
             const body = self.parseArrowBody() catch |err| {
-                self.await_ctx = saved_await_ctx;
+                self.restoreFunctionCtx(saved_await_ctx);
                 return err;
             };
-            self.await_ctx = saved_await_ctx;
+            self.restoreFunctionCtx(saved_await_ctx);
             return try self.arena.push(.{ .arrow_fn = .{
                 .type_params = &.{},
                 .params = params,
@@ -1601,7 +1623,11 @@ pub const Parser = struct {
                 self.advance();
             }
 
-            const key = try self.parsePropKey();
+            // Anonymous generator method: `{ *() {} }` has no key token.
+            const key = if (self.cur.kind == .lparen and is_generator)
+                try self.arena.push(.{ .ident = .{ .name = "", .span = self.cur.span } })
+            else
+                try self.parsePropKey();
             const computed = self.last_prop_key_computed;
             const sp = expr_span(self.arena, key);
 
@@ -1616,9 +1642,9 @@ pub const Parser = struct {
                 } });
             } else if (self.cur.kind == .lparen) {
                 self.advance();
-                const saved_await_ctx = self.enterAwaitCtx(is_async);
+                const saved_await_ctx = self.enterFunctionCtx(is_async, is_generator);
                 const function = blk: {
-                    errdefer self.await_ctx = saved_await_ctx;
+                    errdefer self.restoreFunctionCtx(saved_await_ctx);
                     const pp = try self.parseFnParams();
                     try self.expect(.rparen);
                     var return_type: ?@import("ast").NodeId = null;
@@ -1644,7 +1670,7 @@ pub const Parser = struct {
                         .span = sp,
                     } });
                 };
-                self.await_ctx = saved_await_ctx;
+                self.restoreFunctionCtx(saved_await_ctx);
                 try props.append(self.alloc, .{ .method = .{
                     .key = key,
                     .value = function,
@@ -1687,6 +1713,13 @@ pub const Parser = struct {
             const sp = self.cur.span;
             self.advance();
             return try self.arena.push(.{ .num_lit = .{ .raw = raw, .span = sp } });
+        }
+        if (self.cur.kind == .template_no_sub) {
+            // Template literal as a literal property name: `` `a`: 1 ``.
+            const raw = self.cur.raw;
+            const sp = self.cur.span;
+            self.advance();
+            return try self.arena.push(.{ .ident = .{ .name = raw, .span = sp } });
         }
         if (self.cur.kind == .lbracket) {
             self.last_prop_key_computed = true;
@@ -1960,8 +1993,6 @@ pub const Parser = struct {
         return try self.arena.push(.{ .while_stmt = .{ .cond = cond, .body = body, .is_do = true, .span = sp } });
     }
     fn parseFnDeclStmt(self: *Parser, is_async: bool) anyerror!@import("ast").NodeId {
-        const saved_await_ctx = self.enterAwaitCtx(is_async);
-        defer self.await_ctx = saved_await_ctx;
         const start_pos = self.cur.span.start;
         const start_line = self.cur.span.line;
         const start_col = self.cur.span.col;
@@ -1971,6 +2002,8 @@ pub const Parser = struct {
             is_generator = true;
             self.advance();
         }
+        const saved_ctx = self.enterFunctionCtx(is_async, is_generator);
+        defer self.restoreFunctionCtx(saved_ctx);
         var id: ?@import("ast").NodeId = null;
         if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
         if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
@@ -2013,13 +2046,13 @@ pub const Parser = struct {
         } });
     }
     fn parseFunctionExpression(self: *Parser, is_async: bool, sp0: @import("ast").Span) anyerror!@import("ast").NodeId {
-        const saved_await_ctx = self.enterAwaitCtx(is_async);
-        defer self.await_ctx = saved_await_ctx;
         var is_generator = false;
         if (self.cur.kind == .star) {
             is_generator = true;
             self.advance();
         }
+        const saved_ctx = self.enterFunctionCtx(is_async, is_generator);
+        defer self.restoreFunctionCtx(saved_ctx);
         var id: ?@import("ast").NodeId = null;
         if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
         if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
@@ -2306,6 +2339,9 @@ pub const Parser = struct {
                 const sp = self.cur.span;
                 key = try self.arena.push(.{ .ident = .{ .name = "constructor", .span = sp } });
                 self.advance();
+            } else if (self.cur.kind == .lparen and is_generator) {
+                // Anonymous generator method: `class C { *() {} }`.
+                key = try self.arena.push(.{ .ident = .{ .name = "", .span = self.cur.span } });
             } else {
                 key = try self.parsePropKey();
             }
@@ -2331,8 +2367,8 @@ pub const Parser = struct {
 
             if (self.cur.kind == .lparen) {
                 self.advance();
-                const saved_await_ctx = self.enterAwaitCtx(is_async);
-                errdefer self.await_ctx = saved_await_ctx;
+                const saved_await_ctx = self.enterFunctionCtx(is_async, is_generator);
+                errdefer self.restoreFunctionCtx(saved_await_ctx);
                 const pp = try self.parseFnParams();
                 try self.expect(.rparen);
                 var return_type: ?@import("ast").NodeId = null;
@@ -2362,7 +2398,7 @@ pub const Parser = struct {
                     _ = self.eat(.semicolon);
                     if (!is_constructor and explicit_kind == null) kind = .method;
                 }
-                self.await_ctx = saved_await_ctx;
+                self.restoreFunctionCtx(saved_await_ctx);
             } else {
                 if (self.cur.kind == .colon) {
                     self.advance();
@@ -3122,7 +3158,7 @@ pub const Parser = struct {
         // not tokenize them as .ident. Reserved words stay excluded.
         if (k == .ident) return true;
         return switch (k) {
-            .kw_get, .kw_set, .kw_async, .kw_await, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => true,
+            .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => true,
             else => false,
         };
     }

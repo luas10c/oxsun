@@ -272,6 +272,41 @@ test "await as label and break label parse" {
     try testing.expect(std.mem.indexOf(u8, out, "break await;") != null);
 }
 
+test "yield is a valid binding name outside generators" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function yield() {}\nfunction f(yield) { yield(); return yield.x }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "function yield()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "yield();") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "yield.x") != null);
+}
+
+test "yield operator still parses inside generators" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function* g() { yield 1; yield (2); yield* h(); const z = yield; }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "yield 1;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "yield 2;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "yield* h();") != null);
+}
+
+test "anonymous generator methods parse in objects and classes" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const o = { *() { yield 1 } };\nclass C { *() { yield 2 } }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "*()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "yield 1") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "yield 2") != null);
+}
+
+test "template literal as property name parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const x = { `a`: 321 };\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "`a`: 321") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
