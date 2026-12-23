@@ -1733,7 +1733,9 @@ pub const Parser = struct {
                 is_async = true;
                 self.advance();
             }
-            if ((self.cur.kind == .kw_get or self.cur.kind == .kw_set) and self.nextCanStartObjectMemberName()) {
+            if ((self.cur.kind == .kw_get or self.cur.kind == .kw_set) and self.nextCanStartObjectMemberName() and
+                !(self.opts.typescript and self.lx.peek().kind == .lt))
+            {
                 kind = if (self.cur.kind == .kw_get) .getter else .setter;
                 self.advance();
             }
@@ -1750,6 +1752,7 @@ pub const Parser = struct {
             const computed = self.last_prop_key_computed;
             const sp = expr_span(self.arena, key);
 
+            if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
             if (self.cur.kind == .colon) {
                 self.advance();
                 // Assignment is accepted so destructuring-assignment
@@ -2535,6 +2538,10 @@ pub const Parser = struct {
                     },
                     .kw_get, .kw_set => {
                         if (!self.nextCanStartMemberName()) break;
+                        // Generic method named get/set: `get<K>(...)` —
+                        // the `<` means these are the method name, not
+                        // an accessor kind.
+                        if (self.opts.typescript and self.lx.peek().kind == .lt) break;
                         explicit_kind = if (self.cur.kind == .kw_get) .getter else .setter;
                         self.advance();
                     },

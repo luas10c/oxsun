@@ -523,6 +523,15 @@ test "call after as-expression with generic type still parses as call" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "generic methods named get and set parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class C1 { get<K extends keyof this>(key: K) { return this[key] } set<K extends keyof this>(key: K, value: this[K]) { this[key] = value } }\nconst o = { get<T>(x: T) { return x } };\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "get(key)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "set(key, value)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
