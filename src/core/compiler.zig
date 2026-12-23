@@ -334,6 +334,13 @@ pub fn compile(
 
     var diags = DiagnosticList{};
     var node_arena = ast.Arena.init(a);
+    // Pre-size the node list: doubling-growth copies of 160-byte nodes
+    // dominated realloc traffic on large files. Estimate ~1 node per
+    // 16 source bytes, capped so huge inputs don't over-commit.
+    const node_estimate = @min(source.len / 16, 1_000_000);
+    if (node_estimate > 1024) {
+        node_arena.nodes.ensureTotalCapacity(a, node_estimate) catch {};
+    }
 
     const typescript = cfg.parser.syntax == .typescript;
 
