@@ -859,6 +859,9 @@ pub fn parsePropKey(self: *Parser) anyerror!@import("ast").NodeId {
     if (self.cur.kind == .lbracket) {
         self.last_prop_key_computed = true;
         self.advance();
+        const saved_no_in = self.no_in_operator;
+        self.no_in_operator = false;
+        defer self.no_in_operator = saved_no_in;
         const e = try self.parseExpr();
         try self.expect(.rbracket);
         return e;

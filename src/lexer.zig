@@ -143,6 +143,10 @@ pub const Lexer = struct {
     }
 
     fn matchInvisibleWhitespace(self: *Lexer) bool {
+        if (self.pos + 1 < self.src.len and self.src[self.pos] == 0xC2 and self.src[self.pos + 1] == 0xA0) {
+            self.pos += 2;
+            return true;
+        }
         if (self.pos + 2 < self.src.len) {
             const b0 = self.src[self.pos];
             const b1 = self.src[self.pos + 1];
@@ -156,6 +160,13 @@ pub const Lexer = struct {
 
             if (b0 == 0xE2 and b1 == 0x80 and b2 == 0x8B) {
                 self.pos += 3;
+                return true;
+            }
+
+            if (b0 == 0xE2 and b1 == 0x80 and (b2 == 0xA8 or b2 == 0xA9)) {
+                self.pos += 3;
+                self.line += 1;
+                self.line_start = self.pos;
                 return true;
             }
         }
