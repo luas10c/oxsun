@@ -488,6 +488,14 @@ fn lowerUsingBodies(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
             .for_stmt => {
                 try lowerUsingForOf(arena, alloc, i);
             },
+            .switch_stmt => {
+                const cases_len = arena.get(i).switch_stmt.cases.len;
+                for (0..cases_len) |ci| {
+                    const old_body = arena.get(i).switch_stmt.cases[ci].body;
+                    const new_body = try wrapUsingInBody(arena, alloc, old_body);
+                    arena.getMut(i).switch_stmt.cases[ci].body = new_body;
+                }
+            },
             else => {},
         }
     }
@@ -513,8 +521,7 @@ fn lowerUsingForOf(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: ast.Nod
         k -= 1;
         const d = vd.declarators[k];
         if (arena.get(d.id).* != .ident) continue;
-        const call = try makeDisposeCall(arena, d.id, is_await, span);
-        const stmt = try arena.push(.{ .expr_stmt = .{ .expr = call, .span = span } });
+        const stmt = try makeDisposeStmt(arena, alloc, d.id, is_await, span);
         try finally_body.append(alloc, stmt);
     }
     const finally_block = try arena.push(.{ .block = .{ .body = try finally_body.toOwnedSlice(alloc), .span = span } });
@@ -553,8 +560,7 @@ fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.Node
         k -= 1;
         const d = declarators[k];
         if (arena.get(d.id).* != .ident) continue;
-        const call = try makeDisposeCall(arena, d.id, is_await, span);
-        const stmt = try arena.push(.{ .expr_stmt = .{ .expr = call, .span = span } });
+        const stmt = try makeDisposeStmt(arena, alloc, d.id, is_await, span);
         try finally_body.append(alloc, stmt);
     }
     const finally_block = try arena.push(.{ .block = .{ .body = try finally_body.toOwnedSlice(alloc), .span = span } });
@@ -568,17 +574,59 @@ fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.Node
     return out.toOwnedSlice(alloc);
 }
 
-fn makeDisposeCall(arena: *ast.Arena, name_id: ast.NodeId, is_await: bool, span: ast.Span) !ast.NodeId {
+fn makeDisposeStmt(arena: *ast.Arena, alloc: std.mem.Allocator, name_id: ast.NodeId, is_await: bool, span: ast.Span) !ast.NodeId {
     const ident = arena.get(name_id).ident;
+    const cond_lhs = try arena.push(.{ .ident = .{ .name = ident.name, .span = ident.span } });
+    const null_lit = try arena.push(.{ .null_lit = .{ .span = span } });
+    const cond = try arena.push(.{ .binary_expr = .{ .op = .neq, .left = cond_lhs, .right = null_lit, .span = span } });
+
+    if (is_await) {
+        const obj1 = try arena.push(.{ .ident = .{ .name = ident.name, .span = ident.span } });
+        const sym1 = try arena.push(.{ .ident = .{ .name = "Symbol", .span = span } });
+        const async_prop = try arena.push(.{ .ident = .{ .name = "asyncDispose", .span = span } });
+        const sym_async = try arena.push(.{ .member_expr = .{ .object = sym1, .prop = async_prop, .computed = false, .optional = false, .span = span } });
+        const m_async = try arena.push(.{ .member_expr = .{ .object = obj1, .prop = sym_async, .computed = true, .optional = false, .span = span } });
+
+        const obj2 = try arena.push(.{ .ident = .{ .name = ident.name, .span = ident.span } });
+        const sym2 = try arena.push(.{ .ident = .{ .name = "Symbol", .span = span } });
+        const sync_prop = try arena.push(.{ .ident = .{ .name = "dispose", .span = span } });
+        const sym_sync = try arena.push(.{ .member_expr = .{ .object = sym2, .prop = sync_prop, .computed = false, .optional = false, .span = span } });
+        const m_sync = try arena.push(.{ .member_expr = .{ .object = obj2, .prop = sym_sync, .computed = true, .optional = false, .span = span } });
+
+        const fn_expr = try arena.push(.{ .binary_expr = .{ .op = .question2, .left = m_async, .right = m_sync, .span = span } });
+        const d_id = try arena.push(.{ .ident = .{ .name = "_d", .span = span } });
+        const decl = try arena.push(.{ .var_decl = .{
+            .kind = .@"const",
+            .declarators = try alloc.dupe(ast.VarDeclarator, &.{.{ .id = d_id, .init = fn_expr, .type_ann = null, .span = span }}),
+            .span = span,
+        } });
+        const d_ref1 = try arena.push(.{ .ident = .{ .name = "_d", .span = span } });
+        const null2 = try arena.push(.{ .null_lit = .{ .span = span } });
+        const d_cond = try arena.push(.{ .binary_expr = .{ .op = .neq, .left = d_ref1, .right = null2, .span = span } });
+        const d_ref2 = try arena.push(.{ .ident = .{ .name = "_d", .span = span } });
+        const call_prop = try arena.push(.{ .ident = .{ .name = "call", .span = span } });
+        const d_call_mem = try arena.push(.{ .member_expr = .{ .object = d_ref2, .prop = call_prop, .computed = false, .optional = false, .span = span } });
+        const this_arg = try arena.push(.{ .ident = .{ .name = ident.name, .span = ident.span } });
+        const d_call = try arena.push(.{ .call_expr = .{
+            .callee = d_call_mem,
+            .type_args = &.{},
+            .args = try alloc.dupe(ast.Argument, &.{.{ .expr = this_arg, .spread = false }}),
+            .optional = false,
+            .span = span,
+        } });
+        const awaited = try arena.push(.{ .await_expr = .{ .argument = d_call, .span = span } });
+        const await_stmt = try arena.push(.{ .expr_stmt = .{ .expr = awaited, .span = span } });
+        const inner_if = try arena.push(.{ .if_stmt = .{ .cond = d_cond, .consequent = await_stmt, .alternate = null, .span = span } });
+        const blk = try arena.push(.{ .block = .{ .body = try alloc.dupe(ast.NodeId, &.{ decl, inner_if }), .span = span } });
+        return arena.push(.{ .if_stmt = .{ .cond = cond, .consequent = blk, .alternate = null, .span = span } });
+    }
+
     const obj = try arena.push(.{ .ident = .{ .name = ident.name, .span = ident.span } });
     const sym = try arena.push(.{ .ident = .{ .name = "Symbol", .span = span } });
-    const prop_name: []const u8 = if (is_await) "asyncDispose" else "dispose";
-    const prop = try arena.push(.{ .ident = .{ .name = prop_name, .span = span } });
+    const prop = try arena.push(.{ .ident = .{ .name = "dispose", .span = span } });
     const sym_member = try arena.push(.{ .member_expr = .{ .object = sym, .prop = prop, .computed = false, .optional = false, .span = span } });
     const member = try arena.push(.{ .member_expr = .{ .object = obj, .prop = sym_member, .computed = true, .optional = false, .span = span } });
     const call = try arena.push(.{ .call_expr = .{ .callee = member, .type_args = &.{}, .args = &.{}, .optional = true, .span = span } });
-    if (is_await) {
-        return arena.push(.{ .await_expr = .{ .argument = call, .span = span } });
-    }
-    return call;
+    const stmt = try arena.push(.{ .expr_stmt = .{ .expr = call, .span = span } });
+    return arena.push(.{ .if_stmt = .{ .cond = cond, .consequent = stmt, .alternate = null, .span = span } });
 }

@@ -105,4 +105,25 @@ test "lowerUsingDecls converts using -> const" {
     defer alloc.free(out);
     try testing.expect(std.mem.indexOf(u8, out, "const x = get();") != null);
     try testing.expect(std.mem.indexOf(u8, out, "using x") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "if (x != null)") != null);
+}
+
+test "lowerUsingDecls handles await using fallback and switch cases" {
+    const alloc = testing.allocator;
+    var parsed = try util.parseTs(
+        \\async function f(k: number) {
+        \\  switch (k) {
+        \\    case 1:
+        \\      await using r = open();
+        \\      use(r);
+        \\  }
+        \\}
+    , alloc);
+    defer parsed.deinit();
+    try strip_types.lowerUsingDecls(&parsed.arena, parsed.alloc);
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "await using") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "r[Symbol.asyncDispose] ?? r[Symbol.dispose]") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "await _d.call(r)") != null);
 }
