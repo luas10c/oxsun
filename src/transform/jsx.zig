@@ -5,7 +5,7 @@ const lexer = @import("lexer");
 
 const NodeId = ast.NodeId;
 
-pub const JsxRuntime = enum { classic, automatic };
+pub const JsxRuntime = enum { classic, automatic, automatic_dev };
 
 pub const JsxConfig = struct {
     runtime: JsxRuntime = .classic,

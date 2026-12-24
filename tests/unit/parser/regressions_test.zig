@@ -966,6 +966,24 @@ test "quoted enum member names with quotes are escaped and generic JSX tags stri
     try testing.expect(std.mem.indexOf(u8, jsx_out, "React.createElement(MyComp,") != null);
 }
 
+test "jsx automatic dev runtime emits _jsxDEV with source location metadata" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse(
+        "const el = <div key={k}><span>a</span><span>b</span></div>;\n",
+        alloc,
+        .{ .typescript = true, .jsx = true, .jsx_automatic = true, .jsx_dev = true },
+    );
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "react/jsx-dev-runtime") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_jsxDEV(\"div\",") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "fileName:") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "lineNumber:") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "columnNumber:") != null);
+}
+
 test "jsx expression containers use real AST parser for complex TS expressions" {
     const alloc = testing.allocator;
     var parsed = try util.parse(

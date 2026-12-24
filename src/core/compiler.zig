@@ -397,7 +397,8 @@ pub fn compileWithArena(
         .check = cfg.check,
         .jsx_factory = cfg.transform.react.jsx_factory,
         .jsx_fragment = cfg.transform.react.jsx_fragment,
-        .jsx_automatic = cfg.transform.react.jsx_runtime == .automatic,
+        .jsx_automatic = cfg.transform.react.jsx_runtime == .automatic or cfg.transform.react.jsx_runtime == .automatic_dev,
+        .jsx_dev = cfg.transform.react.jsx_runtime == .automatic_dev,
         .jsx_import_source = cfg.transform.react.jsx_import_source,
     };
 

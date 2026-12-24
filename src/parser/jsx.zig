@@ -380,12 +380,14 @@ pub fn consumeJsxRaw(self: *Parser) []const u8 {
 pub fn makeJsxRuntimeImport(self: *Parser) anyerror!@import("ast").NodeId {
     const zero_sp = @import("ast").Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
     const base: []const u8 = if (self.opts.jsx_import_source.len > 0) self.opts.jsx_import_source else "react";
-    const source_text = try std.fmt.allocPrint(self.alloc, "{s}/jsx-runtime", .{base});
+    const suffix: []const u8 = if (self.opts.jsx_dev) "/jsx-dev-runtime" else "/jsx-runtime";
+    const source_text = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ base, suffix });
     const quoted = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{source_text});
     const source_node = try self.arena.push(.{ .str_lit = .{ .raw = quoted, .value = source_text, .span = zero_sp } });
 
     var specs = std.ArrayListUnmanaged(@import("ast").ImportSpecifier).empty;
     const wanted = [_]struct { imported: []const u8, local: []const u8, needed: bool }{
+        .{ .imported = "jsxDEV", .local = "_jsxDEV", .needed = self.jsx_uses_jsxdev },
         .{ .imported = "jsx", .local = "_jsx", .needed = self.jsx_uses_jsx },
         .{ .imported = "jsxs", .local = "_jsxs", .needed = self.jsx_uses_jsxs },
         .{ .imported = "Fragment", .local = "_Fragment", .needed = self.jsx_uses_fragment },
@@ -484,6 +486,7 @@ pub fn jsxParseEmbeddedExpr(self: *Parser, expr_src: []const u8, fallback_span: 
     }
     self.jsx_uses_jsx = self.jsx_uses_jsx or sub.jsx_uses_jsx;
     self.jsx_uses_jsxs = self.jsx_uses_jsxs or sub.jsx_uses_jsxs;
+    self.jsx_uses_jsxdev = self.jsx_uses_jsxdev or sub.jsx_uses_jsxdev;
     self.jsx_uses_fragment = self.jsx_uses_fragment or sub.jsx_uses_fragment;
     self.saw_decorators = self.saw_decorators or sub.saw_decorators;
     self.saw_imports = self.saw_imports or sub.saw_imports;
@@ -515,13 +518,7 @@ pub fn jsxBuildCallNode(
             }
             try filtered_props.append(self.alloc, prop);
         }
-        const factory_name: []const u8 = if (children.len > 1) blk: {
-            self.jsx_uses_jsxs = true;
-            break :blk "_jsxs";
-        } else blk: {
-            self.jsx_uses_jsx = true;
-            break :blk "_jsx";
-        };
+        const is_static_children = children.len > 1;
         if (children.len == 1) {
             const key = try self.arena.push(.{ .ident = .{ .name = "children", .span = span } });
             try filtered_props.append(self.alloc, .{ .kv = .{ .key = key, .value = children[0], .computed = false, .span = span } });
@@ -536,6 +533,46 @@ pub fn jsxBuildCallNode(
             .props = try filtered_props.toOwnedSlice(self.alloc),
             .span = span,
         } });
+        if (self.opts.jsx_dev) {
+            self.jsx_uses_jsxdev = true;
+            const callee = try self.arena.push(.{ .ident = .{ .name = "_jsxDEV", .span = span } });
+            const key_arg = key_node orelse try self.arena.push(.{ .undefined_ref = .{ .span = span } });
+            const static_arg = try self.arena.push(.{ .bool_lit = .{ .value = is_static_children, .span = span } });
+            const fn_escaped = try escapeString(self.alloc, self.filename);
+            const fn_raw = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{fn_escaped});
+            const fn_val = try self.arena.push(.{ .str_lit = .{ .raw = fn_raw, .value = self.filename, .span = span } });
+            const line_raw = try std.fmt.allocPrint(self.alloc, "{d}", .{span.line});
+            const line_val = try self.arena.push(.{ .num_lit = .{ .raw = line_raw, .span = span } });
+            const col_raw = try std.fmt.allocPrint(self.alloc, "{d}", .{span.col});
+            const col_val = try self.arena.push(.{ .num_lit = .{ .raw = col_raw, .span = span } });
+            const loc_props = try self.alloc.alloc(@import("ast").ObjectProp, 3);
+            loc_props[0] = .{ .kv = .{ .key = try self.arena.push(.{ .ident = .{ .name = "fileName", .span = span } }), .value = fn_val, .computed = false, .span = span } };
+            loc_props[1] = .{ .kv = .{ .key = try self.arena.push(.{ .ident = .{ .name = "lineNumber", .span = span } }), .value = line_val, .computed = false, .span = span } };
+            loc_props[2] = .{ .kv = .{ .key = try self.arena.push(.{ .ident = .{ .name = "columnNumber", .span = span } }), .value = col_val, .computed = false, .span = span } };
+            const loc_obj = try self.arena.push(.{ .object_expr = .{ .props = loc_props, .span = span } });
+            const this_arg = try self.arena.push(.{ .ident = .{ .name = "this", .span = span } });
+            const args = try self.alloc.alloc(@import("ast").Argument, 6);
+            args[0] = .{ .expr = tag_node, .spread = false };
+            args[1] = .{ .expr = props_node, .spread = false };
+            args[2] = .{ .expr = key_arg, .spread = false };
+            args[3] = .{ .expr = static_arg, .spread = false };
+            args[4] = .{ .expr = loc_obj, .spread = false };
+            args[5] = .{ .expr = this_arg, .spread = false };
+            return self.arena.push(.{ .call_expr = .{
+                .callee = callee,
+                .type_args = &.{},
+                .args = args,
+                .optional = false,
+                .span = span,
+            } });
+        }
+        const factory_name: []const u8 = if (is_static_children) blk: {
+            self.jsx_uses_jsxs = true;
+            break :blk "_jsxs";
+        } else blk: {
+            self.jsx_uses_jsx = true;
+            break :blk "_jsx";
+        };
         const callee = try self.arena.push(.{ .ident = .{ .name = factory_name, .span = span } });
         const arg_count: usize = if (key_node != null) 3 else 2;
         const args = try self.alloc.alloc(@import("ast").Argument, arg_count);

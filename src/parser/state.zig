@@ -23,6 +23,7 @@ pub const ParseOptions = struct {
     jsx_factory: []const u8 = "React.createElement",
     jsx_fragment: []const u8 = "React.Fragment",
     jsx_automatic: bool = false,
+    jsx_dev: bool = false,
     jsx_import_source: []const u8 = "react",
 };
 
@@ -46,6 +47,7 @@ pub const Parser = struct {
     parse_error_count: u32 = 0,
     jsx_uses_jsx: bool = false,
     jsx_uses_jsxs: bool = false,
+    jsx_uses_jsxdev: bool = false,
     jsx_uses_fragment: bool = false,
     await_ctx: bool = false,
     gen_ctx: bool = false,
@@ -245,7 +247,7 @@ pub const Parser = struct {
             try body.append(self.alloc, stmt);
         }
         if (self.step_budget_exceeded) self.budgetError();
-        if (self.opts.jsx_automatic and (self.jsx_uses_jsx or self.jsx_uses_jsxs or self.jsx_uses_fragment)) {
+        if (self.opts.jsx_automatic and (self.jsx_uses_jsx or self.jsx_uses_jsxs or self.jsx_uses_jsxdev or self.jsx_uses_fragment)) {
             const import_id = try self.makeJsxRuntimeImport();
             try body.insert(self.alloc, 0, import_id);
         }
