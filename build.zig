@@ -252,6 +252,41 @@ pub fn build(b: *std.Build) void {
     const install = b.addInstallFile(addon.getEmittedBin(), "transform.node");
     b.getInstallStep().dependOn(&install.step);
 
+    // Standalone parser N-API addon (`zig-out/parser.node`) without transform/codegen/resolver.
+    const parser_addon_module = loadModule(b, "src/parser_addon.zig", target, optimize);
+    parser_addon_module.link_libc = true;
+    parser_addon_module.addIncludePath(.{ .cwd_relative = node_include });
+    for ([_][]const u8{".cache/node/headers/include/node"}) |p| {
+        if (node_include_opt) |explicit| {
+            if (std.mem.eql(u8, p, explicit)) continue;
+        }
+        if (probeIncludePath(b, p, "cache")) |found| {
+            parser_addon_module.addIncludePath(.{ .cwd_relative = found });
+        }
+    }
+    addImports(parser_addon_module, &.{
+        .{ .name = "ast", .module = ast_mod },
+        .{ .name = "parser", .module = parser_mod },
+        .{ .name = "diagnostics", .module = diagnostics_mod },
+    });
+    const parser_addon = b.addLibrary(.{
+        .name = "parser_addon",
+        .root_module = parser_addon_module,
+        .linkage = .dynamic,
+    });
+    if (target.result.os.tag == .windows) {
+        const node_libs_root = b.option([]const u8, "parser_node_lib", "Root dir containing win-{x64,arm64,x86}/node.lib") orelse ".cache/node/libs";
+        const win_arch_dir = windowsLibsArchDir(target.result.cpu.arch);
+        const win_lib_path = if (std.mem.endsWith(u8, node_libs_root, win_arch_dir)) node_libs_root else b.pathJoin(&.{ node_libs_root, win_arch_dir });
+        parser_addon_module.addLibraryPath(.{ .cwd_relative = win_lib_path });
+        parser_addon_module.linkSystemLibrary("node", .{});
+    }
+    if (target.result.os.tag == .macos) {
+        parser_addon.linker_allow_shlib_undefined = true;
+    }
+    const install_parser = b.addInstallFile(parser_addon.getEmittedBin(), "parser.node");
+    b.getInstallStep().dependOn(&install_parser.step);
+
     // Shared module graph used by tests and conformance.
     const common_imports: []const ModuleImport = &.{
         .{ .name = "token", .module = token_mod },

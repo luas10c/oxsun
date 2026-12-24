@@ -46,6 +46,8 @@ pub const napi_valuetype = enum(c_int) {
 };
 
 pub const napi_ok: napi_status = .napi_ok;
+pub const napi_undefined: napi_valuetype = .napi_undefined;
+pub const napi_null: napi_valuetype = .napi_null;
 pub const napi_string: napi_valuetype = .napi_string;
 pub const napi_object: napi_valuetype = .napi_object;
 pub const napi_function: napi_valuetype = .napi_function;
@@ -62,6 +64,7 @@ const std = @import("std");
 pub extern fn napi_get_cb_info(env: napi_env, cbinfo: napi_callback_info, argc: *usize, argv: [*c]napi_value, this_arg: *napi_value, data: ?*?*anyopaque) napi_status;
 pub extern fn napi_typeof(env: napi_env, value: napi_value, result: *napi_valuetype) napi_status;
 pub extern fn napi_get_value_bool(env: napi_env, value: napi_value, result: *bool) napi_status;
+pub extern fn napi_get_boolean(env: napi_env, value: bool, result: *napi_value) napi_status;
 pub extern fn napi_get_value_string_utf8(env: napi_env, value: napi_value, buf: [*c]u8, bufsize: usize, result: *usize) napi_status;
 pub extern fn napi_create_string_utf8(env: napi_env, str: [*c]const u8, length: usize, result: *napi_value) napi_status;
 pub extern fn napi_create_object(env: napi_env, result: *napi_value) napi_status;
