@@ -94,6 +94,29 @@ pub const Scope = struct {
                 try self.scanMutationsNode(arena, s.consequent);
                 if (s.alternate) |alt| try self.scanMutationsNode(arena, alt);
             },
+            .for_stmt => |f| {
+                if (f.init) |i| try self.scanMutationsNode(arena, i);
+                if (f.cond) |c| try self.scanMutationsNode(arena, c);
+                if (f.update) |u| try self.scanMutationsNode(arena, u);
+                try self.scanMutationsNode(arena, f.body);
+            },
+            .while_stmt => |w| {
+                try self.scanMutationsNode(arena, w.cond);
+                try self.scanMutationsNode(arena, w.body);
+            },
+            .switch_stmt => |sw| {
+                try self.scanMutationsNode(arena, sw.disc);
+                for (sw.cases) |cs| {
+                    if (cs.cond) |c| try self.scanMutationsNode(arena, c);
+                    try self.scanMutations(arena, cs.body);
+                }
+            },
+            .try_stmt => |tr| {
+                try self.scanMutationsNode(arena, tr.block);
+                if (tr.handler) |h| try self.scanMutationsNode(arena, h.body);
+                if (tr.finalizer) |fin| try self.scanMutationsNode(arena, fin);
+            },
+            .labeled_stmt => |lb| try self.scanMutationsNode(arena, lb.body),
             .assign_expr => |a| {
                 if (rootIdentName(arena, a.left)) |name| {
                     try self.mutated.put(self.alloc, name, {});
@@ -143,6 +166,16 @@ pub fn bodyReturnsJsx(arena: *const ast.Arena, stmts: []const NodeId) bool {
                 if (stmtReturnsJsx(arena, s.consequent)) return true;
                 if (s.alternate) |alt| if (stmtReturnsJsx(arena, alt)) return true;
             },
+            .switch_stmt => |sw| {
+                for (sw.cases) |cs| if (bodyReturnsJsx(arena, cs.body)) return true;
+            },
+            .try_stmt => |tr| {
+                if (stmtReturnsJsx(arena, tr.block)) return true;
+                if (tr.handler) |h| if (stmtReturnsJsx(arena, h.body)) return true;
+                if (tr.finalizer) |fin| if (stmtReturnsJsx(arena, fin)) return true;
+            },
+            .for_stmt => |f| if (stmtReturnsJsx(arena, f.body)) return true,
+            .while_stmt => |w| if (stmtReturnsJsx(arena, w.body)) return true,
             else => {},
         }
     }

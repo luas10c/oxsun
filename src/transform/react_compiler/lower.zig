@@ -308,7 +308,8 @@ fn transformFunctionBody(
                             try scope.addLocalPattern(arena, decl_id, true);
                             continue;
                         }
-                        if (auto_memo_enabled and vd_kind == .@"const" and decl_count == 1) {
+                        const decl_mutated = if (arena.get(decl_id).* == .ident) scope.mutated.contains(arena.get(decl_id).ident.name) else false;
+                        if (auto_memo_enabled and vd_kind == .@"const" and decl_count == 1 and !decl_mutated) {
                             if (try tryStageAutoMemo(&ctx, &scope, &pending_scope, init_id, &new_body)) |temp_id| {
                                 arena.getMut(stmt_id).var_decl.declarators[di].init = temp_id;
                                 try scope.addLocalPattern(arena, decl_id, true);
@@ -359,6 +360,46 @@ fn transformFunctionBody(
                 if (auto_memo_enabled) {
                     try transformNestedBlock(&ctx, &scope, cons_id);
                     if (alt_id_opt) |alt_id| try transformNestedBlock(&ctx, &scope, alt_id);
+                }
+                try new_body.append(alloc, stmt_id);
+            },
+            .switch_stmt => {
+                const case_count = arena.get(stmt_id).switch_stmt.cases.len;
+                try pending_scope.flush(&ctx, &new_body);
+                if (auto_memo_enabled) {
+                    for (0..case_count) |ci| {
+                        const case_body = arena.get(stmt_id).switch_stmt.cases[ci].body;
+                        const updated = try transformNestedStmts(&ctx, &scope, case_body, false);
+                        arena.getMut(stmt_id).switch_stmt.cases[ci].body = updated;
+                    }
+                }
+                try new_body.append(alloc, stmt_id);
+            },
+            .try_stmt => {
+                const try_blk = arena.get(stmt_id).try_stmt.block;
+                const handler_blk = if (arena.get(stmt_id).try_stmt.handler) |h| h.body else null;
+                const fin_blk = arena.get(stmt_id).try_stmt.finalizer;
+                try pending_scope.flush(&ctx, &new_body);
+                if (auto_memo_enabled) {
+                    try transformNestedBlock(&ctx, &scope, try_blk);
+                    if (handler_blk) |hb| try transformNestedBlock(&ctx, &scope, hb);
+                    if (fin_blk) |fb| try transformNestedBlock(&ctx, &scope, fb);
+                }
+                try new_body.append(alloc, stmt_id);
+            },
+            .for_stmt => {
+                const body_id = arena.get(stmt_id).for_stmt.body;
+                try pending_scope.flush(&ctx, &new_body);
+                if (auto_memo_enabled) {
+                    try transformLoopBlock(&ctx, &scope, body_id);
+                }
+                try new_body.append(alloc, stmt_id);
+            },
+            .while_stmt => {
+                const body_id = arena.get(stmt_id).while_stmt.body;
+                try pending_scope.flush(&ctx, &new_body);
+                if (auto_memo_enabled) {
+                    try transformLoopBlock(&ctx, &scope, body_id);
                 }
                 try new_body.append(alloc, stmt_id);
             },
@@ -539,10 +580,27 @@ fn tryStageAutoMemo(
 }
 
 fn transformNestedBlock(ctx: *CacheCtx, outer_scope: *const analyze.Scope, block_id: NodeId) anyerror!void {
-    const blk = ctx.arena.getMut(block_id);
+    const blk = ctx.arena.get(block_id);
     if (blk.* != .block) return;
-    const old_body = blk.block.body;
+    const updated = try transformNestedStmts(ctx, outer_scope, blk.block.body, false);
+    ctx.arena.getMut(block_id).block.body = updated;
+}
 
+fn transformLoopBlock(ctx: *CacheCtx, outer_scope: *const analyze.Scope, block_id: NodeId) anyerror!void {
+    const blk = ctx.arena.get(block_id);
+    if (blk.* != .block) return;
+    // Inside loops, only hoist/memoize constant (0-dep) expressions to avoid
+    // overwriting a single cache slot with loop-variant values across iterations.
+    const updated = try transformNestedStmts(ctx, outer_scope, blk.block.body, true);
+    ctx.arena.getMut(block_id).block.body = updated;
+}
+
+fn transformNestedStmts(
+    ctx: *CacheCtx,
+    outer_scope: *const analyze.Scope,
+    old_body: []const NodeId,
+    constants_only: bool,
+) anyerror![]NodeId {
     var local_scope = analyze.Scope.init(ctx.alloc);
     defer local_scope.deinit();
     var it = outer_scope.reactive_locals.keyIterator();
@@ -555,28 +613,94 @@ fn transformNestedBlock(ctx: *CacheCtx, outer_scope: *const analyze.Scope, block
     defer pending.deinit(ctx.alloc);
 
     for (old_body) |stmt_id| {
-        const stmt = ctx.arena.getMut(stmt_id);
-        switch (stmt.*) {
-            .var_decl => |*vd| {
-                if (vd.kind == .@"const" and vd.declarators.len == 1 and vd.declarators[0].init != null) {
-                    if (try tryStageAutoMemo(ctx, &local_scope, &pending, vd.declarators[0].init.?, &new_body)) |temp_id| {
-                        vd.declarators[0].init = temp_id;
-                        try local_scope.addLocalPattern(ctx.arena, vd.declarators[0].id, true);
-                        try pending.deferred_stmts.append(ctx.alloc, stmt_id);
-                        continue;
+        const tag = std.meta.activeTag(ctx.arena.get(stmt_id).*);
+        switch (tag) {
+            .var_decl => {
+                const vd_kind = ctx.arena.get(stmt_id).var_decl.kind;
+                const decl_count = ctx.arena.get(stmt_id).var_decl.declarators.len;
+                if (vd_kind == .@"const" and decl_count == 1) {
+                    if (ctx.arena.get(stmt_id).var_decl.declarators[0].init) |init_id| {
+                        const allow = if (constants_only) try isConstantExpr(ctx, &local_scope, init_id) else true;
+                        if (allow) {
+                            if (try tryStageAutoMemo(ctx, &local_scope, &pending, init_id, &new_body)) |temp_id| {
+                                ctx.arena.getMut(stmt_id).var_decl.declarators[0].init = temp_id;
+                                const decl_id = ctx.arena.get(stmt_id).var_decl.declarators[0].id;
+                                try local_scope.addLocalPattern(ctx.arena, decl_id, !constants_only);
+                                try pending.deferred_stmts.append(ctx.alloc, stmt_id);
+                                continue;
+                            }
+                        }
                     }
                 }
                 try pending.flush(ctx, &new_body);
-                for (vd.declarators) |d| try local_scope.addLocalPattern(ctx.arena, d.id, d.init != null);
+                const dc = ctx.arena.get(stmt_id).var_decl.declarators.len;
+                for (0..dc) |di| {
+                    const decl = ctx.arena.get(stmt_id).var_decl.declarators[di];
+                    try local_scope.addLocalPattern(ctx.arena, decl.id, decl.init != null and !constants_only);
+                }
                 try new_body.append(ctx.alloc, stmt_id);
             },
-            .return_stmt => |*ret| {
-                if (ret.argument) |arg_id| {
-                    if (try tryStageAutoMemo(ctx, &local_scope, &pending, arg_id, &new_body)) |temp_id| {
-                        ret.argument = temp_id;
+            .return_stmt => {
+                if (ctx.arena.get(stmt_id).return_stmt.argument) |arg_id| {
+                    const allow = if (constants_only) try isConstantExpr(ctx, &local_scope, arg_id) else true;
+                    if (allow) {
+                        if (try tryStageAutoMemo(ctx, &local_scope, &pending, arg_id, &new_body)) |temp_id| {
+                            ctx.arena.getMut(stmt_id).return_stmt.argument = temp_id;
+                        }
                     }
                 }
                 try pending.flush(ctx, &new_body);
+                try new_body.append(ctx.alloc, stmt_id);
+            },
+            .if_stmt => {
+                const cons_id = ctx.arena.get(stmt_id).if_stmt.consequent;
+                const alt_id_opt = ctx.arena.get(stmt_id).if_stmt.alternate;
+                try pending.flush(ctx, &new_body);
+                if (constants_only) {
+                    try transformLoopBlock(ctx, &local_scope, cons_id);
+                    if (alt_id_opt) |alt_id| try transformLoopBlock(ctx, &local_scope, alt_id);
+                } else {
+                    try transformNestedBlock(ctx, &local_scope, cons_id);
+                    if (alt_id_opt) |alt_id| try transformNestedBlock(ctx, &local_scope, alt_id);
+                }
+                try new_body.append(ctx.alloc, stmt_id);
+            },
+            .try_stmt => {
+                const try_blk = ctx.arena.get(stmt_id).try_stmt.block;
+                const handler_blk = if (ctx.arena.get(stmt_id).try_stmt.handler) |h| h.body else null;
+                const fin_blk = ctx.arena.get(stmt_id).try_stmt.finalizer;
+                try pending.flush(ctx, &new_body);
+                if (constants_only) {
+                    try transformLoopBlock(ctx, &local_scope, try_blk);
+                    if (handler_blk) |hb| try transformLoopBlock(ctx, &local_scope, hb);
+                    if (fin_blk) |fb| try transformLoopBlock(ctx, &local_scope, fb);
+                } else {
+                    try transformNestedBlock(ctx, &local_scope, try_blk);
+                    if (handler_blk) |hb| try transformNestedBlock(ctx, &local_scope, hb);
+                    if (fin_blk) |fb| try transformNestedBlock(ctx, &local_scope, fb);
+                }
+                try new_body.append(ctx.alloc, stmt_id);
+            },
+            .switch_stmt => {
+                const case_count = ctx.arena.get(stmt_id).switch_stmt.cases.len;
+                try pending.flush(ctx, &new_body);
+                for (0..case_count) |ci| {
+                    const case_body = ctx.arena.get(stmt_id).switch_stmt.cases[ci].body;
+                    const updated = try transformNestedStmts(ctx, &local_scope, case_body, constants_only);
+                    ctx.arena.getMut(stmt_id).switch_stmt.cases[ci].body = updated;
+                }
+                try new_body.append(ctx.alloc, stmt_id);
+            },
+            .for_stmt => {
+                const body_id = ctx.arena.get(stmt_id).for_stmt.body;
+                try pending.flush(ctx, &new_body);
+                try transformLoopBlock(ctx, &local_scope, body_id);
+                try new_body.append(ctx.alloc, stmt_id);
+            },
+            .while_stmt => {
+                const body_id = ctx.arena.get(stmt_id).while_stmt.body;
+                try pending.flush(ctx, &new_body);
+                try transformLoopBlock(ctx, &local_scope, body_id);
                 try new_body.append(ctx.alloc, stmt_id);
             },
             else => {
@@ -586,7 +710,16 @@ fn transformNestedBlock(ctx: *CacheCtx, outer_scope: *const analyze.Scope, block
         }
     }
     try pending.flush(ctx, &new_body);
-    ctx.arena.getMut(block_id).block.body = try new_body.toOwnedSlice(ctx.alloc);
+    return try new_body.toOwnedSlice(ctx.alloc);
+}
+
+fn isConstantExpr(ctx: *CacheCtx, scope: *const analyze.Scope, expr_id: NodeId) !bool {
+    var deps = std.ArrayListUnmanaged(analyze.ReactiveDep).empty;
+    defer deps.deinit(ctx.alloc);
+    var seen = std.StringHashMapUnmanaged(void).empty;
+    defer seen.deinit(ctx.alloc);
+    try analyze.collectReactiveDeps(ctx.arena, scope, ctx.alloc, expr_id, &deps, &seen);
+    return deps.items.len == 0;
 }
 
 fn tryLowerUseContext(arena: *ast.Arena, expr_id: NodeId) !?NodeId {

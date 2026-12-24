@@ -188,3 +188,42 @@ test "auto-memoization runs inside if/else branches" {
     try testing.expect(std.mem.indexOf(u8, out, "Symbol.for(\"react.memo_cache_sentinel\")") != null);
     try testing.expect(std.mem.indexOf(u8, out, "!== label") != null);
 }
+
+test "auto-memoization works in switch and try/catch and tracks mutations inside loops" {
+    const alloc = testing.allocator;
+    const out = try compileReact19(
+        \\function View({ kind, label }) {
+        \\  switch (kind) {
+        \\    case "a":
+        \\      return <span>{label}</span>;
+        \\    default:
+        \\      try {
+        \\        return <div>Ok</div>;
+        \\      } catch (e) {
+        \\        return <div>Err</div>;
+        \\      }
+        \\  }
+        \\}
+    , alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const $ = _c(") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "!== label") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "Symbol.for(\"react.memo_cache_sentinel\")") != null);
+
+    const loop_out = try compileReact19(
+        \\function LoopView({ items }) {
+        \\  const acc = [];
+        \\  for (let i = 0; i < items.length; i++) {
+        \\    acc.push(items[i]);
+        \\    const icon = <span>*</span>;
+        \\    acc.push(icon);
+        \\  }
+        \\  return <div>{acc}</div>;
+        \\}
+    , alloc);
+    defer alloc.free(loop_out);
+    // `acc` is mutated inside the loop, so `const acc = [];` must NOT be cached.
+    try testing.expect(std.mem.indexOf(u8, loop_out, "const acc = [];") != null);
+    // Constant JSX inside the loop IS safely cached once with sentinel.
+    try testing.expect(std.mem.indexOf(u8, loop_out, "Symbol.for(\"react.memo_cache_sentinel\")") != null);
+}
