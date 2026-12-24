@@ -1751,9 +1751,23 @@ pub const Parser = struct {
         }
 
         if (self.eat(.arrow)) {
-            const params = try self.alloc.alloc(@import("ast").NodeId, items.items.len);
-            const defaults = try self.alloc.alloc(?@import("ast").NodeId, items.items.len);
-            for (items.items, 0..) |item, i| {
+            // Erase a leading TS `this` parameter.
+            var start_idx: usize = 0;
+            if (items.items.len > 0) {
+                const first = arena_item_kind: {
+                    const n = self.arena.get(items.items[0]);
+                    switch (n.*) {
+                        .ident => |id| break :arena_item_kind std.mem.eql(u8, id.name, "this"),
+                        .assign_expr => |a| break :arena_item_kind self.arena.get(a.left).* == .ident and std.mem.eql(u8, self.arena.get(a.left).ident.name, "this"),
+                        else => break :arena_item_kind false,
+                    }
+                };
+                if (first) start_idx = 1;
+            }
+            const param_items = items.items[start_idx..];
+            const params = try self.alloc.alloc(@import("ast").NodeId, param_items.len);
+            const defaults = try self.alloc.alloc(?@import("ast").NodeId, param_items.len);
+            for (param_items, 0..) |item, i| {
                 switch (self.arena.get(item).*) {
                     .assign_expr => |a| if (a.op == .eq) {
                         params[i] = try self.expressionToBindingPattern(a.left);
@@ -2637,6 +2651,23 @@ pub const Parser = struct {
                 try readonly.append(self.alloc, param_readonly);
                 // Invalid TS (rest must be last) but parses: keep going
                 // after a comma instead of failing the whole file.
+                if (!self.eat(.comma)) break;
+                continue;
+            }
+
+            // TS `this` parameter: erased entirely (not a runtime param).
+            if (ids.items.len == 0 and self.cur.kind == .kw_this) {
+                self.advance();
+                if (self.cur.kind == .question) self.advance();
+                if (self.cur.kind == .bang) self.advance();
+                if (self.opts.typescript and self.cur.kind == .colon) {
+                    self.advance();
+                    _ = try self.parseTsType();
+                }
+                if (self.cur.kind == .eq) {
+                    self.advance();
+                    _ = try self.parseAssign();
+                }
                 if (!self.eat(.comma)) break;
                 continue;
             }

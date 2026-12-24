@@ -740,6 +740,16 @@ test "chained casts and arrow annotations in JSX expressions are cleaned" {
     try testing.expect(std.mem.indexOf(u8, out, ": Item") == null);
 }
 
+test "this parameters are erased from functions, methods and arrows" {
+    const alloc = testing.allocator;
+    const out = try renderTs("function f(this: Foo, x: number) { return x; }\nclass C { m(this: Foo, x: number) { return x; } }\nconst g = (this: Foo, x: number) => x;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "function f(x)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "m(x)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "x => x") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
