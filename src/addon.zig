@@ -506,17 +506,17 @@ fn transformAsyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c
 
 export fn napi_register_module_v1(env: napi_env, exports: napi_value) callconv(.c) napi_value {
     var fn_val: napi_value = null;
-    if (!ok(c.napi_create_function(env, "transform", c.NAPI_AUTO_LENGTH, transformCallback, null, &fn_val))) {
+    if (!ok(c.napi_create_function(env, "transform", c.NAPI_AUTO_LENGTH, transformAsyncCallback, null, &fn_val))) {
         return null;
     }
     if (!ok(c.napi_set_named_property(env, exports, "transform", fn_val))) {
         return null;
     }
-    var async_val: napi_value = null;
-    if (!ok(c.napi_create_function(env, "transformAsync", c.NAPI_AUTO_LENGTH, transformAsyncCallback, null, &async_val))) {
+    var sync_val: napi_value = null;
+    if (!ok(c.napi_create_function(env, "transformSync", c.NAPI_AUTO_LENGTH, transformCallback, null, &sync_val))) {
         return null;
     }
-    if (!ok(c.napi_set_named_property(env, exports, "transformAsync", async_val))) {
+    if (!ok(c.napi_set_named_property(env, exports, "transformSync", sync_val))) {
         return null;
     }
     return exports;
