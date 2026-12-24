@@ -1357,19 +1357,19 @@ pub const Parser = struct {
         }
         // TS non-null assertions are handled inside the postfix loop
         // above so chains like `x!.y` and calls `x!()` parse.
-        // TS as/satisfies
+        // TS as/satisfies (possibly chained: `x as A as B`)
         if (self.opts.typescript) {
-            if (self.cur.kind == .kw_as) {
-                self.advance();
-                _ = try self.parseTsType();
+            while (self.cur.kind == .kw_as or self.cur.kind == .kw_satisfies) {
                 const sp = expr_span(self.arena, expr);
-                expr = try self.arena.push(.{ .ts_as_expr = .{ .expr = expr, .type_ann = 0, .span = sp } });
-            }
-            if (self.cur.kind == .kw_satisfies) {
-                self.advance();
-                _ = try self.parseTsType();
-                const sp = expr_span(self.arena, expr);
-                expr = try self.arena.push(.{ .ts_satisfies = .{ .expr = expr, .type_ann = 0, .span = sp } });
+                if (self.cur.kind == .kw_as) {
+                    self.advance();
+                    _ = try self.parseTsType();
+                    expr = try self.arena.push(.{ .ts_as_expr = .{ .expr = expr, .type_ann = 0, .span = sp } });
+                } else {
+                    self.advance();
+                    _ = try self.parseTsType();
+                    expr = try self.arena.push(.{ .ts_satisfies = .{ .expr = expr, .type_ann = 0, .span = sp } });
+                }
             }
         }
         return expr;
@@ -2126,6 +2126,9 @@ pub const Parser = struct {
                 // `?` at this depth is still awaiting its branch
                 // (`x as const` in a ternary must stop at the colon).
                 if (k == .colon and !pending_conditional) break;
+                // A second cast keyword ends this type: the postfix
+                // loop handles chained `as`/`satisfies` itself.
+                if ((k == .kw_as or k == .kw_satisfies) and !expecting_operand) break;
                 if (k == .question) pending_conditional = true;
                 // `=>` continues a type only after `)` (function type);
                 // anywhere else it belongs to the arrow function itself
@@ -3458,7 +3461,7 @@ pub const Parser = struct {
     /// <li/>)}` previously leaked the inner JSX into the output
     /// verbatim. String literals are skipped so `"<div>"` stays text.
     fn jsxTransformNested(self: *Parser, src: []const u8) []const u8 {
-        const cleaned = self.jsxStripNonNull(src);
+        const cleaned = self.jsxCleanExpr(src);
         var out = std.ArrayListUnmanaged(u8).empty;
         var seg_start: usize = 0;
         var j: usize = 0;
@@ -3491,43 +3494,312 @@ pub const Parser = struct {
         return out.toOwnedSlice(self.alloc) catch cleaned;
     }
 
-    /// Drop TS postfix non-null assertions from a captured JSX
-    /// expression: the expression is copied verbatim into JS output,
-    /// where `x!` is invalid. A `!` is postfix when the previous
-    /// non-space character ends an operand and it is not part of
-    /// `!=`/`!==`; unary `!x` keeps its `!`. String literals skipped.
-    fn jsxStripNonNull(self: *Parser, src: []const u8) []const u8 {
+    /// Token-walk cleaner for captured JSX expressions (copied
+    /// verbatim into JS output): drops postfix non-null `!`, `as` /
+    /// `satisfies` casts with their type, and generic call type
+    /// arguments `foo<T>(...)`. Mirrors the parser's skipType boundary
+    /// rules on the raw token stream.
+    fn jsxCleanExpr(self: *Parser, src: []const u8) []const u8 {
+        var lx = lexer_mod.Lexer.init(src);
         var out = std.ArrayListUnmanaged(u8).empty;
-        var prev: u8 = 0;
-        var j: usize = 0;
-        while (j < src.len) {
-            const c = src[j];
-            if (c == '"' or c == '\'' or c == '`') {
-                const q = c;
-                const start = j;
-                j += 1;
-                while (j < src.len and src[j] != q) {
-                    if (src[j] == '\\' and j + 1 < src.len) j += 1;
-                    j += 1;
-                }
-                if (j < src.len) j += 1;
-                out.appendSlice(self.alloc, src[start..j]) catch {};
-                prev = q;
+        var seg_start: usize = 0;
+        var prev_ends = false;
+        var prev_kind: ?lexer_mod.TokenKind = null;
+        var paren_depth: u32 = 0;
+        while (true) {
+            const tok = lx.next();
+            if (tok.kind == .eof) break;
+            if (tok.kind == .lparen) paren_depth += 1;
+            if (tok.kind == .rparen and paren_depth > 0) paren_depth -= 1;
+            // Arrow parameter/return annotations: `(c: T) =>`,
+            // `(c?: T = d) =>`, `(c): R =>`. Drop `:` plus type when
+            // the enclosing group (or the type itself at depth 0) is
+            // followed by `=>` (optionally via a return-type colon).
+            if (tok.kind == .colon and jsxColonStartsArrowAnnotation(&lx, paren_depth, prev_kind)) {
+                out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
+                seg_start = jsxSkipTypeTokens(&lx);
+                prev_ends = false;
+                prev_kind = .colon;
                 continue;
             }
-            if (c == '!') {
-                const next: u8 = if (j + 1 < src.len) src[j + 1] else 0;
-                const prev_ends_operand = std.ascii.isAlphanumeric(prev) or prev == '_' or prev == '$' or prev == ')' or prev == ']' or prev == '}';
-                if (prev_ends_operand and next != '=') {
-                    j += 1;
+            // `as` / `satisfies` cast after an operand: drop keyword + type.
+            if ((tok.kind == .kw_as or tok.kind == .kw_satisfies) and prev_ends) {
+                out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
+                const end = jsxSkipTypeTokens(&lx);
+                seg_start = end;
+                prev_ends = true;
+                prev_kind = tok.kind;
+                continue;
+            }
+            // Postfix non-null assertion.
+            if (tok.kind == .bang and prev_ends) {
+                out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
+                seg_start = tok.span.end;
+                continue;
+            }
+            // Generic call/arrow type arguments after an operand
+            // (or after `async` in `async <T>(...)`).
+            if (tok.kind == .lt and (prev_ends or prev_kind == .kw_async)) {
+                if (jsxLtStartsGenericArgs(&lx)) {
+                    out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
+                    seg_start = jsxSkipTypeArgsTokens(&lx);
+                    prev_ends = true;
+                    prev_kind = tok.kind;
                     continue;
                 }
             }
-            out.append(self.alloc, c) catch {};
-            if (!std.ascii.isWhitespace(c)) prev = c;
-            j += 1;
+            prev_ends = jsxTokenEndsOperand(tok.kind);
+            prev_kind = tok.kind;
         }
+        out.appendSlice(self.alloc, src[seg_start..]) catch {};
         return out.toOwnedSlice(self.alloc) catch src;
+    }
+
+    fn jsxTokenEndsOperand(k: lexer_mod.TokenKind) bool {
+        return switch (k) {
+            .ident, .private_name, .number, .string, .template_no_sub, .template_tail, .regex, .rparen, .rbracket, .rbrace, .kw_this, .kw_super, .kw_true, .kw_false, .kw_null, .plus2, .minus2 => true,
+            else => false,
+        };
+    }
+
+    /// Clone-lexer lookahead: true when tokens from just after the `<`
+    /// close at matching `>` immediately before `(`.
+    fn jsxLtStartsGenericArgs(lx: *lexer_mod.Lexer) bool {
+        var clone = lx.*;
+        var depth: u32 = 1;
+        var scanned: u32 = 0;
+        while (scanned < 4096) : (scanned += 1) {
+            switch (clone.next().kind) {
+                .lt => depth += 1,
+                .gt => {
+                    depth -= 1;
+                    if (depth == 0) return clone.next().kind == .lparen;
+                },
+                .gt2, .gt2_eq => {
+                    depth -= @min(depth, 2);
+                    if (depth == 0) return clone.next().kind == .lparen;
+                },
+                .gt3, .gt3_eq => {
+                    depth -= @min(depth, 3);
+                    if (depth == 0) return clone.next().kind == .lparen;
+                },
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
+    }
+
+    /// Consume `<...>` type arguments (lexer is positioned just after
+    /// `<`); returns the offset just past the closing `>`.
+    fn jsxSkipTypeArgsTokens(lx: *lexer_mod.Lexer) usize {
+        var depth: u32 = 1;
+        var end: usize = 0;
+        var scanned: u32 = 0;
+        while (scanned < 8192) : (scanned += 1) {
+            const t = lx.next();
+            end = t.span.end;
+            switch (t.kind) {
+                .lt => depth += 1,
+                .gt => {
+                    depth -= 1;
+                    if (depth == 0) break;
+                },
+                .gt2, .gt2_eq => {
+                    depth -= @min(depth, 2);
+                    if (depth == 0) break;
+                },
+                .gt3, .gt3_eq => {
+                    depth -= @min(depth, 3);
+                    if (depth == 0) break;
+                },
+                .eof => break,
+                else => {},
+            }
+        }
+        return end;
+    }
+
+    /// Consume a type on a raw token stream (mirrors skipType boundary
+    /// rules); returns offset just past the last consumed token.
+    fn jsxSkipTypeTokens(lx: *lexer_mod.Lexer) usize {
+        var depth: u32 = 0;
+        var expecting = true;
+        var pending_cond = false;
+        var asserts_mode = false;
+        var prev_kind: ?lexer_mod.TokenKind = null;
+        var end: usize = 0;
+        var scanned: u32 = 0;
+        while (scanned < 16384) : (scanned += 1) {
+            const tok = lx.next();
+            const k = tok.kind;
+            if (k == .eof) break;
+            defer prev_kind = k;
+            if (k == .gt2 or k == .gt2_eq or k == .gt3 or k == .gt3_eq) {
+                if (depth > 0) {
+                    depth -= @min(depth, if (k == .gt2 or k == .gt2_eq) @as(u32, 2) else 3);
+                    expecting = false;
+                    end = tok.span.end;
+                    if (depth == 0 and !jsxTypeContinues(lx)) break;
+                    continue;
+                }
+                lx.peeked = tok;
+                break;
+            }
+            if (k == .rparen or k == .gt or k == .rbrace or k == .rbracket) {
+                if (depth > 0) {
+                    depth -= 1;
+                    expecting = false;
+                    end = tok.span.end;
+                    if (depth == 0 and !jsxTypeContinues(lx)) break;
+                    continue;
+                }
+                lx.peeked = tok;
+                break;
+            }
+            if (depth == 0) {
+                if (k == .comma or k == .eq or k == .semicolon) {
+                    lx.peeked = tok;
+                    break;
+                }
+                if (k == .colon and !pending_cond) {
+                    lx.peeked = tok;
+                    break;
+                }
+                if ((k == .kw_as or k == .kw_satisfies) and !expecting) {
+                    lx.peeked = tok;
+                    break;
+                }
+                if (k == .question) pending_cond = true;
+                if (k == .arrow and prev_kind != .rparen) {
+                    lx.peeked = tok;
+                    break;
+                }
+                if (k == .arrow and prev_kind == .rparen and lx.peek().kind == .lbrace) {
+                    lx.peeked = tok;
+                    break;
+                }
+                if (!expecting and k == .lbrace) {
+                    lx.peeked = tok;
+                    break;
+                }
+                if (!expecting and k == .ident and !asserts_mode) {
+                    lx.peeked = tok;
+                    break;
+                }
+            }
+            if (k == .template_head) {
+                depth += 1;
+                expecting = true;
+                end = tok.span.end;
+                continue;
+            }
+            if (k == .template_middle) {
+                expecting = true;
+                end = tok.span.end;
+                continue;
+            }
+            if (k == .template_tail) {
+                if (depth > 0) {
+                    depth -= 1;
+                    expecting = false;
+                    end = tok.span.end;
+                    if (depth == 0 and !jsxTypeContinues(lx)) break;
+                    continue;
+                }
+                lx.peeked = tok;
+                break;
+            }
+            if (k == .template_no_sub) {
+                expecting = false;
+                end = tok.span.end;
+                continue;
+            }
+            if (k == .lparen or k == .lt or k == .lbracket or k == .lbrace) {
+                depth += 1;
+                expecting = true;
+                end = tok.span.end;
+                continue;
+            }
+            if (k == .ident and expecting and std.mem.eql(u8, tok.raw, "asserts")) asserts_mode = true;
+            if (k == .lbracket and !expecting and !pending_cond and jsxBracketFollowedByColon(lx)) {
+                lx.peeked = tok;
+                break;
+            }
+            expecting = Parser.typeTokenExpectsOperand(k);
+            end = tok.span.end;
+        }
+        return end;
+    }
+
+    fn jsxTypeContinues(lx: *lexer_mod.Lexer) bool {
+        const k = lx.peek().kind;
+        if (Parser.isTypeContinuationKind(k)) return true;
+        if (k != .lparen) return false;
+        var clone = lx.*;
+        _ = clone.next(); // consume peeked `(`
+        var depth: u32 = 1;
+        var scanned: u32 = 0;
+        while (scanned < 4096) : (scanned += 1) {
+            switch (clone.next().kind) {
+                .lparen => depth += 1,
+                .rparen => {
+                    depth -= 1;
+                    if (depth == 0) return clone.next().kind == .arrow;
+                },
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
+    }
+
+    /// Lookahead from just after a `:` in a JSX expression: true when
+    /// skipping the type lands before `=>` — directly (return type at
+    /// depth 0) or after the enclosing paren group closes (parameter
+    /// annotation). Clone-based; does not disturb the real lexer.
+    fn jsxColonStartsArrowAnnotation(lx: *lexer_mod.Lexer, paren_depth: u32, prev_kind: ?lexer_mod.TokenKind) bool {
+        var clone = lx.*;
+        _ = jsxSkipTypeTokens(&clone);
+        // Return-type colon: `(params): R => ...` — prev token is `)`.
+        if (prev_kind == .rparen or paren_depth == 0) {
+            return clone.next().kind == .arrow;
+        }
+        var rel: u32 = 0;
+        var scanned: u32 = 0;
+        while (scanned < 8192) : (scanned += 1) {
+            switch (clone.next().kind) {
+                .lparen => rel += 1,
+                .rparen => {
+                    if (rel == 0) {
+                        const n = clone.next().kind;
+                        return n == .arrow or n == .colon;
+                    }
+                    rel -= 1;
+                },
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
+    }
+
+    fn jsxBracketFollowedByColon(lx: *lexer_mod.Lexer) bool {
+        var clone = lx.*;
+        var depth: u32 = 1;
+        var scanned: u32 = 0;
+        while (scanned < 4096) : (scanned += 1) {
+            switch (clone.next().kind) {
+                .lbracket => depth += 1,
+                .rbracket => {
+                    depth -= 1;
+                    if (depth == 0) return clone.next().kind == .colon;
+                },
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
     }
 
     fn jsxParseChildren(self: *Parser, src: []const u8, i: *usize) JsxChildren {

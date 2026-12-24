@@ -712,6 +712,34 @@ test "non-null assertions in JSX attribute expressions are stripped" {
     try testing.expect(std.mem.indexOf(u8, out, "a !== b") != null);
 }
 
+test "casts, satisfies and generic calls in JSX expressions are cleaned" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse("const a = <div className={foo as string} data={y as const} style={s satisfies CSSProperties} />;\nconst b = <div>{val as number}{foo<T>(1)}{a < b ? 1 : 2}</div>;\n", alloc, .{ .typescript = true, .jsx = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "as string") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "as const") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "satisfies") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "foo(1)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "a < b ? 1 : 2") != null);
+}
+
+test "chained casts and arrow annotations in JSX expressions are cleaned" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse("const a = <div>{(v as unknown as string)}{items.map((c): string => c.name)}{items.map((c: Item) => c.name)}</div>;\n", alloc, .{ .typescript = true, .jsx = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "as unknown") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "as string") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "(v  )") != null or std.mem.indexOf(u8, out, "(v)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, ": string") == null);
+    try testing.expect(std.mem.indexOf(u8, out, ": Item") == null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
