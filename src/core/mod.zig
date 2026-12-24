@@ -1,3 +1,4 @@
+pub const arena = @import("./arena.zig");
 pub const cache = @import("./cache.zig");
 pub const compiler = @import("./compiler.zig");
 pub const config = @import("./config.zig");
