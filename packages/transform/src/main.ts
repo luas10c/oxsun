@@ -51,9 +51,17 @@ export interface TransformResult {
   diagnostics: TransformDiagnostic[]
 }
 
+export interface BatchInput {
+  filename: string
+  source: string
+}
+
+export type BatchItemResult = TransformResult | { filename: string; error: string }
+
 type NativeBinding = {
   transform: (filename: string, sourceText: string, options?: TransformOptions) => Promise<TransformResult>
   transformSync: (filename: string, sourceText: string, options?: TransformOptions) => TransformResult
+  transformBatch?: (items: BatchInput[], options?: TransformOptions) => Promise<BatchItemResult[]>
 }
 
 function isMusl(): boolean {
@@ -116,3 +124,6 @@ const binding = loadBinding()
 export const { transform } = binding
 /// Runs compilation synchronously on the calling thread (no `await`).
 export const { transformSync } = binding
+/// Runs batch compilation across native worker threads reusing one arena per worker.
+export const transformBatch: (items: BatchInput[], options?: TransformOptions) => Promise<BatchItemResult[]> =
+  binding.transformBatch ?? (async (items, options) => Promise.all(items.map((it) => binding.transform(it.filename, it.source, options))))

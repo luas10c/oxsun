@@ -318,6 +318,19 @@ pub fn compile(
     io: std.Io,
     alloc: std.mem.Allocator,
 ) !CompileResult {
+    var arena_backing = std.heap.ArenaAllocator.init(alloc);
+    defer arena_backing.deinit();
+    return compileWithArena(source_in, filename, cfg, io, alloc, &arena_backing);
+}
+
+pub fn compileWithArena(
+    source_in: []const u8,
+    filename: []const u8,
+    cfg: Config,
+    io: std.Io,
+    alloc: std.mem.Allocator,
+    arena_backing: *std.heap.ArenaAllocator,
+) !CompileResult {
     var source = source_in;
     var decoded_source: ?[]u8 = null;
     defer {
@@ -359,8 +372,9 @@ pub fn compile(
         source = source[3..];
     }
 
-    var arena_backing = std.heap.ArenaAllocator.init(alloc);
-    defer arena_backing.deinit();
+    defer {
+        _ = arena_backing.reset(.{ .retain_with_limit = 4 * 1024 * 1024 });
+    }
     const a = arena_backing.allocator();
 
     var diags = DiagnosticList{};
