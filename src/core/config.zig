@@ -149,8 +149,6 @@ fn readTsConfigDepth(path: []const u8, io: Io, alloc: std.mem.Allocator, depth: 
             if (try readTsConfigDepth(base_path, io, alloc, depth + 1)) |base| {
                 const orig = cfg.compiler_options;
                 mergeOpts(&cfg.compiler_options, base.compiler_options);
-                // Inherited relative paths are relative to the BASE file's
-                // directory, not the extending file's. Rebase them.
                 const base_config_dir = std.fs.path.dirname(base_path) orelse ".";
                 if (orig.base_url == null) {
                     if (cfg.compiler_options.base_url) |bu| {
@@ -323,7 +321,6 @@ fn parseCompilerOptions(obj: std.json.ObjectMap, alloc: std.mem.Allocator) !TsCo
 }
 
 pub fn parseSupportedTarget(raw: []const u8) !Target {
-    // Minimum supported target is ES2020; older targets are rejected.
     if (std.ascii.eqlIgnoreCase(raw, "es2020")) return .es2020;
     if (std.ascii.eqlIgnoreCase(raw, "es2022")) return .es2022;
     if (std.ascii.eqlIgnoreCase(raw, "es2024")) return .es2024;
@@ -360,9 +357,6 @@ pub fn applyCompilerOptions(opts: TsCompilerOptions, cfg: *Config) !void {
             return error.UnsupportedModule;
         }
     }
-    // outDir, outFile, rootDir, allowJs, checkJs, noEmit, resolveJsonModule,
-    // isolatedModules, declarationDir, inlineSourceMap, inlineSources,
-    // emitDeclarationOnly, module: parsed but consumed by CLI layer.
 }
 
 fn mergeOpts(into: *TsCompilerOptions, base: TsCompilerOptions) void {
@@ -411,8 +405,6 @@ fn parsePaths(obj: std.json.ObjectMap, alloc: std.mem.Allocator) ![]PathAlias {
         const first = val.array.items[0];
         if (first != .string) continue;
 
-        // Wildcard: key ends with "/*" → strip the trailing "*", keep "prefix/"
-        // Exact: no wildcard → match full path only
         const is_wildcard = std.mem.endsWith(u8, key, "/*");
         const prefix_raw = if (is_wildcard) key[0 .. key.len - 1] else key;
         const repl_raw = if (std.mem.endsWith(u8, first.string, "/*")) first.string[0 .. first.string.len - 1] else first.string;

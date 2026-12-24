@@ -259,12 +259,9 @@ pub fn jsxEnabled(self: *const Parser) bool {
 }
 
 pub fn peekNextIsJsxTag(self: *Parser) bool {
-    // advance temporarily? We can't easily peek two. Use raw heuristic: next token after '<'
-    // self.cur is '<' (.lt). We need next token. Lexer doesn't expose. Use self.lx.peek? Lexer has peek().
     const t = self.lx.peek();
     if (t.kind == .gt) return true; // <>
     if (t.kind == .slash) return true; // </
-    // ident or keyword-named tag (`<this.x>`, `<type>`) or {
     if (t.kind == .ident or ops.keywordName(t.kind).len > 0) return true;
     return false;
 }
@@ -305,10 +302,8 @@ pub fn consumeJsxRaw(self: *Parser) []const u8 {
             continue;
         }
         if (c == '<') {
-            // closing tag?
             if (i + 1 < self.src.len and self.src[i + 1] == '/') {
                 depth -= 1;
-                // consume until >
                 i += 2;
                 while (i < self.src.len and self.src[i] != '>') {
                     i += 1;
@@ -317,10 +312,8 @@ pub fn consumeJsxRaw(self: *Parser) []const u8 {
                 if (depth <= 0) break;
                 continue;
             }
-            // opening tag
             depth += 1;
             i += 1;
-            // consume until > (handle strings/braces)
             var in_s: u8 = 0;
             while (i < self.src.len) {
                 const cc = self.src[i];
@@ -365,7 +358,6 @@ pub fn consumeJsxRaw(self: *Parser) []const u8 {
                     continue;
                 }
                 if (cc == '>') {
-                    // self-closing?
                     if (i > 0 and self.src[i - 1] == '/') {
                         depth -= 1;
                     }
@@ -374,9 +366,6 @@ pub fn consumeJsxRaw(self: *Parser) []const u8 {
                 }
                 i += 1;
             }
-            // A self-closing tag that balanced the outermost element
-            // ends the raw JSX slice here; continuing would swallow
-            // following statements into this element's raw text.
             if (depth <= 0) break;
             continue;
         }
@@ -465,7 +454,6 @@ pub fn jsxNameToNode(self: *Parser, name: []const u8, span: @import("ast").Span)
         const raw = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{name});
         return self.arena.push(.{ .str_lit = .{ .raw = raw, .value = name, .span = span } });
     }
-    // Component identifier or dotted member expression (`Foo`, `Foo.Bar`, `this._tagName`).
     return self.jsxDottedExprToNode(name, span);
 }
 
@@ -478,10 +466,6 @@ pub fn jsxFragmentExpr(self: *Parser) []const u8 {
 }
 
 
-/// Parse a JSX expression container (`{expr}`) with a real sub-Parser
-/// into `self.arena`, returning `null` for empty/comment-only containers
-/// (`{/* comment */}`). Falls back to `raw_js` only on unrecoverable
-/// syntax errors in broken error-recovery fixtures.
 pub fn jsxParseEmbeddedExpr(self: *Parser, expr_src: []const u8, fallback_span: @import("ast").Span) anyerror!?@import("ast").NodeId {
     var sub_diags = diagnostics.DiagnosticList{};
     var sub = Parser.init(expr_src, self.filename, self.arena, self.alloc, &sub_diags, self.opts);
@@ -575,7 +559,6 @@ pub fn jsxParseElementNode(self: *Parser, src: []const u8, i: *usize, span: @imp
     }
     i.* += 1; // <
     var props: std.ArrayListUnmanaged(@import("ast").ObjectProp) = .empty;
-    // Fragment `<>...</>`
     if (i.* < src.len and src[i.*] == '>') {
         i.* += 1; // >
         const children = try self.jsxParseChildrenNodes(src, i, span);
@@ -605,7 +588,6 @@ pub fn jsxParseElementNode(self: *Parser, src: []const u8, i: *usize, span: @imp
         return self.jsxBuildCallNode(tag_node, &props, &.{}, span);
     }
     const children = try self.jsxParseChildrenNodes(src, i, span);
-    // Consume closing tag `</name>`
     skipWs(src, i);
     if (i.* < src.len and src[i.*] == '<') {
         i.* += 1;
@@ -722,6 +704,5 @@ pub fn jsxParseChildrenNodes(self: *Parser, src: []const u8, i: *usize, span: @i
     }
     return children.toOwnedSlice(self.alloc);
 }
-
 
 

@@ -8,8 +8,6 @@ pub fn elideTypeOnlyImports(
     alloc: std.mem.Allocator,
     program_id: ast.NodeId,
 ) !void {
-    // Nothing to elide when the program has no imports: skip the full
-    // recursive reference walk and its per-identifier hashmap insertions.
     var has_imports = false;
     const root = arena.get(program_id);
     if (root.* != .program) return;
@@ -53,8 +51,6 @@ fn identName(arena: *ast.Arena, node_id: ast.NodeId) []const u8 {
     };
 }
 
-// Walk the AST from the root collecting identifiers used in value positions.
-// Skips all TypeScript type-only subtrees so only runtime references are counted.
 fn collectValueRefs(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -62,10 +58,8 @@ fn collectValueRefs(
     refs: *std.StringHashMapUnmanaged(void),
 ) std.mem.Allocator.Error!void {
     switch (arena.get(node_id).*) {
-        // ── Value leaf ────────────────────────────────────────────────────────
         .ident => |id| try refs.put(alloc, id.name, {}),
 
-        // ── Pure type nodes — skip entirely ───────────────────────────────────
         .ts_type_annotation,
         .ts_type_ref,
         .ts_qualified_name,
@@ -80,34 +74,28 @@ fn collectValueRefs(
 
         .ts_type_alias => {},
 
-        // ── TS wrappers — walk value expr only ────────────────────────────────
         .ts_as_expr => |e| try collectValueRefs(arena, alloc, e.expr, refs),
         .ts_satisfies => |e| try collectValueRefs(arena, alloc, e.expr, refs),
         .ts_instantiation => |e| try collectValueRefs(arena, alloc, e.expr, refs),
         .ts_non_null => |e| try collectValueRefs(arena, alloc, e.expr, refs),
         .ts_type_assert => |e| try collectValueRefs(arena, alloc, e.expr, refs),
 
-        // ── Program / block ───────────────────────────────────────────────────
         .program => |p| for (p.body) |s| try collectValueRefs(arena, alloc, s, refs),
         .block => |b| for (b.body) |s| try collectValueRefs(arena, alloc, s, refs),
 
-        // ── Declarations ──────────────────────────────────────────────────────
         .var_decl => |v| for (v.declarators) |d| {
             try collectValueRefs(arena, alloc, d.id, refs);
             if (d.init) |init| try collectValueRefs(arena, alloc, init, refs);
         },
         .fn_decl => |f| {
             if (f.id) |id| try collectValueRefs(arena, alloc, id, refs);
-            // skip type_params — type positions
             for (f.param_decorators) |param_decs| for (param_decs) |d| try collectValueRefs(arena, alloc, d, refs);
             for (f.params) |p| try collectValueRefs(arena, alloc, p, refs);
             for (f.param_defaults) |d| if (d) |dd| try collectValueRefs(arena, alloc, dd, refs);
-            // skip param_types and return_type — type positions
             try collectValueRefs(arena, alloc, f.body, refs);
         },
         .class_decl => |c| {
             if (c.id) |id| try collectValueRefs(arena, alloc, id, refs);
-            // skip type_params — type positions
             if (c.super_class) |s| try collectValueRefs(arena, alloc, s, refs);
             for (c.decorators) |d| try collectValueRefs(arena, alloc, d, refs);
             for (c.body) |m| try collectMember(arena, alloc, m, refs);
@@ -117,8 +105,6 @@ fn collectValueRefs(
             for (n.body) |stmt| try collectValueRefs(arena, alloc, stmt, refs);
         },
 
-        // ── Import / export ───────────────────────────────────────────────────
-        // Skip import_decl — we're finding usages, not declarations.
         .import_decl => {},
         .export_decl => |e| switch (e.kind) {
             // Re-exports with a source don't reference local bindings.
@@ -133,7 +119,6 @@ fn collectValueRefs(
             .all => {},
         },
 
-        // ── Statements ────────────────────────────────────────────────────────
         .expr_stmt => |s| try collectValueRefs(arena, alloc, s.expr, refs),
         .return_stmt => |s| if (s.argument) |a| try collectValueRefs(arena, alloc, a, refs),
         .throw_stmt => |s| try collectValueRefs(arena, alloc, s.argument, refs),
@@ -172,7 +157,6 @@ fn collectValueRefs(
             if (s.finalizer) |f| try collectValueRefs(arena, alloc, f, refs);
         },
 
-        // ── Expressions ───────────────────────────────────────────────────────
         .binary_expr => |e| {
             try collectValueRefs(arena, alloc, e.left, refs);
             try collectValueRefs(arena, alloc, e.right, refs);
@@ -185,17 +169,14 @@ fn collectValueRefs(
         },
         .call_expr => |e| {
             try collectValueRefs(arena, alloc, e.callee, refs);
-            // skip type_args — type positions
             for (e.args) |a| try collectValueRefs(arena, alloc, a.expr, refs);
         },
         .member_expr => |e| {
             try collectValueRefs(arena, alloc, e.object, refs);
-            // only recurse into computed prop — static prop names aren't bindings
             if (e.computed) try collectValueRefs(arena, alloc, e.prop, refs);
         },
         .new_expr => |e| {
             try collectValueRefs(arena, alloc, e.callee, refs);
-            // skip type_args
             for (e.args) |a| try collectValueRefs(arena, alloc, a.expr, refs);
         },
         .seq_expr => |e| for (e.exprs) |x| try collectValueRefs(arena, alloc, x, refs),
@@ -209,7 +190,6 @@ fn collectValueRefs(
             try collectValueRefs(arena, alloc, e.alternate, refs);
         },
         .arrow_fn => |f| {
-            // skip type_params — type positions
             for (f.params) |p| try collectValueRefs(arena, alloc, p, refs);
             for (f.param_defaults) |d| if (d) |dd| try collectValueRefs(arena, alloc, dd, refs);
             try collectValueRefs(arena, alloc, f.body, refs);
@@ -219,7 +199,6 @@ fn collectValueRefs(
             for (f.param_decorators) |param_decs| for (param_decs) |d| try collectValueRefs(arena, alloc, d, refs);
             for (f.params) |p| try collectValueRefs(arena, alloc, p, refs);
             for (f.param_defaults) |d| if (d) |dd| try collectValueRefs(arena, alloc, dd, refs);
-            // skip param_types, return_type — type positions
             try collectValueRefs(arena, alloc, f.body, refs);
         },
         .class_expr => |c| {
@@ -251,7 +230,6 @@ fn collectValueRefs(
         .yield_expr => |e| if (e.argument) |a| try collectValueRefs(arena, alloc, a, refs),
         .await_expr => |e| try collectValueRefs(arena, alloc, e.argument, refs),
 
-        // ── Patterns ──────────────────────────────────────────────────────────
         .assign_pat => |p| {
             try collectValueRefs(arena, alloc, p.left, refs);
             try collectValueRefs(arena, alloc, p.right, refs);
@@ -272,7 +250,6 @@ fn collectValueRefs(
             if (p.rest) |r| try collectValueRefs(arena, alloc, r, refs);
         },
 
-        // ── TS enum (runtime IIFE) ────────────────────────────────────────────
         .ts_enum => |e| {
             try collectValueRefs(arena, alloc, e.id, refs);
             for (e.members) |m| {
@@ -281,7 +258,6 @@ fn collectValueRefs(
             }
         },
 
-        // ── JSX ───────────────────────────────────────────────────────────────
         .jsx_element => |e| {
             try collectJsxName(arena, alloc, e.opening.name, refs);
             for (e.opening.attrs) |attr| switch (attr) {
@@ -293,7 +269,6 @@ fn collectValueRefs(
         .jsx_fragment => |f| for (f.children) |c| try collectValueRefs(arena, alloc, c, refs),
         .jsx_expr_container => |c| if (c.expr) |e| try collectValueRefs(arena, alloc, e, refs),
 
-        // ── Leaves with no binding refs ───────────────────────────────────────
         .num_lit,
         .str_lit,
         .bool_lit,
@@ -308,10 +283,6 @@ fn collectValueRefs(
         .jsx_member_expr,
         => {},
 
-        // The active parser currently stores JSX (and generated helpers) as
-        // raw JavaScript. Collect identifier references so imports used only
-        // by JSX are not incorrectly elided. This is deliberately
-        // scope-unaware, like the rest of this pass.
         .raw_js => |raw| try collectRawJsRefs(alloc, raw.code, refs),
     }
 }
@@ -345,7 +316,6 @@ fn collectRawJsRefs(
             const start = i;
             i += 1;
             while (i < code.len and (std.ascii.isAlphanumeric(code[i]) or code[i] == '_' or code[i] == '$')) i += 1;
-            // A property name after `.` is not a binding reference.
             if (start > 0 and code[start - 1] == '.') continue;
             try refs.put(alloc, code[start..i], {});
             continue;

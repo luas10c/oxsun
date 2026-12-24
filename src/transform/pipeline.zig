@@ -30,7 +30,6 @@ pub const PipelineConfig = struct {
     paths_cfg: paths.FullPathsConfig = .{},
     remove_comments: bool = true,
     target: Target = .es2024,
-    /// Parser presence flags (default true = conservative, run passes).
     has_decorators: bool = true,
     has_module_specifiers: bool = true,
 };
@@ -42,7 +41,6 @@ pub fn run(
     cfg: PipelineConfig,
     program_id: u32,
 ) !void {
-    // Select legacy lowering when requested; otherwise use Stage 3 lowering.
     if (cfg.decorators and cfg.has_decorators) try decorators.transformDecorators(arena, alloc, .{
         .legacy = cfg.legacy_decorator,
         .emit_metadata = cfg.decorator_metadata,
@@ -51,7 +49,6 @@ pub fn run(
     var strip_saw_jsx = false;
     var strip_ran = false;
     if (cfg.typescript) {
-        // Fused single pass when both applies (the common case).
         strip_ran = true;
         if (cfg.target != .esnext) {
             strip_saw_jsx = try strip.stripTypesAndLowerUsing(arena, alloc);
@@ -61,8 +58,6 @@ pub fn run(
     } else if (cfg.target != .esnext) {
         try strip.lowerUsingDecls(arena, alloc);
     }
-    // The parser lowers JSX itself (raw_js), so on the strip path the
-    // JSX pass is a no-op unless strip actually saw jsx_* nodes.
     if (cfg.jsx and (!strip_ran or strip_saw_jsx)) try jsx.transformJsx(arena, alloc, cfg.jsx_cfg, program_id);
     // Interop must run before alias/path rewriting: that rewrite turns
     // bare specifiers into relative file paths, and the interop pass
@@ -76,9 +71,6 @@ pub fn run(
     if (cfg.remove_comments) try removeCommentNodes(arena, alloc, program_id);
 }
 
-/// Fused single arena scan for alias + full-path specifier rewriting
-/// (previously two full scans with identical loop shapes). Per node the
-/// order is alias-first, matching the previous sequential passes.
 fn resolveAliasesAndPaths(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,

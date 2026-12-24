@@ -8,14 +8,11 @@ const NodeId = ast.NodeId;
 pub const DecoratorConfig = struct {
     legacy: bool = false,
     emit_metadata: bool = false,
-    /// Set when stage-3 lowering handled at least one class (the
-    /// __esDecorate helpers must be prepended).
     stage3_needed: ?*bool = null,
 };
 
 const ZERO_SPAN = lexer.token.Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
 
-// TypeScript-compatible __decorate: handles both class (2 args) and member (4 args).
 const DECORATE_HELPER: []const u8 =
     "var __decorate = function(decorators, target, key, desc) { var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d; for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r; return c > 3 && r && Object.defineProperty(target, key, r), r; };";
 
@@ -48,7 +45,6 @@ const MemberInfo = struct {
     is_private: bool = false,
 };
 
-/// Main entry point for decorator transformation
 pub fn transformDecorators(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -66,19 +62,13 @@ pub fn transformDecorators(
     var needs_stage3_helpers = false;
 
     if (cfg.legacy) {
-        // Legacy decorator handling
         try transformLegacyDecorators(arena, alloc, cfg, original_body, &new_body, &needs_decorate_helper, &needs_metadata_helper, &needs_param_helper);
     } else {
-        // Stage 3 lowering (subset): decorated methods/accessors and
-        // class decorators are lowered via __esDecorate; unsupported
-        // shapes (decorated fields/accessors/private members, param
-        // decorators) are preserved as-is.
         var cfg3 = cfg;
         cfg3.stage3_needed = &needs_stage3_helpers;
         try transformStage3Decorators(arena, alloc, cfg3, original_body, &new_body);
     }
 
-    // Prepend helpers.
     var final_body = std.ArrayListUnmanaged(NodeId).empty;
     defer final_body.deinit(alloc);
 
@@ -237,9 +227,6 @@ fn transformLegacyBody(
     return out.toOwnedSlice(alloc);
 }
 
-/// Transform a single statement occupying a body-less slot (e.g. an
-/// if-consequent). If lowering expands it to multiple statements, wrap
-/// the result in a block so the slot still holds one statement.
 fn transformStmtSlot(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -472,13 +459,10 @@ fn transformExprContainers(
     }
 }
 
-/// Check if class has decorators or members with decorators
 fn classHasDecoratorsOrMembersWithDecorators(arena: *const ast.Arena, class: *const ast.ClassDecl) bool {
     if (class.decorators.len > 0) return true;
     for (class.body) |member| {
         if (member.decorators.len > 0) return true;
-        // Only callable members store an fn_expr in `value`; fields now keep
-        // their initializer expression there instead.
         switch (member.kind) {
             .method, .getter, .setter, .constructor => {
                 if (member.value) |v| {
@@ -492,7 +476,6 @@ fn classHasDecoratorsOrMembersWithDecorators(arena: *const ast.Arena, class: *co
     return false;
 }
 
-/// Check if class has constructor parameter decorators
 fn classHasConstructorParamDecoratorsArena(arena: *const ast.Arena, class: *const ast.ClassDecl) bool {
     for (class.body) |member| {
         if (member.kind != .constructor) continue;
@@ -618,7 +601,6 @@ fn s3Access(arena: *ast.Arena, alloc: std.mem.Allocator, info: MemberInfo, name_
     var pairs = std.ArrayListUnmanaged([2]NodeId).empty;
     defer pairs.deinit(alloc);
     const target = try makeIdent(arena, "target");
-    // has: (target) => <name> in target
     const has_key = try s3StrLit(arena, alloc, "has");
     const in_expr = try arena.push(.{ .binary_expr = .{ .op = .in, .left = name_expr, .right = target, .span = ZERO_SPAN } });
     const has_arrow = try s3Arrow(arena, alloc, &.{"target"}, in_expr);
@@ -676,7 +658,6 @@ fn s3InjectCtor(arena: *ast.Arena, alloc: std.mem.Allocator, body_owner: *[]ast.
         arena.getMut(body_node).block.body = new_body;
         return;
     }
-    // Synthesize a constructor.
     const fn_p = try alloc.create(ast.FnExpr);
     var stmts = std.ArrayListUnmanaged(NodeId).empty;
     defer stmts.deinit(alloc);
@@ -889,12 +870,6 @@ fn s3MakeGetterSetterFn(arena: *ast.Arena, alloc: std.mem.Allocator, is_setter: 
     return arena.push(.{ .fn_expr = fn_p });
 }
 
-/// Rewrite decorated fields and auto_accessors in a Stage 3 class body:
-/// - Strips all member decorators.
-/// - Instance decorated fields: `x = __runInitializers(this, _fieldInit_C_i, init);`
-/// - Static decorated fields: `static s;` (init deferred until after __esDecorate).
-/// - Instance decorated auto_accessors: `#_acc_i = __runInitializers(this, ...); get x()...; set x(v)...;`
-/// - Static decorated auto_accessors: `static get x() { return _staticAcc_C_i; } static set x(v) { _staticAcc_C_i = v; }`
 fn s3RewriteMembers(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -1248,7 +1223,6 @@ fn emitStage3Calls(
         try out.append(alloc, try makeVarDecl(arena, alloc, class_extra, empty_arr));
     }
 
-    // var _metadata_X = typeof Symbol === "function" && Symbol.metadata ? Object.create(null) : void 0;
     {
         const sym1 = try makeIdent(arena, "Symbol");
         const typeof_expr = try arena.push(.{ .unary_expr = .{ .op = .typeof, .prefix = true, .argument = sym1, .span = ZERO_SPAN } });
@@ -1325,7 +1299,6 @@ fn emitStage3Calls(
         }
     }
 
-    // if (_metadata_X) Object.defineProperty(C, Symbol.metadata, {...});
     {
         const meta_id2 = try makeIdent(arena, meta_name);
         const obj_id = try makeIdent(arena, "Object");
@@ -1352,7 +1325,6 @@ fn emitStage3Calls(
         try out.append(alloc, if_node);
     }
 
-    // Initialize static decorated fields and static decorated auto-accessors.
     for (field_inits) |fi| {
         if (!fi.is_static) continue;
         const init_call = try s3RunInitExpr(arena, alloc, class_name_id, fi.init_var_name, fi.orig_init);
@@ -1463,7 +1435,6 @@ fn handleStage3ClassDecl(
 
     try emitStage3PrivateDecls(arena, alloc, priv_infos.items, out);
     if (is_anon_default) {
-        // `export default @Dec class {}` -> `class _default {} ... export default _default;`
         try out.append(alloc, class_node_id);
         try emitStage3Calls(arena, alloc, cfg, class_name_id, class_name, member_infos.items, field_inits.items, priv_infos.items, saved_class_decs, out);
         const ref = try makeIdent(arena, class_name);
@@ -1601,10 +1572,6 @@ fn classExprNeedsLowering(arena: *ast.Arena, c: *const ast.ClassExpr) bool {
     return false;
 }
 
-/// `const C = class { @dec m() {} }` (optionally under `export`): the
-/// class expression moves to a mutable `let _class` binding so member
-/// and class __decorate calls can run against it, then the original
-/// binding is initialized from the temp.
 fn handleDecoratedVarClassExpr(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -1636,7 +1603,6 @@ fn handleDecoratedVarClassExpr(
     var member_infos = try captureMemberInfos(arena, alloc, &shim);
     defer member_infos.deinit(alloc);
 
-    // Strip decorators from the class expression.
     {
         const node = arena.getMut(init_id);
         node.class_expr.decorators = &.{};
@@ -1645,7 +1611,6 @@ fn handleDecoratedVarClassExpr(
 
     const temp_id = try arena.push(.{ .ident = .{ .name = "_class", .span = cx.span } });
 
-    // Rewrite the original declaration into `let _class = class {...}`.
     const temp_decls = try alloc.alloc(ast.VarDeclarator, 1);
     temp_decls[0] = .{ .id = temp_id, .init = init_id, .type_ann = null, .span = d.span };
     {
@@ -1666,7 +1631,6 @@ fn handleDecoratedVarClassExpr(
         needs_decorate_helper.* = true;
     }
 
-    // Final binding: `const C = _class;` (wrapped in export when needed).
     const ref = try arena.push(.{ .ident = .{ .name = "_class", .span = cx.span } });
     const final_decls = try alloc.alloc(ast.VarDeclarator, 1);
     final_decls[0] = .{ .id = d.id, .init = ref, .type_ann = null, .span = d.span };
@@ -1680,7 +1644,6 @@ fn handleDecoratedVarClassExpr(
     return true;
 }
 
-// @Dec class X {} → let X = class X {}; X = __decorate([Dec], X);
 fn handleDecoratedClass(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -1702,21 +1665,17 @@ fn handleDecoratedClass(
     const class_name = arena.get(class_name_id).ident.name;
 
     const saved_decorators = class.decorators;
-    // Strip decorators.
     {
         const node = arena.getMut(class_node_id);
         node.class_decl.decorators = &.{};
         for (node.class_decl.body) |*m| m.decorators = &.{};
     }
 
-    // Convert class_decl → let X = class X {}
     const var_id = try classToLetExpr(arena, alloc, class_node_id, class, class_name);
     try new_body.append(alloc, var_id);
 
-    // Member __decorate calls.
     try emitMemberDecorateStmts(arena, alloc, cfg, class_name_id, member_infos.items, new_body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
 
-    // Class __decorate call (also fires for constructor param decorators).
     const ctor_params = try buildConstructorParamDecoratorCalls(arena, alloc, class, needs_param_helper);
     defer alloc.free(ctor_params);
     if (saved_decorators.len > 0 or ctor_params.len > 0) {
@@ -1727,7 +1686,6 @@ fn handleDecoratedClass(
     }
 }
 
-// @Dec export class X {} → let X = class X {}; X = __decorate([Dec], X); export { X };
 fn handleDecoratedExportClass(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -1746,22 +1704,17 @@ fn handleDecoratedExportClass(
     const class_name = arena.get(class_name_id).ident.name;
 
     const saved_decorators = class.decorators;
-    // Strip decorators.
     {
         const node = arena.getMut(class_node_id);
         node.class_decl.decorators = &.{};
         for (node.class_decl.body) |*m| m.decorators = &.{};
     }
 
-    // Match TypeScript's legacy decorator lowering for exported classes:
-    // let X = class X {}; X = __decorate([Dec], X); export { X };
     const var_id = try classToLetExpr(arena, alloc, class_node_id, class, class_name);
     try new_body.append(alloc, var_id);
 
-    // Member __decorate calls.
     try emitMemberDecorateStmts(arena, alloc, cfg, class_name_id, member_infos.items, new_body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
 
-    // Class __decorate call (also fires for constructor param decorators).
     const ctor_params = try buildConstructorParamDecoratorCalls(arena, alloc, class, needs_param_helper);
     defer alloc.free(ctor_params);
     if (saved_decorators.len > 0 or ctor_params.len > 0) {
@@ -1774,7 +1727,6 @@ fn handleDecoratedExportClass(
     try emitNamedExport(arena, alloc, class_name, new_body);
 }
 
-// @Dec export default class X {} → let X = class X {}; X = __decorate([Dec], X); export default X;
 fn handleDecoratedExportDefaultClass(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -1790,7 +1742,6 @@ fn handleDecoratedExportDefaultClass(
     defer member_infos.deinit(alloc);
 
     const saved_decorators = class.decorators;
-    // Strip decorators.
     {
         const node = arena.getMut(class_node_id);
         node.class_decl.decorators = &.{};
@@ -1798,7 +1749,6 @@ fn handleDecoratedExportDefaultClass(
     }
 
     if (class.id == null) {
-        // Anonymous default class — can't assign back; just emit as-is.
         try new_body.append(alloc, class_node_id);
         return;
     }
@@ -1806,13 +1756,11 @@ fn handleDecoratedExportDefaultClass(
     const class_name_id = class.id.?;
     const class_name = arena.get(class_name_id).ident.name;
 
-    // let X = class X {}
     const var_id = try classToLetExpr(arena, alloc, class_node_id, class, class_name);
     try new_body.append(alloc, var_id);
 
     try emitMemberDecorateStmts(arena, alloc, cfg, class_name_id, member_infos.items, new_body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
 
-    // Class __decorate call (also fires for constructor param decorators).
     const ctor_params = try buildConstructorParamDecoratorCalls(arena, alloc, class, needs_param_helper);
     defer alloc.free(ctor_params);
     if (saved_decorators.len > 0 or ctor_params.len > 0) {
@@ -1822,7 +1770,6 @@ fn handleDecoratedExportDefaultClass(
         needs_decorate_helper.* = true;
     }
 
-    // export default X;
     const ref = try arena.push(.{ .ident = .{ .name = class_name, .span = ZERO_SPAN } });
     const exp = try arena.push(.{ .export_decl = .{
         .kind = .{ .default_expr = ref },
@@ -1831,7 +1778,6 @@ fn handleDecoratedExportDefaultClass(
     try new_body.append(alloc, exp);
 }
 
-/// Capture member information for decorator processing
 fn captureMemberInfos(
     arena: *const ast.Arena,
     alloc: std.mem.Allocator,
@@ -1886,10 +1832,8 @@ fn captureMemberInfos(
     return list;
 }
 
-/// Check if a field is private (starts with #)
 fn isPrivateField(arena: *const ast.Arena, member: ast.ClassMember) bool {
     if (member.kind != .field) return false;
-    // Check if the key is a private field identifier
     if (arena.get(member.key).* == .ident) {
         const name = arena.get(member.key).ident.name;
         return name.len > 0 and name[0] == '#';
@@ -1954,7 +1898,6 @@ fn emitMemberDecorateStmts(
             }
         }
         if (cfg.emit_metadata) {
-            // Field metadata: use the correct type, not just "Function"
             const mc = try buildMetadataCall(arena, alloc, "design:type", info);
             try elems.append(alloc, mc);
             const pm = try buildParamTypesMetadata(arena, alloc, info.param_types, needs_metadata_helper);
@@ -2045,8 +1988,6 @@ fn buildConstructorParamDecoratorCalls(
     return &.{};
 }
 
-// Convert class_decl node in-place to class_expr, wrap in let VarDecl.
-// Returns the VarDecl node id.
 fn classToLetExpr(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -2054,12 +1995,10 @@ fn classToLetExpr(
     class: *const ast.ClassDecl,
     class_name: []const u8,
 ) !NodeId {
-    // Read fields before mutating.
     const body = arena.get(class_node_id).class_decl.body;
     const super_class = arena.get(class_node_id).class_decl.super_class;
     const span = arena.get(class_node_id).class_decl.span;
 
-    // Convert node to class_expr in-place.
     const expr_p = try alloc.create(ast.ClassExpr);
     expr_p.* = .{
         .id = class.id,
@@ -2070,7 +2009,6 @@ fn classToLetExpr(
     };
     arena.getMut(class_node_id).* = .{ .class_expr = expr_p };
 
-    // let ClassName = <class_expr>
     const decl_name = try arena.push(.{ .ident = .{ .name = class_name, .span = ZERO_SPAN } });
     const declarators = try alloc.alloc(ast.VarDeclarator, 1);
     declarators[0] = .{ .id = decl_name, .init = class_node_id, .type_ann = null, .span = ZERO_SPAN };
@@ -2135,7 +2073,6 @@ fn buildMetadataCall(arena: *ast.Arena, alloc: std.mem.Allocator, key: []const u
     const meta_ident = try arena.push(.{ .ident = .{ .name = "__metadata", .span = ZERO_SPAN } });
     const key_raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{key});
     const key_node = try arena.push(.{ .str_lit = .{ .raw = key_raw, .value = key, .span = ZERO_SPAN } });
-    // For fields, use the field's type if available; otherwise use "Object" as default
     const val_node = if (info.return_type) |ty|
         try mapTypeToRuntimeExpr(arena, alloc, ty)
     else
@@ -2206,7 +2143,6 @@ fn buildMetadataCallExpr(arena: *ast.Arena, alloc: std.mem.Allocator, key: []con
     return arena.push(.{ .call_expr = .{ .callee = meta_ident, .type_args = &.{}, .args = args, .optional = false, .span = ZERO_SPAN } });
 }
 
-/// Map type node to runtime expression for metadata emit
 fn mapTypeToRuntimeExpr(arena: *ast.Arena, alloc: std.mem.Allocator, type_id: NodeId) !NodeId {
     return switch (arena.get(type_id).*) {
         .ts_keyword => |kw| switch (kw.keyword) {

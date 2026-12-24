@@ -17,21 +17,14 @@ fn hasEsModuleFlag(code: []const u8) bool {
     return false;
 }
 
-// Returns true when Node ESM can statically resolve named exports from this CJS file.
-// Packages using `exports.name = ...` or `module.exports.name = ...` are resolvable.
-// Packages using only `module.exports = { ... }` are not — need interop.
 fn hasNamedExports(code: []const u8) bool {
     var i: usize = 0;
     while (i < code.len) {
-        // match "exports." but not "module.exports."
         if (std.mem.startsWith(u8, code[i..], "exports.")) {
-            // ensure not preceded by "module."
             const preceded_by_module = i >= 7 and std.mem.eql(u8, code[i - 7 .. i], "module.");
             if (!preceded_by_module) return true;
         }
-        // match "module.exports." (property assignment, not module.exports = )
         if (std.mem.startsWith(u8, code[i..], "module.exports.")) return true;
-        // match "exports[" computed property key access (exports["key"] or exports[expr])
         if (std.mem.startsWith(u8, code[i..], "exports[")) return true;
         i += 1;
     }
@@ -65,7 +58,6 @@ fn hasEsmSyntax(code: []const u8) bool {
     return false;
 }
 
-/// Detects `require()` calls in CJS code that should be converted to `import()`.
 fn hasRequireCalls(code: []const u8) bool {
     var i: usize = 0;
     while (i < code.len) {
@@ -286,12 +278,6 @@ fn rewriteEsmInteropImport(
     }
 
     if (has_namespace) {
-        // Namespace import of a CJS package: Node's ESM namespace has
-        // `default` = module.exports always and only lexer-detected
-        // named props, which breaks opaque packages and __esModule
-        // packages. __importStar(require(...)) matches TS semantics
-        // for both. Only when interop is active for this specifier
-        // (node mode, or a detected CJS package).
         if (resolved_mode == .node) return rewriteNodeInteropNamespaceImport(arena, alloc, imp);
         if (try scanHasEsModuleFlag(source_val, io, src_file, alloc, scanner)) {
             return rewriteNodeInteropNamespaceImport(arena, alloc, imp);
@@ -303,15 +289,10 @@ fn rewriteEsmInteropImport(
 
     if (resolved_mode == .node) return rewriteNodeInteropImport(arena, alloc, imp);
 
-    // package has real named exports — leave import as-is
     if (default_local == null) return null;
 
     const base_local = default_local.?;
 
-    // __esModule packages: TS default-import semantics unwrap
-    // `exports.default`; Node's ESM default binding is the whole
-    // module.exports. Import into a temp and unwrap via a conditional
-    // so the user binding gets TS semantics.
     const unwrap = try scanHasEsModuleFlag(source_val, io, src_file, alloc, scanner);
     const whole_local = if (unwrap) try makeInteropLocal(arena, alloc, source_val, imp.span) else base_local;
 
@@ -404,8 +385,6 @@ fn scanHasEsModuleFlag(specifier: []const u8, io: std.Io, src_file: []const u8, 
     return (try scanner.scan(module_path, io)).has_esmodule_flag;
 }
 
-/// `whole && whole.__esModule ? whole.default : whole` — the
-/// __importDefault unwrap inline (no helper needed).
 fn buildEsModuleDefaultUnwrap(arena: *ast.Arena, whole: NodeId, span: Span) !NodeId {
     const esm_prop = try arena.push(.{ .ident = .{ .name = "__esModule", .span = span } });
     const esm_member = try arena.push(.{ .member_expr = .{ .object = whole, .prop = esm_prop, .computed = false, .optional = false, .span = span } });
@@ -495,8 +474,6 @@ fn rewriteNodeInteropExport(
             for (named.specifiers) |spec| {
                 const local_name = arena.get(spec.local).ident.name;
                 if (std.mem.eql(u8, local_name, "default")) {
-                    // `export { default as X }`: bind X (the exported name),
-                    // never emit `const default = ...` (SyntaxError).
                     default_local = spec.exported;
                     try out_specs.append(alloc, .{
                         .local = spec.exported,
@@ -800,9 +777,6 @@ fn packageSubpath(specifier: []const u8, alloc: std.mem.Allocator) ![]const u8 {
     return std.fmt.allocPrint(alloc, ".{s}", .{specifier[pkg.len..]});
 }
 
-/// Resolve the "." entry of a package.json `exports` field (string
-/// shorthand, direct string, or a conditions object). Returns alloc'd
-/// path or null when no existing file matches.
 fn resolveExportsDot(exports_value: std.json.Value, package_dir: []const u8, io: std.Io, alloc: std.mem.Allocator) !?[]u8 {
     const dot: ?[]const u8 = switch (exports_value) {
         .string => exports_value.string,
@@ -897,7 +871,6 @@ fn findPackageDir(src_file: []const u8, io: std.Io, package_name: []const u8, al
         alloc.free(candidate);
 
         const parent = std.fs.path.dirname(current_dir) orelse {
-            // dirname("src") = null — still need to try CWD "."
             if (std.mem.eql(u8, current_dir, ".")) return null;
             const next_dir = try alloc.dupe(u8, ".");
             alloc.free(current_dir);
@@ -948,9 +921,6 @@ fn resolveDirectoryEntryPath(dir_path: []const u8, io: std.Io, alloc: std.mem.Al
     if (try readJsonFile(package_json_path, io, alloc)) |parsed| {
         defer parsed.deinit();
         if (parsed.value == .object) {
-            // Modern packages declare entries via "exports" (which Node
-            // prioritizes over "main"): string form, "." string, or
-            // conditional "." object (import/default/require).
             if (parsed.value.object.get("exports")) |exports_value| {
                 var candidates: [4]?[]const u8 = .{ null, null, null, null };
                 var n_candidates: usize = 0;
@@ -1113,7 +1083,6 @@ fn collectObjectPropNames(
             }
         },
         .call_expr => |c| {
-            // `Object.assign(target, src1, ...)` / `Object.freeze(obj)`
             if (arena.get(c.callee).* == .member_expr) {
                 const m = arena.get(c.callee).member_expr;
                 if (!m.computed and arena.get(m.object).* == .ident and std.mem.eql(u8, arena.get(m.object).ident.name, "Object") and arena.get(m.prop).* == .ident) {
@@ -1126,7 +1095,6 @@ fn collectObjectPropNames(
                     }
                 }
             }
-            // `require("./sub")`
             if (arena.get(c.callee).* == .ident and std.mem.eql(u8, arena.get(c.callee).ident.name, "require") and c.args.len == 1 and !c.args[0].spread) {
                 if (arena.get(c.args[0].expr).* == .str_lit and depth < 4) {
                     const req_spec = arena.get(c.args[0].expr).str_lit.value;
@@ -1145,7 +1113,6 @@ fn collectObjectPropNames(
             }
         },
         .assign_expr => |a| {
-            // Chained assignment: `module.exports = exports = { ... }`
             if (a.op == .eq) {
                 try collectObjectPropNames(arena, alloc, a.right, var_map, seen, out, io, entry_dir, depth);
             }
@@ -1215,7 +1182,6 @@ fn collectCjsExportsFromStmts(
                         }
                     },
                     .call_expr => |c| {
-                        // `Object.assign(module.exports, ...)` / `Object.defineProperty(exports, "k", ...)` / `Object.defineProperties(exports, { ... })`
                         if (arena.get(c.callee).* == .member_expr) {
                             const m = arena.get(c.callee).member_expr;
                             if (!m.computed and arena.get(m.object).* == .ident and std.mem.eql(u8, arena.get(m.object).ident.name, "Object") and arena.get(m.prop).* == .ident) {
@@ -1235,7 +1201,6 @@ fn collectCjsExportsFromStmts(
                                 }
                             }
                         }
-                        // Unwrap top-level IIFE `(function() { ... })()`
                         if (arena.get(c.callee).* == .fn_expr) {
                             const body = arena.get(c.callee).fn_expr.body;
                             if (arena.get(body).* == .block) {
@@ -1254,8 +1219,6 @@ fn collectCjsExportsFromStmts(
     }
 }
 
-/// Statically discover exportable property names from an opaque CJS file
-/// (used to lower `export * from "opaque-cjs"` in ESM output).
 fn discoverCjsExportNames(entry_path: []const u8, io: std.Io, alloc: std.mem.Allocator, depth: u8) anyerror![][]u8 {
     const code = (try readTextFile(entry_path, io, alloc)) orelse return &.{};
     defer alloc.free(code);

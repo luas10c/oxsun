@@ -36,16 +36,6 @@ pub const CompileResult = struct {
     }
 };
 
-/// Writes every artifact produced by compile/compileFile.
-///
-/// `js_path` is the final JavaScript output path, for example:
-///   dist/index.js
-///
-/// When result.declarations is non-null, this also writes:
-///   dist/index.d.ts
-///
-/// When result.map is non-null, this also writes:
-///   dist/index.js.map
 pub fn writeCompileResultFiles(
     io: std.Io,
     alloc: std.mem.Allocator,

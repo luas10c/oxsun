@@ -132,9 +132,6 @@ pub const DeclarationGen = struct {
                 try self.genVarDecl(v);
             },
             .raw_decl => |r| {
-                // The parser skips interface/type bodies, so the raw source
-                // slice is the only faithful representation. Emit it verbatim;
-                // it already ends with a newline-terminating form.
                 const text = self.sourceSlice(r.span);
                 if (already_exported) {
                     if (!std.mem.startsWith(u8, text, "export")) try self.w("export ");
@@ -193,7 +190,6 @@ pub const DeclarationGen = struct {
     }
 
     fn genImportForDts(self: *DeclarationGen, imp: ast.ImportDecl) !void {
-        // Keep type-only imports in declarations; value imports are implementation-only.
         if (!imp.is_type_only) {
             var has_type_spec = false;
             for (imp.specifiers) |s| {
@@ -386,7 +382,6 @@ pub const DeclarationGen = struct {
                 try self.w(": ");
                 try self.genType(typ);
             } else if (v.kind == .@"const" and d.init != null and try self.genConstLiteralInitializer(d.init.?)) {
-                // TypeScript emits literal initializers for const declarations in .d.ts.
             } else {
                 try self.w(": ");
                 if (d.init) |init_id| {
@@ -490,8 +485,6 @@ pub const DeclarationGen = struct {
     fn genType(self: *DeclarationGen, id: NodeId) !void {
         switch (self.arena.get(id).*) {
             .ts_keyword => |k| {
-                // Placeholder type nodes carry the real source span (see
-                // parser.parseTsType): reproduce the type text verbatim.
                 if (k.span.end > k.span.start) {
                     try self.w(self.sourceSlice(k.span));
                 } else try self.w(switch (k.keyword) {

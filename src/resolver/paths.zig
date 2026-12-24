@@ -2,18 +2,12 @@ const std = @import("std");
 const ast = @import("parser").ast;
 
 pub const FullPathsConfig = struct {
-    /// Append .js/.mjs to relative imports with no runtime extension.
     add_js_extension: bool = false,
-    /// Source file path, for example "src/app.ts". Used to make baseUrl results relative to this file.
     src_file: []const u8 = "",
-    /// Source directory used to probe relative imports on disk.
     src_dir: []const u8 = "",
-    /// tsconfig baseUrl. Bare specifiers are resolved relative to this directory when they exist on disk.
     base_url: ?[]const u8 = null,
 };
 
-/// Transform import/export/dynamic-import string literals by resolving full paths only.
-/// This does not resolve aliases; keep that responsibility in aliases.zig.
 pub fn resolveFullPaths(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -37,11 +31,6 @@ pub fn resolveFullPaths(
     }
 }
 
-/// Resolve a single import specifier using only full-path rules:
-/// - baseUrl for existing bare specifiers
-/// - node_modules lookup for bare specifiers
-/// - .ts/.tsx/.mts/.cts to runtime .js/.mjs
-/// - extension probing for extensionless relative specifiers
 pub fn resolveFullPath(
     specifier: []const u8,
     io: std.Io,
@@ -67,7 +56,6 @@ pub fn resolveFullPath(
             }
         }
 
-        // Try node_modules resolution
         if (try resolveNodeModules(value, cfg.src_file, io, alloc)) |resolved| {
             return resolved;
         }
@@ -120,20 +108,13 @@ fn isRelative(path: []const u8) bool {
         std.mem.startsWith(u8, path, "../");
 }
 
-/// True when `candidate` (already joined onto `dir`) still lives inside
-/// `dir` after normalization. Specifiers or package.json fields containing
-/// `../` segments that escape their root are rejected.
 fn pathWithinDir(dir: []const u8, candidate: []const u8, alloc: std.mem.Allocator) !bool {
-    // `std.fs.path.resolve` only normalizes lexically (it does not make
-    // paths absolute), which is exactly what containment needs here: both
-    // paths share absoluteness because candidate was joined onto dir.
     const dir_norm = try std.fs.path.resolve(alloc, &.{dir});
     defer alloc.free(dir_norm);
     const cand_norm = try std.fs.path.resolve(alloc, &.{candidate});
     defer alloc.free(cand_norm);
     if (std.mem.eql(u8, dir_norm, cand_norm)) return true;
     if (std.mem.eql(u8, dir_norm, ".")) {
-        // Anything that does not climb above the CWD stays inside ".".
         return !std.mem.eql(u8, cand_norm, "..") and
             !std.mem.startsWith(u8, cand_norm, ".." ++ std.fs.path.sep_str);
     }
@@ -313,7 +294,6 @@ fn resolveExports(exports_val: std.json.Value, pkg_dir: []const u8, src_file: []
         }
     }
     if (exports_val == .object) {
-        // Try "." key first (main entry)
         if (exports_val.object.get(".")) |dot| {
             if (dot == .string) {
                 const exp_path = try std.fs.path.join(alloc, &.{ pkg_dir, dot.string });
@@ -323,7 +303,6 @@ fn resolveExports(exports_val: std.json.Value, pkg_dir: []const u8, src_file: []
                 }
             }
             if (dot == .object) {
-                // Conditional exports: prefer "import", fallback to "default"
                 for ([_][]const u8{ "import", "default", "require" }) |cond| {
                     if (dot.object.get(cond)) |cval| {
                         if (cval == .string) {
@@ -337,7 +316,6 @@ fn resolveExports(exports_val: std.json.Value, pkg_dir: []const u8, src_file: []
                 }
             }
         }
-        // Try direct string values for conditions
         for ([_][]const u8{ "import", "default", "require" }) |cond| {
             if (exports_val.object.get(cond)) |cval| {
                 if (cval == .string) {
@@ -364,7 +342,6 @@ fn resolveNodeModules(pkg: []const u8, src_file: []const u8, io: std.Io, alloc: 
         defer alloc.free(pkg_dir);
 
         if ((try pathWithinDir(nm_dir, pkg_dir, alloc)) and (try pathExists(pkg_dir, io))) {
-            // Try package.json main/exports
             const pkg_json = try std.fs.path.join(alloc, &.{ pkg_dir, "package.json" });
             defer alloc.free(pkg_json);
             const content = std.Io.Dir.cwd().readFileAlloc(io, pkg_json, alloc, std.Io.Limit.limited(16 * 1024)) catch null;
@@ -377,7 +354,6 @@ fn resolveNodeModules(pkg: []const u8, src_file: []const u8, io: std.Io, alloc: 
                 defer parsed.deinit();
 
                 if (parsed.value == .object) {
-                    // Check exports field first (modern packages)
                     if (parsed.value.object.get("exports")) |exports| {
                         if (try resolveExports(exports, pkg_dir, src_file, io, alloc)) |resolved| {
                             return resolved;
@@ -404,7 +380,6 @@ fn resolveNodeModules(pkg: []const u8, src_file: []const u8, io: std.Io, alloc: 
                 }
             }
 
-            // Try index.js, index.mjs
             for ([_][]const u8{ "/index.js", "/index.mjs", "/index.ts" }) |index_file| {
                 const indexPath = try std.fmt.allocPrint(alloc, "{s}{s}", .{ pkg_dir, index_file });
                 defer alloc.free(indexPath);
@@ -414,7 +389,6 @@ fn resolveNodeModules(pkg: []const u8, src_file: []const u8, io: std.Io, alloc: 
             }
         }
 
-        // Go up one directory
         const parent = std.fs.path.dirname(search_dir) orelse break;
         if (parent.len >= search_dir.len) break;
         const new_dir = try alloc.dupe(u8, parent);

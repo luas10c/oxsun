@@ -25,7 +25,6 @@ pub const Lexer = struct {
     mode: LexerMode,
     peeked: ?Token,
     last_kind: ?TokenKind,
-    // template literal depth tracking: each entry is the brace depth when we entered the ${
     template_stack: [64]u8 = @splat(0),
     template_depth: u8 = 0,
     brace_depth: u8 = 0,
@@ -34,9 +33,6 @@ pub const Lexer = struct {
 
     pub fn init(src: []const u8) Lexer {
         var start_pos: u32 = 0;
-        // A hashbang is only recognized at byte zero. Skip it here so the
-        // parser never sees `#`/`!` as two unrelated tokens. Preserving it in
-        // emitted output is tracked separately in PENDING.md.
         if (std.mem.startsWith(u8, src, "#!")) {
             while (start_pos < src.len and src[start_pos] != '\n') start_pos += 1;
         }
@@ -136,7 +132,6 @@ pub const Lexer = struct {
                 return true;
             }
 
-            // Zero-width space (U+200B).
             if (b0 == 0xE2 and b1 == 0x80 and b2 == 0x8B) {
                 self.pos += 3;
                 return true;
@@ -155,8 +150,6 @@ pub const Lexer = struct {
 
     fn skipBlockComment(self: *Lexer) bool {
         self.pos += 2;
-        // Segment scan: jump straight to the closing `*/`, then fix up
-        // line tracking for any newlines inside the consumed segment.
         const rest = self.src[self.pos..];
         const end_rel = std.mem.indexOf(u8, rest, "*/") orelse {
             self.line += @intCast(std.mem.count(u8, rest, "\n"));
@@ -219,7 +212,6 @@ pub const Lexer = struct {
                 }
                 break; // newline before closing quote: unterminated
             }
-            // Closing quote.
             self.pos += @intCast(quote_idx);
             self.advance();
             closed = true;
@@ -285,7 +277,6 @@ pub const Lexer = struct {
                 self.line_start = self.pos;
                 continue;
             }
-            // '$': interpolation only when followed by '{'.
             if (self.pos + @as(u32, @intCast(off)) + 1 < self.src.len and
                 self.src[self.pos + @as(u32, @intCast(off)) + 1] == '{')
             {
@@ -319,7 +310,6 @@ pub const Lexer = struct {
         }
         const kind: TokenKind = if (has_expr) .template_head else .template_no_sub;
         if (kind == .template_head) {
-            // push current brace depth so we know when ${...} closes
             if (self.template_depth < 64) {
                 self.template_stack[self.template_depth] = self.brace_depth;
                 self.template_depth += 1;
@@ -336,7 +326,6 @@ pub const Lexer = struct {
         const start = self.pos;
         const sl = self.line;
         const sc = self.col();
-        // starts after }
         const has_expr = self.scanTemplateSegment() == .expr;
         const kind: TokenKind = if (has_expr) .template_middle else .template_tail;
         if (kind == .template_middle) {
@@ -385,9 +374,6 @@ pub const Lexer = struct {
         };
     }
 
-    /// Consume a `\uXXXX` or `\u{...}` escape at the current position
-    /// (identifier escapes like `C\u0032`). Returns false without
-    /// consuming when the escape is malformed.
     fn scanUnicodeEscape(self: *Lexer) bool {
         if (self.pos + 1 >= self.src.len or self.src[self.pos] != '\\' or self.src[self.pos + 1] != 'u') return false;
         var i = self.pos + 2;
@@ -535,7 +521,6 @@ pub const Lexer = struct {
     }
 
     fn nextInner(self: *Lexer) Token {
-        // JSX text mode: read text until '<' or '{'.
         if (self.mode == .jsx) {
             if (self.pos >= self.src.len) {
                 return .{ .kind = .eof, .span = .{ .start = self.pos, .end = self.pos, .line = self.line, .col = self.col() }, .raw = "" };
@@ -626,7 +611,6 @@ pub const Lexer = struct {
             return self.readPrivateName();
         }
 
-        // Handle } before generic advance: may need to continue a template literal
         if (c == '}' and self.template_depth > 0 and self.brace_depth == self.template_stack[self.template_depth - 1]) {
             self.template_depth -= 1;
             // do NOT advance; readTemplateMiddleOrTail starts from } and includes it in raw
@@ -661,7 +645,6 @@ pub const Lexer = struct {
                 break :blk .dot;
             },
             '?' => blk: {
-                // `a?.5:b` is a ternary with a .5 literal, not optional chaining.
                 if (self.cur() == '.' and !(self.pos + 1 < self.src.len and std.ascii.isDigit(self.src[self.pos + 1]))) {
                     self.advance();
                     break :blk .question_dot;
@@ -831,9 +814,6 @@ pub const Lexer = struct {
             else => .invalid,
         };
 
-        // Span computed AFTER multi-char operator consumption: freezing it
-        // after the first advance truncated every multi-char operator span
-        // to length 1.
         return .{ .kind = kind, .span = self.spanFrom(start, sl, sc), .raw = self.src[start..self.pos] };
     }
 };

@@ -21,10 +21,6 @@ pub const JsxNames = struct {
 };
 
 pub fn transformJsx(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, program_id: NodeId) !void {
-    // Fast path: the active parser lowers JSX itself (raw_js), so most
-    // files contain no jsx_* nodes at all. Skip the identifier hashmap
-    // build (one hashmap insertion per identifier in the file) when there
-    // is nothing to transform.
     var has_jsx = false;
     for (arena.nodes.items) |node| switch (node) {
         .jsx_element, .jsx_fragment, .jsx_expr_container, .jsx_text => {
@@ -219,7 +215,6 @@ fn buildProps(
         switch (attr) {
             .spread => |s| try props.append(alloc, .{ .spread = s }),
             .named => |n| {
-                // `key` is passed as `_jsx(type, props, key)`, not in props.
                 if (cfg.runtime == .automatic and std.mem.eql(u8, arena.get(n.name).jsx_name.name, "key")) continue;
                 const raw_val = n.value orelse try arena.push(.{ .bool_lit = .{ .value = true, .span = n.span } });
                 const val = blk: {
@@ -254,7 +249,6 @@ fn buildProps(
         }
         const uw = try unwrapped.toOwnedSlice(alloc);
         if (uw.len == 0) {
-            // no children
         } else {
             const children_val = if (uw.len == 1)
                 uw[0]
@@ -387,14 +381,11 @@ fn injectJsxRuntimeImport(
     } });
 
     const prog = &arena.getMut(program_id).program;
-    // Preserve directive prologue: insert the runtime import after any
-    // leading "use ..." directive statements.
     var insert_at: usize = 0;
     for (prog.body) |stmt_id| {
         switch (arena.get(stmt_id).*) {
             .expr_stmt => |e| switch (arena.get(e.expr).*) {
                 .str_lit => {
-                    // Only treat as directive if it is a known directive literal.
                     insert_at += 1;
                 },
                 else => break,

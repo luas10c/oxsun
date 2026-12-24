@@ -80,8 +80,6 @@ fn findFirstBraceGroup(pattern: []const u8) ?BraceGroup {
 }
 
 fn matchInner(pattern: []const u8, text: []const u8) bool {
-    // Memoized recursion over (pattern_idx, text_idx): turns the exponential
-    // backtracking on `*`/`**` into O(pattern * text) distinct states.
     var memo = std.AutoHashMapUnmanaged(u64, bool).empty;
     defer memo.deinit(std.heap.page_allocator);
     return matchInnerMemo(pattern, 0, text, 0, &memo);

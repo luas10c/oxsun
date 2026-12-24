@@ -33,7 +33,6 @@ pub fn skipToSemicolonOrBrace(self: *Parser) void {
     }
 }
 pub fn skipBalancedBlock(self: *Parser) void {
-    // consume until matching } or ; at top level
     var seen_brace = false;
     var depth: u32 = 0;
     while (self.cur.kind != .eof and !self.step_budget_exceeded) {
@@ -60,7 +59,6 @@ pub fn skipBalancedBlock(self: *Parser) void {
     }
 }
 pub fn skipTsConstruct(self: *Parser) void {
-    // consume until { } or ;
     if (self.cur.kind == .kw_interface) {
         self.advance();
         if (self.cur.kind == .ident) self.advance();
@@ -147,9 +145,6 @@ pub fn skipTypeParams(self: *Parser) void {
 // ---- var decl ----
 
 pub fn parseTsType(self: *Parser) anyerror!@import("ast").NodeId {
-    // Consume the type text. The returned placeholder node carries the
-    // REAL source span so declaration emit can reproduce the type
-    // verbatim (sourceSlice of the span) instead of collapsing to `any`.
     const start = self.cur.span;
     self.skipType();
     const sp = @import("ast").Span{ .start = start.start, .end = self.cur.span.start, .line = start.line, .col = start.col };
@@ -192,10 +187,6 @@ pub fn skipType(self: *Parser) void {
     var expecting_operand = true;
     var prev_kind: ?lexer_mod.TokenKind = null;
     var pending_conditional = false;
-    // `asserts x is T` juxtaposes identifiers legitimately; every
-    // other juxtaposed identifier at depth 0 is the next statement
-    // or class member (ASI), e.g. a field type followed by the
-    // constructor declaration without a semicolon.
     const asserts_mode_initial = self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "asserts");
     var asserts_mode = asserts_mode_initial;
     const started_with_paren = self.cur.kind == .lparen;
@@ -209,10 +200,6 @@ pub fn skipType(self: *Parser) void {
                 depth -= @min(depth, closers);
                 expecting_operand = false;
                 self.advance();
-                // At depth 0 only continue for type-continuation
-                // operators (`|`, `&`, `?`, `extends`, `[`, `.`);
-                // anything else ends the type (previous behavior
-                // broke unconditionally here).
                 if (depth == 0 and !self.typeContinuesHere()) break;
                 continue;
             }
@@ -231,20 +218,9 @@ pub fn skipType(self: *Parser) void {
         }
         if (depth == 0) {
             if (k == .comma or k == .eq or k == .semicolon) break;
-            // A colon ends the type unless a conditional type's
-            // `?` at this depth is still awaiting its branch
-            // (`x as const` in a ternary must stop at the colon).
             if (k == .colon and !pending_conditional) break;
-            // A second cast keyword ends this type: the postfix
-            // loop handles chained `as`/`satisfies` itself.
             if ((k == .kw_as or k == .kw_satisfies) and !expecting_operand) break;
             if (k == .question) pending_conditional = true;
-            // `=>` continues a type only after `)` (function type);
-            // anywhere else it belongs to the arrow function itself
-            // (return-type annotation `(): T => body`). After `)`
-            // the arrow is the arrow function's only when a block
-            // body follows immediately (`(): (() => arg) => {}`):
-            // otherwise `() => void` etc. is a function type.
             if (k == .arrow and prev_kind != .rparen) break;
             if (k == .arrow and prev_kind == .rparen and self.in_return_type and initial_paren_closed) break;
             if (!expecting_operand and k == .lbrace) break;
@@ -252,9 +228,6 @@ pub fn skipType(self: *Parser) void {
             // Member modifiers after a complete type start the next
             // class member (ASI), they do not continue the type.
             if (!expecting_operand and (k == .kw_readonly or k == .kw_accessor)) break;
-            // A bracket group followed by `:` is the next class
-            // member's index signature, not an indexed-access type
-            // (a conditional `? T[K] : ...` has pending_conditional).
             if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByColon()) break;
             if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByMethodParams()) break;
             if (!expecting_operand and k == .ident and !asserts_mode) break;

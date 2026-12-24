@@ -1,9 +1,3 @@
-//! Parser (reimplementation, focused subset).
-//!
-//! Supports: var/let/const declarations with optional TS type annotations
-//! and initializers, expression statements, and TS type/value skipping.
-//! Other constructs are consumed (skipped) so files still parse.
-//! Not a full TS parser; goal: produce real JS for common simple files.
 const std = @import("std");
 const _ast = @import("ast");
 const lexer_mod = @import("lexer");
@@ -26,12 +20,8 @@ pub const ParseOptions = struct {
     source_type: SourceType = .module,
     check: bool = false,
     is_strict: bool = false,
-    /// Classic-runtime JSX factory/fragment expressions (e.g.
-    /// "React.createElement" / "React.Fragment" or "h" / "Fragment").
     jsx_factory: []const u8 = "React.createElement",
     jsx_fragment: []const u8 = "React.Fragment",
-    /// Automatic runtime: emit _jsx/_jsxs calls and inject the runtime
-    /// import (`jsx_import_source ++ "/jsx-runtime"`).
     jsx_automatic: bool = false,
     jsx_import_source: []const u8 = "react",
 };
@@ -57,26 +47,11 @@ pub const Parser = struct {
     jsx_uses_jsx: bool = false,
     jsx_uses_jsxs: bool = false,
     jsx_uses_fragment: bool = false,
-    /// Whether `await` is the await operator in the current scope (async
-    /// function body, or module top level). Outside such scopes `await`
-    /// may be an ordinary identifier reference.
     await_ctx: bool = false,
-    /// Whether `yield` is the yield operator in the current scope
-    /// (generator function body). Outside, `yield` is an identifier.
     gen_ctx: bool = false,
-    /// Presence flags so later passes can skip whole-program scans when
-    /// the feature never appears in this source.
     saw_decorators: bool = false,
-    /// True while parsing an arrow return-type annotation: a `=>`
-    /// after a fully parenthesized type belongs to the arrow function.
     in_return_type: bool = false,
-    /// While parsing class-member decorators, a `[` that starts a
-    /// computed member name (followed by `(`, `=`, `:`, `;` or `{`
-    /// after its `]`) must not be eaten as index access on the
-    /// decorator expression: `@dec(2) ["m"]() {}`.
     decorator_stop_at_computed: bool = false,
-    /// While parsing a for-loop init expression, `in` terminates the
-    /// init (for-in) instead of acting as the binary operator.
     no_in_operator: bool = false,
     saw_imports: bool = false,
     saw_module_specifier: bool = false,
@@ -116,8 +91,7 @@ pub const Parser = struct {
         self.await_ctx = saved.await_ctx;
         self.gen_ctx = saved.gen_ctx;
     }
-    // FnDecl/FnExpr/ArrowFn payloads are boxed (pointer in the union)
-    // to keep Node small; allocations come from the parser arena.
+    // Boxed to keep Node small.
     pub fn pushFnDecl(self: *Parser, v: @import("ast").FnDecl) !@import("ast").NodeId {
         const p = try self.alloc.create(@import("ast").FnDecl);
         p.* = v;
@@ -143,11 +117,6 @@ pub const Parser = struct {
         p.* = v;
         return self.arena.push(.{ .class_expr = p });
     }
-    /// Mirror of awaitIsOperator for `yield`: operator when the next
-    /// token can start its operand (or `*` delegates inside a
-    /// generator); an identifier reference otherwise, so `yield()` and
-    /// `yield.x` call/access the identifier outside generators while
-    /// `yield (x)` and `yield* it` stay operators inside one.
     pub fn yieldIsOperator(self: *Parser) bool {
         return switch (self.lx.peek().kind) {
             .star => self.gen_ctx,
@@ -156,12 +125,6 @@ pub const Parser = struct {
             else => false,
         };
     }
-    /// Decide whether the current `await` token is the await operator.
-    /// It is an operator when the next token can start its operand; when
-    /// the next token would instead continue an identifier reference
-    /// (call/member/index/tagged template) it is an operator only inside
-    /// an async scope, so `await(x)` there stays await-of-parenthesized
-    /// while `await()` in plain code is a call of the identifier `await`.
     pub fn awaitIsOperator(self: *Parser) bool {
         return switch (self.lx.peek().kind) {
             .lparen, .lbracket, .dot, .question_dot, .template_no_sub, .template_head => self.await_ctx,

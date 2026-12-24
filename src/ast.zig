@@ -3,25 +3,18 @@ const lexer = @import("lexer");
 
 pub const Span = lexer.token.Span;
 
-/// Unique identifier for a node in the AST arena.
 pub const NodeId = u32;
 pub const NULL_NODE: NodeId = std.math.maxInt(u32);
 
-/// Whether the source file is a Script (no ESM) or Module (ESM).
 pub const SourceType = enum { script, module };
 
-/// Root AST node representing a complete source file.
 pub const Program = struct {
-    /// Top-level statements in the program.
     body: []NodeId,
-    /// Whether the source is a script or module.
     source_type: SourceType,
     span: Span,
 };
 
-/// A block statement: `{ ... }`.
 pub const Block = struct {
-    /// Statements inside the block.
     body: []NodeId,
     span: Span,
 };
@@ -714,9 +707,6 @@ pub const Node = union(enum) {
     break_continue: BreakContinue,
     debugger_stmt: struct { span: Span },
     import_decl: ImportDecl,
-    // Type-only statements whose bodies the parser skips (interfaces, type
-    // aliases). Carries the raw source slice so declaration emit can
-    // reproduce them verbatim.
     raw_decl: struct { kind: RawDeclKind, span: Span },
     export_decl: ExportDecl,
     ident: Ident,
@@ -859,77 +849,20 @@ pub const Node = union(enum) {
     }
 };
 
-pub const NodePool = struct {
-    slabs: std.ArrayListUnmanaged([]Node),
-    slab_capacity: u32,
-    alloc: std.mem.Allocator,
-    current_slab_size: u32,
-
-    const INITIAL_SLAB_SIZE: u32 = 256;
-
-    pub fn init(alloc: std.mem.Allocator) NodePool {
-        return .{
-            .slabs = .empty,
-            .slab_capacity = 0,
-            .alloc = alloc,
-            .current_slab_size = INITIAL_SLAB_SIZE,
-        };
-    }
-
-    pub fn deinit(self: *NodePool) void {
-        for (self.slabs.items) |slab| {
-            self.alloc.free(slab);
-        }
-        self.slabs.deinit(self.alloc);
-    }
-
-    pub fn allocNode(self: *NodePool) !*Node {
-        // Compare against the CURRENT slab's length: current_slab_size is
-        // doubled after allocation for the NEXT slab, so comparing against
-        // it walked off the end of the current slab after 256 nodes.
-        const current_full = self.slabs.items.len > 0 and
-            self.slab_capacity >= self.slabs.items[self.slabs.items.len - 1].len;
-        if (self.slabs.items.len == 0 or current_full) {
-            const slab = try self.alloc.alloc(Node, self.current_slab_size);
-            errdefer self.alloc.free(slab);
-            try self.slabs.append(self.alloc, slab);
-            self.slab_capacity = 0;
-            if (self.current_slab_size < 4096) {
-                self.current_slab_size *= 2;
-                if (self.current_slab_size > 4096) self.current_slab_size = 4096;
-            }
-        }
-        const slab = self.slabs.items[self.slabs.items.len - 1];
-        const node = &slab[self.slab_capacity];
-        self.slab_capacity += 1;
-        return node;
-    }
-};
-
 pub const Arena = struct {
     nodes: std.ArrayListUnmanaged(Node),
     alloc: std.mem.Allocator,
-    pool: NodePool,
 
     pub fn init(alloc: std.mem.Allocator) Arena {
-        return .{ .nodes = .empty, .alloc = alloc, .pool = NodePool.init(alloc) };
+        return .{ .nodes = .empty, .alloc = alloc };
     }
 
     pub fn deinit(self: *Arena) void {
         self.nodes.deinit(self.alloc);
-        self.pool.deinit();
     }
 
     pub fn push(self: *Arena, node: Node) !NodeId {
         const id: NodeId = @intCast(self.nodes.items.len);
-        try self.nodes.append(self.alloc, node);
-        return id;
-    }
-
-    pub fn pushWithPool(self: *Arena, node: Node) !NodeId {
-        const id: NodeId = @intCast(self.nodes.items.len);
-        const ptr = try self.pool.allocNode();
-        ptr.* = node;
         try self.nodes.append(self.alloc, node);
         return id;
     }

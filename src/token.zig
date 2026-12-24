@@ -12,7 +12,6 @@ pub const Span = struct {
 };
 
 pub const TokenKind = enum {
-    // Literals
     number,
     string,
     template_head,
@@ -21,11 +20,9 @@ pub const TokenKind = enum {
     template_no_sub,
     regex,
 
-    // Identifier
     ident,
     private_name, // #field
 
-    // JS keywords
     kw_var,
     kw_let,
     kw_const,
@@ -72,7 +69,6 @@ pub const TokenKind = enum {
     kw_with,
     kw_debugger,
 
-    // TS keywords (contextual)
     kw_type,
     kw_interface,
     kw_namespace,
@@ -92,7 +88,6 @@ pub const TokenKind = enum {
     kw_using,
     kw_accessor,
 
-    // Punctuators
     lparen,
     rparen,
     lbrace,
@@ -107,7 +102,6 @@ pub const TokenKind = enum {
     question,
     at,
 
-    // Operators
     eq,
     eq2,
     eq3,
@@ -154,10 +148,8 @@ pub const TokenKind = enum {
     question2_eq,
     question_dot,
 
-    // JSX
     jsx_text,
 
-    // Special
     eof,
     invalid,
 };
@@ -204,8 +196,6 @@ const kw_map = std.StaticStringMap(TokenKind).initComptime(.{
 });
 
 pub fn lookupKeyword(s: []const u8) ?TokenKind {
-    // Longest keyword is 10 chars ("instanceof"/"implements"): skip the
-    // hash for longer identifiers entirely.
     if (s.len > 10) return null;
     return kw_map.get(s);
 }
@@ -222,8 +212,6 @@ pub fn decodeStringValue(alloc: std.mem.Allocator, raw: []const u8) std.mem.Allo
     const body_end = raw.len - 1;
     const body = raw[1..body_end];
 
-    // Fast path: no escapes means the cooked value is the body itself.
-    // Single allocation, no ArrayList growth, same ownership as before.
     if (std.mem.indexOfScalar(u8, body, '\\') == null) return alloc.dupe(u8, body);
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -238,9 +226,7 @@ pub fn decodeStringValue(alloc: std.mem.Allocator, raw: []const u8) std.mem.Allo
             i += 1;
             continue;
         }
-        // escape
         if (i + 1 >= body.len) {
-            // trailing backslash: keep it
             try out.append(alloc, c);
             i += 1;
             continue;
@@ -292,7 +278,6 @@ pub fn decodeStringValue(alloc: std.mem.Allocator, raw: []const u8) std.mem.Allo
                 i += 2;
             },
             'x' => {
-                // \xNN
                 if (i + 3 < body.len and isHex(body[i + 2]) and isHex(body[i + 3])) {
                     const hi = hexVal(body[i + 2]);
                     const lo = hexVal(body[i + 3]);
@@ -305,7 +290,6 @@ pub fn decodeStringValue(alloc: std.mem.Allocator, raw: []const u8) std.mem.Allo
             },
             'u' => {
                 if (i + 2 < body.len and body[i + 2] == '{') {
-                    // \u{...}
                     var j = i + 3;
                     var cp: u21 = 0;
                     var ok = false;
@@ -324,7 +308,6 @@ pub fn decodeStringValue(alloc: std.mem.Allocator, raw: []const u8) std.mem.Allo
                     isHex(at(body, i + 2)) and isHex(at(body, i + 3)) and
                     isHex(at(body, i + 4)) and isHex(at(body, i + 5)))
                 {
-                    // \uNNNN
                     const cp: u21 = @as(u21, hexVal(at(body, i + 2))) * 4096 +
                         @as(u21, hexVal(at(body, i + 3))) * 256 +
                         @as(u21, hexVal(at(body, i + 4))) * 16 +

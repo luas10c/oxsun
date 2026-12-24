@@ -35,11 +35,8 @@ pub fn parseFnDeclStmt(self: *Parser, is_async: bool) anyerror!@import("ast").No
         self.advance();
         return_type = try self.parseTsType();
     }
-    // Ambient/overload signature: `function f(): void;` has no body.
     var is_ambient = false;
     const body: @import("ast").NodeId = blk: {
-        // Ambient/overload signature terminated by `;`, EOF, or simply
-        // the next statement (no body brace) in TypeScript mode.
         if (self.opts.typescript and self.cur.kind != .lbrace) {
             if (self.cur.kind == .semicolon) self.advance();
             is_ambient = true;
@@ -106,9 +103,6 @@ pub fn parseClassDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
     return self.parseClassDeclStmtWithDecorators(&.{});
 }
 
-/// True when the current `[` group is followed by a token that can
-/// only be a computed member-name continuation (method call,
-/// initializer, type annotation, terminator or body).
 pub fn bracketGroupFollowedByMethodParams(self: *Parser) bool {
     var lx = self.lx;
     var depth: u32 = 1;
@@ -192,19 +186,12 @@ pub fn parseDecoratorList(self: *Parser) anyerror![]@import("ast").NodeId {
     var decorators = std.ArrayListUnmanaged(@import("ast").NodeId).empty;
     while (self.cur.kind == .at) {
         self.advance();
-        // Decorator expressions are LeftHandSideExpressions, not
-        // full binary expressions: parsing with parseUnary prevents
-        // `@g<number> class C {}` from swallowing the class as the
-        // right operand of `>`.
         try decorators.append(self.alloc, try self.parseUnary());
-        // Instantiation-expression decorator: `@g<number> class`.
         if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
     }
     return decorators.toOwnedSlice(self.alloc);
 }
 
-/// True when current token is `[` followed by `ident :` — a TS
-/// index signature rather than a computed property name.
 pub fn peekIsIndexSignature(self: *Parser) bool {
     var lx = self.lx;
     if (lx.next().kind != .ident) return false;
@@ -303,7 +290,6 @@ pub fn parseFnParams(self: *Parser) anyerror!FnParams {
     var readonly: std.ArrayListUnmanaged(bool) = .empty;
 
     while (self.cur.kind != .rparen and self.cur.kind != .eof) {
-        // Empty parameter slots (`get x(,)`) carry no parameter.
         if (self.eat(.comma)) continue;
         const param_decorators = if (self.opts.decorators)
             try self.parseDecoratorList()
@@ -320,8 +306,6 @@ pub fn parseFnParams(self: *Parser) anyerror!FnParams {
                         self.advance();
                     },
                     .kw_override, .kw_abstract, .kw_declare, .kw_static => {
-                        // A param actually named e.g. `static` is not
-                        // a modifier when no parameter name follows.
                         if (!ops.isParamNameStartKind(self.lx.peek().kind)) break;
                         self.advance();
                     },
@@ -350,8 +334,6 @@ pub fn parseFnParams(self: *Parser) anyerror!FnParams {
                 _ = try self.parseTsType();
             }
             if (self.cur.kind == .eq) {
-                // Rest with initializer (`...b = [1,2,3]`): invalid
-                // TS, but consume it instead of failing the parse.
                 self.advance();
                 _ = try self.parseAssign();
             }
@@ -359,13 +341,10 @@ pub fn parseFnParams(self: *Parser) anyerror!FnParams {
             try decorators.append(self.alloc, param_decorators);
             try access.append(self.alloc, param_access);
             try readonly.append(self.alloc, param_readonly);
-            // Invalid TS (rest must be last) but parses: keep going
-            // after a comma instead of failing the whole file.
             if (!self.eat(.comma)) break;
             continue;
         }
 
-        // TS `this` parameter: erased entirely (not a runtime param).
         if (ids.items.len == 0 and self.cur.kind == .kw_this) {
             self.advance();
             if (self.cur.kind == .question) self.advance();
@@ -432,7 +411,6 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
             self.decorator_stop_at_computed = false;
         }
 
-        // A static block is not a modifier followed by a member.
         if (self.cur.kind == .kw_static and self.lx.peek().kind == .lbrace) {
             const key_span = self.cur.span;
             self.advance();
@@ -479,9 +457,6 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
                 },
                 .kw_get, .kw_set => {
                     if (!self.nextCanStartMemberName()) break;
-                    // Generic method named get/set: `get<K>(...)` —
-                    // the `<` means these are the method name, not
-                    // an accessor kind.
                     if (self.opts.typescript and self.lx.peek().kind == .lt) break;
                     explicit_kind = if (self.cur.kind == .kw_get) .getter else .setter;
                     self.advance();
@@ -517,8 +492,6 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
                 .ident => {
                     const access = ops.accessibilityFromName(self.cur.raw) orelse break;
                     if (!self.nextCanStartMemberName()) break;
-                    // `public`/`private`/`protected` as the member
-                    // name itself: `static public<T>() {}`
                     if (self.opts.typescript) {
                         switch (self.lx.peek().kind) {
                             .lt, .lparen, .eq, .colon, .question => break,
@@ -535,8 +508,6 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
         if (self.eat(.semicolon)) continue;
         if (self.cur.kind == .rbrace) break;
 
-        // Index signature member: `[i: string]: T` (skipped, like
-        // interface members — it has no runtime footprint).
         if (self.opts.typescript and self.cur.kind == .lbracket and self.peekIsIndexSignature()) {
             self.advance(); // [
             self.advance(); // parameter name
@@ -562,7 +533,6 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
             key = try self.arena.push(.{ .ident = .{ .name = "constructor", .span = sp } });
             self.advance();
         } else if (self.cur.kind == .lparen and is_generator) {
-            // Anonymous generator method: `class C { *() {} }`.
             key = try self.arena.push(.{ .ident = .{ .name = "", .span = self.cur.span } });
         } else {
             key = try self.parsePropKey();
@@ -574,7 +544,6 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
             member_optional = true;
             self.advance();
         }
-        // Definite-assignment assertion on fields: `a!: string`.
         if (self.opts.typescript and self.cur.kind == .bang) self.advance();
         if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
 
@@ -668,7 +637,6 @@ pub fn parseEnumDeclStmt(self: *Parser, is_const: bool) anyerror!@import("ast").
     const start_line = self.cur.span.line;
     const start_col = self.cur.span.col;
     self.advance(); // enum
-    // const enum handled by preceding 'const'? TS allows `const enum`. Detect via preceding? Here just enum.
     var id: @import("ast").NodeId = 0;
     if (ops.isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
     if (self.cur.kind == .lbrace) {
@@ -726,8 +694,6 @@ pub fn parseNamespaceDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
             id = try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = sp } });
         }
     }
-    // Dotted namespace name: `namespace A.B.C {}` desugars to
-    // nested ts_namespace nodes.
     if (id) |first_id| {
         try dotted.append(self.alloc, first_id);
         while (self.eat(.dot)) {

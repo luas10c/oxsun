@@ -84,16 +84,12 @@ pub const CacheStore = struct {
     }
 
     fn sha256Hex(data: []const u8) [64]u8 {
-        // Cache format v2: SHA-256 over the payload (replaces CRC32, which
-        // was trivially forgeable field-by-field).
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
         return std.fmt.bytesToHex(digest, .lower);
     }
 
     fn fieldIsSafe(field: []const u8) bool {
-        // Fields are '|'-separated with no escaping: refuse to persist
-        // entries whose key/deps would corrupt the format when re-parsed.
         return std.mem.indexOfAny(u8, field, "|\n\r") == null;
     }
 
@@ -177,9 +173,6 @@ pub const CacheStore = struct {
         };
         defer alloc.free(content);
 
-        // Validate header (format v3: SHA-256 hex of the payload, 128-bit
-        // per-entry hashes). v1 (CRC32) and v2 (64-bit hashes) files are
-        // treated as absent — the cache regenerates.
         var lines = std.mem.splitScalar(u8, content, '\n');
         const header_line = lines.next() orelse return;
         if (!std.mem.startsWith(u8, header_line, "nxcache3|")) return;
@@ -243,7 +236,6 @@ pub const CacheStore = struct {
                 entry.deinit(alloc);
                 continue;
             };
-            // entries.put stores `key` as-is; ownership moves to the map.
             self.entries.put(alloc, key, entry) catch {
                 alloc.free(key);
                 entry.deinit(alloc);

@@ -110,9 +110,6 @@ fn assignAnonymousClassName(arena: *ast.Arena, name: []const u8, node_id: NodeId
     _ = arena;
     _ = name;
     _ = node_id;
-    // Intentionally a no-op: assigning a class id would create an inner
-    // binding that shadows an outer identifier. Preserve `.name` without
-    // capturing scope.
 }
 
 fn extractIdentName(arena: *const ast.Arena, node_id: NodeId) ?[]const u8 {

@@ -11,7 +11,6 @@ const ConstEnumInfo = struct {
     members: std.StringHashMapUnmanaged(ConstEnumValue) = .empty,
 };
 
-// Fix 4: Infrastructure for tracking cross-module const enum references
 const CrossModuleEnumRef = struct {
     source_file: []const u8,
     enum_name: []const u8,
@@ -22,10 +21,6 @@ pub fn stripTypes(arena: *ast.Arena, alloc: std.mem.Allocator) !bool {
     return stripTypesImpl(arena, alloc, false);
 }
 
-/// stripTypes with `using` lowering fused into the same node pass
-/// (previously a separate full-arena scan in the pipeline).
-/// Returns whether any JSX nodes were seen, so the pipeline can skip
-/// the JSX pass's own prescan in the common (parser-lowered) case.
 pub fn stripTypesAndLowerUsing(arena: *ast.Arena, alloc: std.mem.Allocator) !bool {
     return stripTypesImpl(arena, alloc, true);
 }
@@ -41,8 +36,6 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
         cross_module_refs.deinit(alloc);
     }
 
-    // Track exported declarations in the same scan as const-enum
-    // collection — const enums that are exported must be kept.
     var exported = std.AutoHashMapUnmanaged(u32, void).empty;
     defer exported.deinit(alloc);
     try collectConstEnums(arena, alloc, &const_enums, &exported);
@@ -67,9 +60,6 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                 if (v.is_declare) {
                     node.* = .{ .empty_stmt = .{ .span = v.span } };
                 }
-                // `using` lowering (const + try/finally disposal) happens
-                // after this loop in lowerUsingBodies: it restructures
-                // statement bodies, which a flat node scan cannot do.
             },
             .fn_decl => |f| {
                 if (f.is_declare) {
@@ -119,7 +109,6 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                     }
                     imp.specifiers = try kept.toOwnedSlice(alloc);
                 }
-                // Preserve side-effect imports (originally had no specifiers).
                 if (had_specifiers and imp.specifiers.len == 0 and imp.attributes.len == 0) {
                     node.* = .{ .empty_stmt = .{ .span = imp.span } };
                 }
@@ -230,7 +219,6 @@ fn collectConstEnums(
                 var next_auto_value: ?i64 = 0;
 
                 for (e.members) |member| {
-                    // Fix 1: Handle computed string key members
                     if (arena.get(member.id).* == .spread_elem) {
                         const spread = arena.get(member.id).spread_elem;
                         const source_name = switch (arena.get(spread.argument).*) {
@@ -280,7 +268,6 @@ fn parseConstNumber(raw: []const u8) f64 {
         s = s[1..];
     }
     if (s.len > 0 and s[0] == '+') s = s[1..];
-    // strip trailing 'n' (bigint) if present
     if (s.len > 0 and s[s.len - 1] == 'n') s = s[0 .. s.len - 1];
     var base: u8 = 10;
     var digits = s;
@@ -309,7 +296,6 @@ fn parseConstNumber(raw: []const u8) f64 {
 
 fn int32(x: f64) i32 {
     const t = @trunc(x);
-    // wrap to i32 range like JS ToInt32
     var r: i64 = @intFromFloat(t);
     r = r & 0xFFFFFFFF;
     if (r >= 0x80000000) r -= 0x100000000;
@@ -348,7 +334,6 @@ fn evalConstExpr(arena: *const ast.Arena, alloc: std.mem.Allocator, id: NodeId) 
         .binary_expr => |b| {
             const l = try evalConstExpr(arena, alloc, b.left);
             const r = try evalConstExpr(arena, alloc, b.right);
-            // string concatenation
             if (b.op == .plus and (l == .string or r == .string)) {
                 const ls: []const u8 = if (l == .string) l.string else l.number;
                 const rs: []const u8 = if (r == .string) r.string else r.number;
@@ -391,7 +376,6 @@ fn constEnumInitValue(arena: *const ast.Arena, alloc: std.mem.Allocator, init_id
     return evalConstExpr(arena, alloc, init_id);
 }
 
-/// Wrap `s` in double quotes as a valid JS string literal (escapes \ \" \n \r \t).
 fn quoteJsString(alloc: std.mem.Allocator, s: []const u8) ![]const u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(alloc);
@@ -430,13 +414,8 @@ fn inlineConstEnumMember(
         else => return null,
     };
 
-    // Fix 3: TODO - const enum re-exports are not handled across files
-    // When a const enum is re-exported from another module, the inlining
-    // fails silently here. Future work: resolve re-exported const enums
-    // by following the export chain.
 
     const info = const_enums.get(enum_name) orelse {
-        // Track cross-module const enum reference for future propagation
         try cross_module_refs.append(alloc, .{
             .source_file = "",
             .enum_name = enum_name,
@@ -454,7 +433,6 @@ fn inlineConstEnumMember(
         } },
         .string => |raw| ast.Node{
             .str_lit = .{
-                // emit a properly-quoted JS string literal (raw must include quotes)
                 .raw = try std.fmt.allocPrint(alloc, "{s} /* {s} */", .{ try quoteJsString(alloc, raw), comment }),
                 .value = raw,
                 .span = m.span,
@@ -491,12 +469,6 @@ pub fn lowerUsingDecls(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
     try lowerUsingBodies(arena, alloc);
 }
 
-/// Rewrite `using x = expr;` declarations in every program/block body:
-/// the declaration becomes `const`, the rest of the body moves into a
-/// `try` block, and disposal (`x[Symbol.dispose]?.()` /
-/// `x[Symbol.asyncDispose]?.()` for `await using`) runs in `finally`.
-/// Flat scan is sufficient because every statement container that can
-/// hold a `using` declaration is a program/block node in the arena.
 fn lowerUsingBodies(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
     var i: u32 = 0;
     while (i < arena.nodes.items.len) : (i += 1) {
@@ -521,8 +493,6 @@ fn lowerUsingBodies(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
     }
 }
 
-/// `for (using x of xs) body` — dispose after each iteration by
-/// wrapping the loop body in try/finally; init becomes const.
 fn lowerUsingForOf(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: ast.NodeId) !void {
     const fs = arena.get(stmt_id).for_stmt;
     if (fs.kind != .of) return;

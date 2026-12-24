@@ -101,9 +101,6 @@ pub const Codegen = struct {
 
     fn w(self: *Codegen, s: []const u8) !void {
         try self.buf.appendSlice(self.alloc, s);
-        // Line/column tracking is only needed to emit source maps. Skipping
-        // this per-byte scan when maps are off is a pure win: output bytes
-        // are identical either way.
         if (self.source_map != null) self.advanceGenerated(s);
     }
 
@@ -134,7 +131,6 @@ pub const Codegen = struct {
     fn nl(self: *Codegen) !void {
         if (!self.opts.pretty) return;
         try self.wb('\n');
-        // Batch indentation in chunks instead of one append per space.
         const spaces = "                                                                ";
         var remaining: usize = self.indent_level * self.opts.indent_size;
         while (remaining > 0) {
@@ -163,7 +159,6 @@ pub const Codegen = struct {
             if (self.opts.pretty and !std.mem.endsWith(u8, self.opts.comments[self.comment_index].raw, "\n")) {
                 try self.wb('\n');
             }
-            // Fix 5: Record source map mapping for comments
             if (self.source_map != null) {
                 const comment_node = ast.Node{ .empty_stmt = .{ .span = self.opts.comments[self.comment_index].span } };
                 try self.recordNodeMapping(&comment_node);
@@ -179,7 +174,6 @@ pub const Codegen = struct {
             if (self.opts.pretty and !std.mem.endsWith(u8, self.opts.comments[self.comment_index].raw, "\n")) {
                 try self.wb('\n');
             }
-            // Fix 5: Record source map mapping for remaining comments
             if (self.source_map != null) {
                 const comment_node = ast.Node{ .empty_stmt = .{ .span = self.opts.comments[self.comment_index].span } };
                 try self.recordNodeMapping(&comment_node);
@@ -193,11 +187,6 @@ pub const Codegen = struct {
             .program => try self.genProgram(node.program),
             .block => try self.genBlock(node.block),
             .expr_stmt => {
-                // Anonymous function/class expressions and object
-                // literals as statements need parens to stay expressions
-                // (`(function() {})` is not a declaration); likewise
-                // assignments whose leftmost operand is an object
-                // pattern (`({a} = obj)` would be a block).
                 var inner_id = node.expr_stmt.expr;
                 while (self.arena.get(inner_id).* == .assign_expr) inner_id = self.arena.get(inner_id).assign_expr.left;
                 const inner = self.arena.get(inner_id);
@@ -341,7 +330,6 @@ pub const Codegen = struct {
     }
 
     fn advanceGenerated(self: *Codegen, text: []const u8) void {
-        // Segment counting instead of per-byte: same line/col result.
         const newlines = std.mem.count(u8, text, "\n");
         if (newlines == 0) {
             self.gen_col += @intCast(text.len);
@@ -569,7 +557,6 @@ pub const Codegen = struct {
     }
 
     fn genVarDeclNoSemi(self: *Codegen, v: ast.VarDecl) !void {
-        // Fix 3: await using handled - is_await flag outputs "await " before "using "
         if (v.is_await) try self.w("await ");
         try self.w(switch (v.kind) {
             .@"var" => "var",
@@ -696,9 +683,7 @@ pub const Codegen = struct {
     }
 
     fn genClassMemberKey(self: *Codegen, m: ast.ClassMember) !void {
-        // Fix 1: Preserve # prefix for private names
         if (self.classMemberKeyIsPrivate(m.key)) {
-            // The ident already includes # in its name (parser stores `#x` as ident name `#x`)
             try self.gen(m.key);
         } else if (m.is_computed) {
             try self.w("[");
@@ -743,9 +728,6 @@ pub const Codegen = struct {
                     try self.w(") {");
                     self.indent();
                     const body = self.arena.get(f.body).block;
-                    // In a derived class, `this` parameter-property
-                    // assignments must come after an initial `super()` call
-                    // (TDZ otherwise). Emit a leading super() statement first.
                     var body_start: usize = 0;
                     if (body.body.len > 0 and self.isSuperCallStmt(body.body[0])) {
                         try self.nl();
@@ -798,7 +780,6 @@ pub const Codegen = struct {
                         }
                     }
                     try self.w(") ");
-                    // Type annotations never belong in JavaScript output.
                     try self.gen(f.body);
                 }
             },
@@ -850,7 +831,6 @@ pub const Codegen = struct {
         try self.w(") ");
         if (s.alternate) |alt| {
             if (self.stmtEndsWithDanglingIf(s.consequent)) {
-                // Braces keep the outer else from rebinding to the inner if.
                 try self.w("{ ");
                 try self.gen(s.consequent);
                 try self.w(" } else ");
@@ -892,7 +872,6 @@ pub const Codegen = struct {
                 try self.w("for (");
                 if (s.init) |i| try self.genForInit(i);
                 try self.w(" in ");
-                // The parser stores the right-hand side in `cond`, not `update`.
                 if (s.cond) |r| try self.gen(r);
                 try self.w(") ");
             },
@@ -1103,8 +1082,6 @@ pub const Codegen = struct {
                         .empty_stmt, .raw_decl, .ts_interface, .ts_type_alias, .ts_type_ref, .ts_type_annotation, .ts_union, .ts_intersection, .ts_tuple, .ts_array_type, .ts_keyword, .ts_qualified_name => {},
                         else => {
                             try self.gen(d);
-                            // Live binding: expose a getter so mutations stay observable.
-                            // Multi-declarator `export let a = 1, b = 2` exports every name.
                             if (self.arena.get(d).* == .var_decl) {
                                 const v = self.arena.get(d).var_decl;
                                 for (v.declarators) |decl| {
@@ -1254,8 +1231,6 @@ pub const Codegen = struct {
         const child = self.arena.get(child_id);
         return switch (child.*) {
             .assign_expr, .seq_expr, .cond_expr, .arrow_fn, .yield_expr => true,
-            // `-x ** 2` / `await x ** 2` are SyntaxErrors: a unary/await
-            // expression may not be the left operand of `**`.
             .unary_expr, .await_expr => parent_op == .star2 and !is_right,
             .binary_expr => |b| {
                 const child_prec = binPrecedence(b.op);
@@ -1469,10 +1444,6 @@ pub const Codegen = struct {
     }
 
     fn genSeq(self: *Codegen, s: ast.SeqExpr) !void {
-        // Sequence expressions only reach the AST when parentheses were
-        // present (or in a for-update). Keeping the parentheses is always
-        // semantics-preserving and prevents them becoming extra arguments or
-        // variable declarators.
         try self.w("(");
         for (s.exprs, 0..) |e, i| {
             if (i > 0) try self.w(", ");
@@ -1633,22 +1604,13 @@ pub const Codegen = struct {
         try self.wb('`');
         for (t.quasis, 0..) |q, i| {
             const raw = q.raw;
-            // strip surrounding delimiters:
-            //   head: `...${  → strip leading ` and trailing ${
-            //   middle: }...${  → strip leading } and trailing ${
-            //   tail: }...`  → strip leading } and trailing `
-            //   no_sub: `...`  → strip both `
             const inner = if (i == 0 and i == t.quasis.len - 1)
-                // no_sub: `...`
                 if (raw.len >= 2) raw[1 .. raw.len - 1] else ""
             else if (i == 0)
-                // head: `...${ — strip ` and ${
                 if (raw.len >= 3) raw[1 .. raw.len - 2] else ""
             else if (i == t.quasis.len - 1)
-                // tail: }...` — strip } and `
                 if (raw.len >= 2) raw[1 .. raw.len - 1] else ""
             else
-                // middle: }...${ — strip } and ${
                 if (raw.len >= 3) raw[1 .. raw.len - 2] else "";
             try self.w(inner);
             if (i < t.exprs.len) {

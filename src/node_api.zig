@@ -1,8 +1,3 @@
-//! Minimal hand-written Node-API (NAPI) bindings.
-//!
-//! Replaces `@cImport` (removed in Zig 0.17): the subset of the stable
-//! NAPI v1 surface the addon uses, declared directly against the ABI.
-//! Signatures verified against js_native_api.h (node_api.h).
 
 pub const napi_env__ = opaque {};
 pub const napi_env = ?*napi_env__;

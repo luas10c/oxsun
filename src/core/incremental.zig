@@ -107,9 +107,6 @@ pub const IncrementalCompiler = struct {
             alloc.free(deps);
         }
 
-        // Keep deps and their hashes aligned: a dep whose hash fails is
-        // dropped from BOTH lists (previously hashes were skipped while
-        // the dep stayed, misaligning positional comparisons).
         var dep_hashes = std.ArrayListUnmanaged(cache.Hash).empty;
         defer dep_hashes.deinit(alloc);
         var deps_joined = std.ArrayListUnmanaged(u8).empty;
@@ -199,9 +196,6 @@ fn loadCachedOutput(path: []const u8, expected_output_hash: cache.Hash, io: std.
         if (declarations) |d| alloc.free(d);
     }
 
-    // Verify the on-disk output against the stored hash (same recipe as
-    // compileAndCache): a hand-edited or swapped output file must miss
-    // the cache and trigger recompilation, not be trusted verbatim.
     var out_hasher = cache.Hasher128.init();
     out_hasher.update(code);
     if (map) |m| out_hasher.update(m);

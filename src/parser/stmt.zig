@@ -40,7 +40,6 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         }
         return error.ParseError;
     }
-    // labeled statement
     if (self.cur.kind == .ident or self.cur.kind == .kw_await or self.cur.kind == .kw_yield) {
         const nxt = self.lx.peek();
         if (nxt.kind == .colon) {
@@ -53,13 +52,11 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             return try self.arena.push(.{ .labeled_stmt = .{ .label = label_id, .body = body, .span = sp } });
         }
     }
-    // const enum
     if (self.opts.typescript and self.cur.kind == .kw_const and self.lx.peek().kind == .kw_enum) {
         self.advance(); // const
         return self.parseEnumDeclStmt(true);
     }
 
-    // using / await using declarations
     if (self.opts.typescript and self.cur.kind == .kw_using) {
         return self.parseVarDeclCore(.using, false);
     }
@@ -67,11 +64,9 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         self.advance();
         return self.parseVarDeclCore(.using, true);
     }
-    // var/let/const
     if (self.cur.kind == .kw_var or self.cur.kind == .kw_let or self.cur.kind == .kw_const) {
         return self.parseVarDecl();
     }
-    // skip TS constructs
     if (self.opts.typescript and self.cur.kind == .kw_enum) return self.parseEnumDeclStmt(false);
     if (self.opts.typescript and (self.cur.kind == .kw_namespace or self.cur.kind == .kw_module)) return self.parseNamespaceDeclStmt();
     if (self.opts.typescript and self.cur.kind == .kw_abstract and self.lx.peek().kind == .kw_class) {
@@ -108,8 +103,6 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
     }
     if (self.cur.kind == .kw_export) {
         self.advance();
-        // Export-assignment: `export = A;` lowers to a
-        // `module.exports = A;` assignment statement.
         if (self.opts.typescript and self.cur.kind == .eq) {
             self.advance();
             const esp = self.cur.span;
@@ -120,10 +113,6 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             const member = try self.arena.push(.{ .member_expr = .{ .object = module_id, .prop = exports_id, .computed = false, .optional = false, .span = esp } });
             return try self.arena.push(.{ .assign_expr = .{ .op = .eq, .left = member, .right = target, .span = esp } });
         }
-        // `export type X = ...` / `export type X<T> = ...` declares a type
-        // alias — not a type-only re-export. `export type { ... }` and
-        // `export type *` are re-export syntax and keep the is_type_only
-        // path below.
         if (self.opts.typescript and self.cur.kind == .kw_type and
             (self.lx.peek().kind == .ident or self.lx.peek().kind == .lt))
         {
@@ -138,8 +127,6 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         }
         if (self.cur.kind == .kw_default) {
             self.advance();
-            // `export default { ... }` is an object literal, not a
-            // block: parse it as an expression statement.
             const decl = if (self.cur.kind == .lbrace) blk: {
                 const esp = self.cur.span;
                 const expr = try self.parseAssign();
@@ -242,15 +229,11 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         self.advance();
         if (self.cur.kind == .kw_function) {
             self.advance();
-            // generator star
-            // handled inside by re-entering? parseFnDeclStmt expects function already consumed.
-            // Instead call a helper: set a flag via global? Simpler: handle star here.
             var is_gen = false;
             if (self.cur.kind == .star) {
                 is_gen = true;
                 self.advance();
             }
-            // now parse like fn decl with is_async=true, is_generator=is_gen
             var id2: ?@import("ast").NodeId = null;
             if (ops.isBindingNameKind(self.cur.kind)) id2 = try self.parseIdentExpr();
             if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
@@ -289,10 +272,6 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
                 .span = sp2,
             });
         }
-        // Not a declaration: restore the async token (pushing back
-        // the lookahead token) and let expression-statement
-        // handling below parse it (async calls, generic calls,
-        // async arrows all go through parsePrimary's kw_async).
         const after_async = self.cur;
         self.cur = saved_async_tok;
         self.lx.peeked = after_async;
@@ -334,7 +313,6 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
     }
     if (self.cur.kind == .kw_try) return self.parseTryStmt();
     if (self.cur.kind == .kw_switch) return self.parseSwitchStmt();
-    // expression statement
     const expr = try self.parseExpr();
     _ = self.eat(.semicolon);
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
@@ -397,10 +375,6 @@ pub fn parseBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
         .lbrace => return self.parseObjectBindingPattern(),
         .lbracket => return self.parseArrayBindingPattern(),
         else => {
-            // Any keyword name is accepted as a binding identifier
-            // (`var let`, `{ while: while }`): this function is only
-            // reached where a binding name is required, and TS
-            // grammars admit keyword identifiers in patterns.
             const name = ops.keywordName(self.cur.kind);
             if (name.len == 0) return error.ParseError;
             const sp = self.cur.span;
@@ -488,9 +462,6 @@ pub fn parseArrayBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
     } });
 }
 
-/// Convert an expression parsed inside arrow parentheses into the
-/// equivalent binding pattern. Object/array literals and patterns share
-/// most of their grammar, but produce different AST nodes.
 pub fn expressionToBindingPattern(self: *Parser, node_id: @import("ast").NodeId) anyerror!@import("ast").NodeId {
     return switch (self.arena.get(node_id).*) {
         .ident, .object_pat, .array_pat, .assign_pat, .rest_elem => node_id,
@@ -577,9 +548,6 @@ pub fn parseImportAttributes(self: *Parser) anyerror!ParsedImportAttributes {
         }
         self.advance();
         try self.expect(.colon);
-        // Attribute values must be strings in valid code; accept
-        // any literal/expression token run leniently (error-recovery
-        // input), capturing raw source text as the value.
         const value: []const u8 = if (self.cur.kind == .string) blk: {
             const v = try self.stringValue(self.cur.raw);
             self.advance();
@@ -628,22 +596,17 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
         self.advance();
     }
 
-    // Import-assignment target once parsed (`import A = require(..)`,
-    // or `import type = require(..)` where the local name is `type`).
     var equals_local: ?@import("ast").NodeId = null;
     if (is_type_only and self.cur.kind == .eq) {
         equals_local = try self.arena.push(.{ .ident = .{ .name = "type", .span = self.cur.span } });
     }
 
     const is_deferred = false;
-    // `defer` keyword not in lexer; ignore.
 
     var specifiers = std.ArrayListUnmanaged(@import("ast").ImportSpecifier).empty;
     defer specifiers.deinit(self.alloc);
 
-    // side-effect import: import "mod";
     if (self.cur.kind != .string) {
-        // Optional default/namespace binding.
         if (self.cur.kind == .star) {
             self.advance(); // *
             try self.expect(.kw_as);
@@ -685,7 +648,6 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
             }
         }
 
-        // Named imports: import { a, b as c }
         if (self.cur.kind == .lbrace) {
             self.advance();
             try self.parseImportNamedList(&specifiers, is_type_only);
@@ -694,8 +656,6 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
     }
 
     if (equals_local) |local| {
-        // Import-assignment: value form lowers to
-        // `const A = require("m");`, type-only form is erased.
         try self.expect(.eq);
         const init_expr = try self.parseAssign();
         _ = self.eat(.semicolon);
@@ -711,7 +671,6 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
 
     if (self.cur.kind == .kw_from) self.advance();
 
-    // Source string.
     var source_node: @import("ast").NodeId = 0;
     if (self.cur.kind == .string) {
         const raw = self.cur.raw;
@@ -744,16 +703,12 @@ pub fn parseImportNamedList(self: *Parser, specifiers: *std.ArrayListUnmanaged(@
     while (self.cur.kind != .rbrace and self.cur.kind != .eof) {
         var spec_type_only = base_type_only;
         if (self.cur.kind == .kw_type) {
-            // `type` is the inline type-only modifier only when a
-            // specifier name follows; `{ type }` / `{ type as X }`
-            // import the binding literally named `type`.
             const next = self.lx.peek().kind;
             if (next != .comma and next != .rbrace and next != .kw_as and next != .eof) {
                 spec_type_only = true;
                 self.advance();
             }
         }
-        // imported name
         var imported: @import("ast").NodeId = 0;
         if (self.cur.kind == .ident or self.cur.kind == .string) {
             const raw = self.cur.raw;

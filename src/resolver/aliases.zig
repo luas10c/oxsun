@@ -2,22 +2,16 @@ const std = @import("std");
 const ast = @import("parser").ast;
 
 pub const PathAlias = struct {
-    /// Prefix to match, for example "#/" from "#/*", or "#/config" for exact aliases.
     prefix: []const u8,
-    /// Replacement prefix, for example "./src/" from "./src/*".
     replacement: []const u8,
-    /// True when the original alias pattern has a wildcard.
     is_wildcard: bool = true,
 };
 
 pub const AliasConfig = struct {
     aliases: []const PathAlias = &.{},
-    /// Source file path, for example "src/app.ts". Used to make alias results relative to this file.
     src_file: []const u8 = "",
 };
 
-/// Resolve a specifier using a list of normalized aliases.
-/// Returns null when no alias matches.
 pub fn resolvePathAlias(
     specifier: []const u8,
     cfg: AliasConfig,
@@ -42,7 +36,6 @@ pub fn resolvePathAlias(
     return null;
 }
 
-/// Transform import/export/dynamic-import string literals by resolving only aliases.
 pub fn resolvePathAliases(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -65,8 +58,6 @@ pub fn resolvePathAliases(
     }
 }
 
-/// Resolve a module specifier against tsconfig "paths".
-/// Returns null if no alias matches, so the caller can keep the original specifier.
 pub fn resolveTsconfigPathAlias(
     specifier: []const u8,
     base_url: ?[]const u8,
@@ -92,8 +83,6 @@ pub fn resolveTsconfigPathAlias(
 
         if (base_url) |base| {
             const joined = try std.fs.path.join(alloc, &.{ base, mapped });
-            // The captured `*` part comes from the import specifier: refuse
-            // mappings that escape baseUrl via `../` segments.
             if (!(try isWithinBase(base, joined, alloc))) {
                 alloc.free(joined);
                 return null;
@@ -107,8 +96,6 @@ pub fn resolveTsconfigPathAlias(
 }
 
 fn isWithinBase(base: []const u8, candidate: []const u8, alloc: std.mem.Allocator) !bool {
-    // Lexical normalization only (resolve() does not absolutize); both
-    // paths share absoluteness because candidate was joined onto base.
     const base_norm = try std.fs.path.resolve(alloc, &.{base});
     defer alloc.free(base_norm);
     const cand_norm = try std.fs.path.resolve(alloc, &.{candidate});
@@ -153,8 +140,6 @@ fn ensureRelativePrefix(path: []const u8, alloc: std.mem.Allocator) ![]const u8 
     return try std.fmt.allocPrint(alloc, "./{s}", .{path});
 }
 
-/// Given a path produced by alias substitution, relative to project root,
-/// return the path relative to the source file directory.
 fn makeRelativeToSrcFile(path: []const u8, src_file: []const u8, alloc: std.mem.Allocator) ![]const u8 {
     if (src_file.len == 0) return path;
     if (!std.mem.startsWith(u8, path, "./") and !std.mem.startsWith(u8, path, "../")) return path;

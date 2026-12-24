@@ -1,15 +1,7 @@
-//! NAPI addon.
-//!
-//! Exports `transform(filename, sourceText, options?)` synchronously
-//! returning `{ filename, code, map, declaration, diagnostics }`.
-//! Parse/compile failures throw a JS Error carrying the first diagnostic
-//! instead of silently returning empty output.
 const std = @import("std");
 const core = @import("core");
 const config = core.config;
 
-/// Hand-written bindings (see node_api.zig); `@cImport` was removed in
-/// Zig 0.17, so the addon no longer depends on it.
 pub const c = @import("node_api.zig");
 
 const napi_env = c.napi_env;
@@ -33,7 +25,6 @@ fn throwError(env: napi_env, msg: []const u8) napi_value {
 }
 
 fn throwErrorAlloc(env: napi_env, alloc: std.mem.Allocator, msg: []const u8) napi_value {
-    // Manual dupeZ: Allocator.dupeZ does not exist on Zig 0.17.
     const z = alloc.alloc(u8, msg.len + 1) catch return throwError(env, "out of memory");
     @memcpy(z[0..msg.len], msg);
     z[msg.len] = 0;
@@ -42,9 +33,6 @@ fn throwErrorAlloc(env: napi_env, alloc: std.mem.Allocator, msg: []const u8) nap
     return null;
 }
 
-/// String copied out of JS. The allocation is `alloc_len` bytes while
-/// `bytes` may be shorter (written count); freeing must use the full
-/// allocation slice, not the shrunken view.
 const OwnedString = struct {
     bytes: []const u8,
     alloc_len: usize,
@@ -180,8 +168,6 @@ fn setProp(env: napi_env, obj: napi_value, name: [:0]const u8, val: napi_value) 
 
 const CompileResult = core.compiler.CompileResult;
 
-/// First error diagnostic formatted for throwing/rejecting, or null when
-/// there are no error-severity diagnostics. Caller frees when len > 0.
 fn firstErrorMessage(alloc: std.mem.Allocator, result: CompileResult) ?[]u8 {
     for (result.diagnostics) |d| {
         if (d.severity != .err) continue;
@@ -250,8 +236,6 @@ const ParsedArgs = struct {
     filename: OwnedString,
     source: OwnedString,
     cfg: config.Config,
-    /// heap strings referenced by cfg (jsx factory/fragment/importSource),
-    /// freed in deinit after synchronous compile completes.
     owned_cfg_strings: [][]u8 = &.{},
 
     fn deinit(self: ParsedArgs, alloc: std.mem.Allocator) void {
@@ -354,8 +338,6 @@ fn transformCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) nap
         return throwErrorAlloc(env, alloc, msg);
     };
 
-    // Surface error diagnostics as a thrown JS Error. Returning empty code
-    // as success made callers write truncated output and cache it.
     if (firstErrorMessage(alloc, result)) |msg| {
         defer if (msg.len > 0) alloc.free(msg);
         result.deinit(alloc);
@@ -378,7 +360,6 @@ const AsyncBox = struct {
     work: c.napi_async_work = null,
     result: ?CompileResult = null,
     err_msg: ?[]u8 = null,
-    // Box-owned copies of cfg string fields borrowed from ParsedArgs.
     jsx_factory: ?[]u8 = null,
     jsx_fragment: ?[]u8 = null,
     jsx_import_source: ?[]u8 = null,

@@ -34,9 +34,6 @@ pub fn parseAssign(self: *Parser) anyerror!@import("ast").NodeId {
 }
 
 pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
-    // AssignmentExpression never consumes an unparenthesized comma. The
-    // previous implementation parsed it here, merging call arguments,
-    // array elements and arrow parameters into one comma expression.
     const left = try self.parseCond(1);
     if (self.cur.kind == .arrow) {
         self.advance();
@@ -67,10 +64,6 @@ pub fn parseCond(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
 
 pub fn parseCondInner(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
     const test_expr = try self.parseBinary(min_prec);
-    // `p?: T` in an arrow parameter list reaches here as `?` then
-    // `:`; that is the optional-parameter marker, not a conditional
-    // (a conditional always has a consequent expression after `?`).
-    // Same for `x?=0`, `x?,` and `x?)`.
     if (self.cur.kind == .question and !(self.opts.typescript and switch (self.lx.peek().kind) {
         .colon, .eq, .comma, .rparen => true,
         else => false,
@@ -176,7 +169,6 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
         return try self.arena.push(.{ .unary_expr = .{ .op = .delete, .prefix = true, .argument = arg, .span = sp } });
     }
     const expr = try self.parsePostfix();
-    // postfix ++ --
     if (self.cur.kind == .plus2 or self.cur.kind == .minus2) {
         const op = self.cur.kind;
         const sp = expr_span(self.arena, expr);
@@ -197,10 +189,6 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             return error.ParseError;
         }
         if (self.opts.typescript and self.cur.kind == .bang) {
-            // Non-null assertion inside the chain so `x!.y`,
-            // `x!(...)` and repeated `x!!!` all parse (`!=` is a
-            // single lexer token, so a bare bang here is never
-            // the comparison operator).
             self.advance();
             const sp = expr_span(self.arena, expr);
             expr = try self.arena.push(.{ .ts_non_null = .{ .expr = expr, .span = sp } });
@@ -247,8 +235,6 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             const sp = expr_span(self.arena, expr);
             expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = true, .optional = false, .span = sp } });
         } else if (self.opts.typescript and self.cur.kind == .lt and self.ltStartsTypeArgsCall()) {
-            // Generic instantiation call: `foo<T>(...)`. Type
-            // arguments are dropped for JS emit (strip semantics).
             self.skipTypeParams();
         } else if (self.cur.kind == .lparen) {
             self.advance();
@@ -261,9 +247,6 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             expr = try self.arena.push(.{ .tagged_template = .{ .tag = expr, .quasi = quasi, .span = sp } });
         } else break;
     }
-    // TS non-null assertions are handled inside the postfix loop
-    // above so chains like `x!.y` and calls `x!()` parse.
-    // TS as/satisfies (possibly chained: `x as A as B`)
     if (self.opts.typescript) {
         while (self.cur.kind == .kw_as or self.cur.kind == .kw_satisfies) {
             const sp = expr_span(self.arena, expr);
@@ -281,8 +264,6 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
     return expr;
 }
 
-/// Parse a call/new argument list after the opening `(` was consumed.
-/// Consumes the closing `)`. Spread is represented by `Argument.spread`.
 pub fn parseArguments(self: *Parser) anyerror![]@import("ast").Argument {
     var args = std.ArrayListUnmanaged(@import("ast").Argument).empty;
     while (self.cur.kind != .rparen and self.cur.kind != .eof) {
@@ -297,9 +278,6 @@ pub fn parseArguments(self: *Parser) anyerror![]@import("ast").Argument {
 
 pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
     const sp0 = self.cur.span;
-    // Decorated class expression: `@dec class { ... }` in operand
-    // position (statement-level decorated declarations never reach
-    // here). Decorators attach to the class expression node.
     var pending_decorators: []@import("ast").NodeId = &.{};
     if (self.cur.kind == .at) {
         pending_decorators = try self.parseDecoratorList();
@@ -343,7 +321,6 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             self.advance();
             var had_type_args = false;
             if (self.opts.typescript and self.cur.kind == .lt) {
-                // Instantiation: `import<T>("m")` / bare `import<T>`.
                 self.skipTypeParams();
                 had_type_args = true;
             }
@@ -352,8 +329,6 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 self.advance();
                 const source = try self.parseAssign();
                 if (self.eat(.comma) and self.cur.kind != .rparen) {
-                    // Parse the options object even though import-call
-                    // attributes are not preserved yet.
                     _ = try self.parseAssign();
                 }
                 try self.expect(.rparen);
@@ -388,9 +363,6 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
         .kw_class => {
             self.advance();
             var id: ?@import("ast").NodeId = null;
-            // `class implements I {}` in expression position is an
-            // anonymous class with an implements clause, not a class
-            // named "implements".
             if (ops.isBindingNameKind(self.cur.kind) and self.cur.kind != .kw_implements) id = try self.parseIdentExpr();
             if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
             var super_class: ?@import("ast").NodeId = null;
@@ -485,12 +457,10 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 return self.parseFunctionExpression(true, sp0);
             }
             if (self.opts.typescript and self.cur.kind == .lt) {
-                // Generic async arrow: `async <T>(x: T) => x`.
                 self.skipTypeParams();
                 if (self.cur.kind == .lparen and self.parenFollowedByArrow()) {
                     return self.parseParenExprOrArrow(true, sp0);
                 }
-                // Not an arrow after all: `async` is an identifier.
                 return try self.arena.push(.{ .ident = .{ .name = "async", .span = sp0 } });
             }
             if (self.cur.kind == .lparen and self.parenFollowedByArrow()) {
@@ -517,15 +487,9 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                     .span = sp0,
                 });
             }
-            // Not an arrow: leave the following tokens for parsePostfix,
-            // so `async(x)` remains a normal call expression.
             return try self.arena.push(.{ .ident = .{ .name = "async", .span = sp0 } });
         },
         else => {
-            // JSX is only enabled for TSX/JSX inputs. In a .ts file,
-            // `<Foo>bar` is a TypeScript type assertion, not an element.
-            // An empty fragment `<>` cannot be a type assertion, so it
-            // is recognized in .ts inputs too (e.g. JSDoc-typed files).
             if (self.cur.kind == .lt and self.peekNextIsJsxTag() and
                 (self.jsxEnabled() or self.lx.peek().kind == .gt))
             {
@@ -544,7 +508,6 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
     }
 }
 
-/// Look ahead after `async` without mutating parser/lexer state.
 pub fn parenFollowedByArrow(self: *Parser) bool {
     var lx = self.lx;
     var depth: u32 = 1;
@@ -557,9 +520,6 @@ pub fn parenFollowedByArrow(self: *Parser) bool {
                 if (depth == 0) {
                     const next = lx.next().kind;
                     if (next == .arrow) return true;
-                    // `(x): T => ...` return-type annotation: in TS
-                    // a colon after a parenthesized group is only
-                    // valid in arrow position.
                     return self.opts.typescript and next == .colon;
                 }
             },
@@ -604,8 +564,6 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
 
         while (self.isArrowParamModifier()) self.advance();
         var item = try self.parseAssign();
-        // `x!:` / `x!?` / `x! = default`: the bang was the definite
-        // assignment marker, not a non-null assertion.
         if (self.opts.typescript and self.arena.get(item).* == .ts_non_null) {
             switch (self.cur.kind) {
                 .colon, .question, .eq, .comma, .rparen => item = self.arena.get(item).ts_non_null.expr,
@@ -614,7 +572,6 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
         }
         if (self.opts.typescript and self.cur.kind == .question) self.advance();
         if (self.opts.typescript and self.cur.kind == .eq) {
-            // `(x? = 0)` / `(x?=0)`: default without type annotation.
             self.advance();
             const right = try self.parseAssign();
             item = try self.arena.push(.{ .assign_expr = .{
@@ -643,10 +600,6 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
     }
     try self.expect(.rparen);
 
-    // Return-type annotation: `(): T => ...`. Only consume the
-    // colon when a type skipped on a cloned lexer is followed by
-    // `=>`; a plain parenthesized expression in a conditional
-    // (`cond ? (b) : c`) must keep its colon.
     if (self.opts.typescript and self.cur.kind == .colon) {
         var clone = self.lx;
         _ = jsx_helpers.skipTypeTokens(&clone, true);
@@ -660,7 +613,6 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
     }
 
     if (self.eat(.arrow)) {
-        // Erase a leading TS `this` parameter.
         var start_idx: usize = 0;
         if (items.items.len > 0) {
             const first = arena_item_kind: {
@@ -747,9 +699,6 @@ pub fn parseObjectExpr(self: *Parser) anyerror!@import("ast").NodeId {
         var kind: @import("ast").ClassMemberKind = .method;
         var is_async = false;
         var is_generator = false;
-        // Stray accessibility/readonly modifiers in object literals
-        // (`{ public foo: 1 }`, error-recovery fixtures): consume and
-        // discard when a member name follows.
         while (self.cur.kind == .ident or self.cur.kind == .kw_readonly or self.cur.kind == .kw_abstract or self.cur.kind == .kw_override) {
             const raw = self.cur.raw;
             const is_mod = self.cur.kind == .kw_readonly or self.cur.kind == .kw_abstract or self.cur.kind == .kw_override or
@@ -772,7 +721,6 @@ pub fn parseObjectExpr(self: *Parser) anyerror!@import("ast").NodeId {
             self.advance();
         }
 
-        // Anonymous generator method: `{ *() {} }` has no key token.
         const key = if (self.cur.kind == .lparen and is_generator)
             try self.arena.push(.{ .ident = .{ .name = "", .span = self.cur.span } })
         else
@@ -783,10 +731,6 @@ pub fn parseObjectExpr(self: *Parser) anyerror!@import("ast").NodeId {
         if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
         if (self.cur.kind == .colon) {
             self.advance();
-            // Assignment is accepted so destructuring-assignment
-            // patterns reused as object expressions (`{0: a = ""}`)
-            // in rest elements parse; plain object literals never
-            // reach here with a following `=`.
             const value = try self.parseAssign();
             try props.append(self.alloc, .{ .kv = .{
                 .key = key,
@@ -833,10 +777,6 @@ pub fn parseObjectExpr(self: *Parser) anyerror!@import("ast").NodeId {
                 .span = sp,
             } });
         } else if (self.cur.kind == .eq) {
-            // Shorthand with default (`{ headers = {} }` in a
-            // parameter/destructuring pattern): represented as a
-            // kv entry whose value is the assignment so pattern
-            // conversion sees the default.
             self.advance();
             const default_value = try self.parseAssign();
             const assign_node = try self.arena.push(.{ .assign_expr = .{
@@ -888,9 +828,6 @@ pub fn parsePropKey(self: *Parser) anyerror!@import("ast").NodeId {
         return try self.arena.push(.{ .num_lit = .{ .raw = raw, .span = sp } });
     }
     if (self.cur.kind == .template_no_sub) {
-        // Template literal as a literal property name: `` `a`: 1 ``.
-        // Template literals are not valid literal keys in JS output,
-        // so convert to a plain string literal key.
         const raw = self.cur.raw;
         const sp = self.cur.span;
         self.advance();
@@ -915,8 +852,6 @@ pub fn parsePropKey(self: *Parser) anyerror!@import("ast").NodeId {
         return try self.arena.push(.{ .str_lit = .{ .raw = qraw, .value = try self.stringValue(qraw), .span = sp } });
     }
     if (self.cur.kind == .template_head) {
-        // Template literal with substitutions as a property name:
-        // `` `abc${123}def`: 321 `` — computed in JS output.
         self.last_prop_key_computed = true;
         return self.parseTemplateLiteral();
     }
@@ -969,10 +904,6 @@ pub fn parseArrowBody(self: *Parser) anyerror!@import("ast").NodeId {
         const b = try self.parseBlock();
         return b;
     }
-    // The body is an AssignmentExpression, not a full Expression:
-    // a comma ends the arrow (object property, argument, declarator
-    // or parameter separator), it does not join a sequence into the
-    // body. Sequence bodies require parentheses.
     return try self.parseAssign();
 }
 
