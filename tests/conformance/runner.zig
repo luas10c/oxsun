@@ -138,8 +138,81 @@ fn tokenize(src: []const u8) TokenizeOutcome {
     }
     return out;
 }
-fn parseOk(src: []const u8, filename: []const u8) bool {
-    var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+const CappedAllocator = struct {
+    child: std.mem.Allocator,
+    used: usize = 0,
+    limit: usize,
+    hit_limit: bool = false,
+
+    fn allocator(self: *CappedAllocator) std.mem.Allocator {
+        return .{
+            .ptr = self,
+            .vtable = &.{
+                .alloc = allocFn,
+                .resize = resizeFn,
+                .remap = remapFn,
+                .free = freeFn,
+            },
+        };
+    }
+
+    fn allocFn(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *CappedAllocator = @ptrCast(@alignCast(ctx));
+        if (self.used + len > self.limit) {
+            self.hit_limit = true;
+            return null;
+        }
+        const ptr = self.child.rawAlloc(len, alignment, ret_addr) orelse return null;
+        self.used += len;
+        return ptr;
+    }
+
+    fn resizeFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *CappedAllocator = @ptrCast(@alignCast(ctx));
+        if (new_len > memory.len) {
+            const delta = new_len - memory.len;
+            if (self.used + delta > self.limit) {
+                self.hit_limit = true;
+                return false;
+            }
+            if (!self.child.rawResize(memory, alignment, new_len, ret_addr)) return false;
+            self.used += delta;
+            return true;
+        }
+        if (!self.child.rawResize(memory, alignment, new_len, ret_addr)) return false;
+        self.used -= memory.len - new_len;
+        return true;
+    }
+
+    fn remapFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *CappedAllocator = @ptrCast(@alignCast(ctx));
+        if (new_len > memory.len) {
+            const delta = new_len - memory.len;
+            if (self.used + delta > self.limit) {
+                self.hit_limit = true;
+                return null;
+            }
+            const ptr = self.child.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
+            self.used += delta;
+            return ptr;
+        }
+        const ptr = self.child.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
+        self.used -= memory.len - new_len;
+        return ptr;
+    }
+
+    fn freeFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *CappedAllocator = @ptrCast(@alignCast(ctx));
+        self.child.rawFree(memory, alignment, ret_addr);
+        self.used -|= memory.len;
+    }
+};
+
+fn parseOk(backing: std.mem.Allocator, src: []const u8, filename: []const u8) bool {
+    // Hard 32 MB per-file allocation cap so no single malformed fixture or
+    // pathological parse can ever exhaust host RAM.
+    var capped = CappedAllocator{ .child = backing, .limit = 32 * 1024 * 1024 };
+    var arena = std.heap.ArenaAllocator.init(capped.allocator());
     defer arena.deinit();
     const a = arena.allocator();
     var diags = @import("diagnostics").DiagnosticList{};
@@ -152,7 +225,12 @@ fn parseOk(src: []const u8, filename: []const u8) bool {
         .jsx = is_jsx,
         .decorators = true,
     });
-    const prog = p.parseProgram() catch return false;
+    const prog = p.parseProgram() catch {
+        if (capped.hit_limit) {
+            std.debug.print("  PARSE-OOM-CAP {s}\n", .{filename});
+        }
+        return false;
+    };
     _ = prog;
     if (diags.hasErrors()) return false;
     return true;
@@ -201,7 +279,7 @@ fn runOnTree(io: std.Io, alloc: std.mem.Allocator, root: []const u8, verbose: bo
             if (verbose) std.debug.print("  FAIL {s} (no progress)\n", .{full});
         }
         if (do_parse) {
-            if (parseOk(src, full)) {
+            if (parseOk(alloc, src, full)) {
                 stats.parse_passed += 1;
             } else {
                 stats.parse_failed += 1;
@@ -220,9 +298,10 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(2);
     };
 
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const alloc = arena.allocator();
+    // Use `gpa` directly (not an ArenaAllocator) so every fixture's source
+    // buffer and joined path are actually freed between files, keeping peak
+    // RSS low across tens of thousands of conformance fixtures.
+    const alloc = gpa;
 
     std.debug.print("conformance runner: suite={s} fixtures={s}\n", .{ @tagName(args.suite), args.fixtures_dir });
 
@@ -231,6 +310,7 @@ pub fn main(init: std.process.Init) !void {
     const run_suite = struct {
         fn run(io_: std.Io, alloc_: std.mem.Allocator, fixtures: []const u8, rel: []const u8, name: []const u8, verbose: bool, do_parse: bool, total_: *Stats) !void {
             const root = try std.fs.path.join(alloc_, &.{ fixtures, rel });
+            defer alloc_.free(root);
             var s = Stats{};
             try runOnTree(io_, alloc_, root, verbose, do_parse, &s);
             std.debug.print("suite {s}: files={d} lex_passed={d} lex_failed={d} parse_passed={d} parse_failed={d} invalid_tokens={d} bytes={d}\n", .{ name, s.files, s.passed, s.failed, s.parse_passed, s.parse_failed, s.invalid_tokens, s.bytes });

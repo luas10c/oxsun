@@ -283,6 +283,7 @@ pub fn build(b: *std.Build) void {
         .root_module = conformance_module,
     });
     const run_conformance = b.addRunArtifact(conformance_exe);
+    if (b.args) |args| run_conformance.addArgs(args);
     const conformance_step = b.step("conformance", "Run conformance tests from .cache");
     conformance_step.dependOn(&run_conformance.step);
 }
