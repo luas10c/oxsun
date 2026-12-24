@@ -66,6 +66,9 @@ pub const Parser = struct {
     /// after its `]`) must not be eaten as index access on the
     /// decorator expression: `@dec(2) ["m"]() {}`.
     decorator_stop_at_computed: bool = false,
+    /// While parsing a for-loop init expression, `in` terminates the
+    /// init (for-in) instead of acting as the binary operator.
+    no_in_operator: bool = false,
     saw_imports: bool = false,
     saw_module_specifier: bool = false,
 
@@ -1257,6 +1260,7 @@ pub const Parser = struct {
                 return error.ParseError;
             }
             if (min_prec >= 1 and self.cur.kind == .comma) break;
+            if (self.no_in_operator and self.cur.kind == .kw_in) break;
             if (self.decorator_stop_at_computed and self.cur.kind == .lbracket and self.bracketFollowedByMemberEnd()) break;
             const prec = infixPrec(self.cur.kind);
             if (prec == 0 or prec < min_prec) break;
@@ -2024,14 +2028,35 @@ pub const Parser = struct {
         }
         if (self.cur.kind == .template_no_sub) {
             // Template literal as a literal property name: `` `a`: 1 ``.
+            // Template literals are not valid literal keys in JS output,
+            // so convert to a plain string literal key.
             const raw = self.cur.raw;
             const sp = self.cur.span;
             self.advance();
-            return try self.arena.push(.{ .ident = .{ .name = raw, .span = sp } });
+            const inner = if (raw.len >= 2) raw[1 .. raw.len - 1] else "";
+            var quoted = std.ArrayListUnmanaged(u8).empty;
+            try quoted.append(self.alloc, '"');
+            var j: usize = 0;
+            while (j < inner.len) {
+                if (inner[j] == '\\' and j + 1 < inner.len and inner[j + 1] == '`') {
+                    try quoted.append(self.alloc, '`');
+                    j += 2;
+                } else if (inner[j] == '"') {
+                    try quoted.appendSlice(self.alloc, "\\\"");
+                    j += 1;
+                } else {
+                    try quoted.append(self.alloc, inner[j]);
+                    j += 1;
+                }
+            }
+            try quoted.append(self.alloc, '"');
+            const qraw = try quoted.toOwnedSlice(self.alloc);
+            return try self.arena.push(.{ .str_lit = .{ .raw = qraw, .value = try self.stringValue(qraw), .span = sp } });
         }
         if (self.cur.kind == .template_head) {
             // Template literal with substitutions as a property name:
-            // `` `abc${123}def`: 321 ``.
+            // `` `abc${123}def`: 321 `` — computed in JS output.
+            self.last_prop_key_computed = true;
             return self.parseTemplateLiteral();
         }
         if (self.cur.kind == .lbracket) {
@@ -2312,6 +2337,9 @@ pub const Parser = struct {
         var update: ?@import("ast").NodeId = null;
         var kind: @import("ast").ForKind = .plain;
         if (self.cur.kind != .semicolon) {
+            const saved_no_in = self.no_in_operator;
+            self.no_in_operator = true;
+            defer self.no_in_operator = saved_no_in;
             if (self.cur.kind == .kw_var or self.cur.kind == .kw_let or self.cur.kind == .kw_const or
                 self.cur.kind == .kw_using or
                 (self.cur.kind == .kw_await and self.lx.peek().kind == .kw_using))
@@ -2356,10 +2384,12 @@ pub const Parser = struct {
             if (self.cur.kind == .kw_in) {
                 kind = .in;
                 self.advance();
+                self.no_in_operator = false;
                 cond = try self.parseExpr();
             } else if (self.cur.kind == .kw_of) {
                 kind = .of;
                 self.advance();
+                self.no_in_operator = false;
                 cond = try self.parseExpr();
             } else if (self.cur.kind == .semicolon) {
                 self.advance();

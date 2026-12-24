@@ -195,8 +195,12 @@ pub const Codegen = struct {
             .expr_stmt => {
                 // Anonymous function/class expressions and object
                 // literals as statements need parens to stay expressions
-                // (`(function() {})` is not a declaration).
-                const inner = self.arena.get(node.expr_stmt.expr);
+                // (`(function() {})` is not a declaration); likewise
+                // assignments whose leftmost operand is an object
+                // pattern (`({a} = obj)` would be a block).
+                var inner_id = node.expr_stmt.expr;
+                while (self.arena.get(inner_id).* == .assign_expr) inner_id = self.arena.get(inner_id).assign_expr.left;
+                const inner = self.arena.get(inner_id);
                 const needs_parens = switch (inner.*) {
                     .fn_expr => |f| f.id == null,
                     .class_expr => |c| c.id == null,
@@ -1671,7 +1675,9 @@ pub const Codegen = struct {
             if (i > 0) try self.w(", ");
             switch (prop) {
                 .assign => |a| {
+                    if (a.computed) try self.w("[");
                     try self.gen(a.key);
+                    if (a.computed) try self.w("]");
                     if (a.value) |v| {
                         const node = self.arena.get(v);
                         if (node.* == .assign_pat and node.assign_pat.left == a.key) {

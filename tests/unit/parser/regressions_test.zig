@@ -303,7 +303,7 @@ test "template literal as property name parses" {
     const alloc = testing.allocator;
     const out = try renderTs("const x = { `a`: 321 };\nconst y = 1\n", alloc);
     defer alloc.free(out);
-    try testing.expect(std.mem.indexOf(u8, out, "`a`: 321") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"a\": 321") != null);
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
@@ -852,6 +852,24 @@ test "varied import attribute values are tolerated" {
     const alloc = testing.allocator;
     const out = try renderTs("import a from \"./a\" with { f1: 0, f2: `a`, f3: /a/g, f4: [\"a\"], f5: { a: 0 } };\nconsole.log(a);\nconst y = 1\n", alloc);
     defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "for-in with expression init and computed destructuring keys parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("for (key in {}) { console.log(key); }\nlet { [\"a\" + \"b\"]: v = 1, ...rest } = {};\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "for (key in {})") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "[\"a\" + \"b\"]: v = 1") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "template literal property names become string or computed keys" {
+    const alloc = testing.allocator;
+    const out = try renderTs("var x = { `a`: 321, `abc${123}def`: 1 };\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "\"a\": 321") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "[`abc${123}def`]") != null);
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
