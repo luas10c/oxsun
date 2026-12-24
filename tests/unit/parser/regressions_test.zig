@@ -767,6 +767,22 @@ test "dotted namespace lowers to nested IIFEs" {
     try testing.expect(std.mem.indexOf(u8, out, ".;") == null);
 }
 
+test "semicolon-less readonly fields and params named type parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class C {\n readonly _A!: A\n readonly _L!: L\n constructor(readonly value: L, public type: string) {}\n}\nexport { type as as };\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "constructor(value, type)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "parenthesized ternary branches are not eaten as arrow return types" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const r = (a) ? (b) : (c) ? d : e;\nconst f = (): number => 1;\nconst g = (): (() => number) => () => 1;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "a ? b :") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

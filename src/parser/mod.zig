@@ -58,6 +58,9 @@ pub const Parser = struct {
     /// Presence flags so later passes can skip whole-program scans when
     /// the feature never appears in this source.
     saw_decorators: bool = false,
+    /// True while parsing an arrow return-type annotation: a `=>`
+    /// after a fully parenthesized type belongs to the arrow function.
+    in_return_type: bool = false,
     /// While parsing class-member decorators, a `[` that starts a
     /// computed member name (followed by `(`, `=`, `:`, `;` or `{`
     /// after its `]`) must not be eaten as index access on the
@@ -455,7 +458,7 @@ pub const Parser = struct {
                     }
                     var exported: ?@import("ast").NodeId = null;
                     if (self.eat(.kw_as)) {
-                        if (self.cur.kind == .ident or self.cur.kind == .string or self.cur.kind == .kw_default) {
+                        if (self.cur.kind == .ident or self.cur.kind == .string or self.cur.kind == .kw_default or keywordName(self.cur.kind).len > 0) {
                             const raw = self.cur.raw;
                             const ssp = self.cur.span;
                             self.advance();
@@ -1741,13 +1744,20 @@ pub const Parser = struct {
         }
         try self.expect(.rparen);
 
-        // Return-type annotation: `(): T => ...`.
-        if (self.opts.typescript and self.cur.kind == .colon and self.lx.peek().kind != .eq) {
-            // Peek past the type is not possible cheaply; a colon here can
-            // only be a return-type annotation in arrow position, since a
-            // parenthesized expression cannot be followed by `:`.
-            self.advance();
-            _ = try self.parseTsType();
+        // Return-type annotation: `(): T => ...`. Only consume the
+        // colon when a type skipped on a cloned lexer is followed by
+        // `=>`; a plain parenthesized expression in a conditional
+        // (`cond ? (b) : c`) must keep its colon.
+        if (self.opts.typescript and self.cur.kind == .colon) {
+            var clone = self.lx;
+            _ = jsxSkipTypeTokens(&clone, true);
+            if (clone.next().kind == .arrow) {
+                self.advance();
+                const saved_in_return = self.in_return_type;
+                self.in_return_type = true;
+                _ = try self.parseTsType();
+                self.in_return_type = saved_in_return;
+            }
         }
 
         if (self.eat(.arrow)) {
@@ -2132,7 +2142,10 @@ pub const Parser = struct {
         // other juxtaposed identifier at depth 0 is the next statement
         // or class member (ASI), e.g. a field type followed by the
         // constructor declaration without a semicolon.
-        var asserts_mode = self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "asserts");
+        const asserts_mode_initial = self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "asserts");
+        var asserts_mode = asserts_mode_initial;
+        const started_with_paren = self.cur.kind == .lparen;
+        var initial_paren_closed = false;
         while (self.cur.kind != .eof) {
             const k = self.cur.kind;
             defer prev_kind = k;
@@ -2155,6 +2168,7 @@ pub const Parser = struct {
                 if (depth > 0) {
                     depth -= 1;
                     expecting_operand = false;
+                    if (depth == 0 and k == .rparen and started_with_paren) initial_paren_closed = true;
                     self.advance();
                     if (depth == 0 and !self.typeContinuesHere()) break;
                     continue;
@@ -2179,8 +2193,12 @@ pub const Parser = struct {
                 // otherwise `() => void` etc. is a function type.
                 if (k == .arrow and prev_kind != .rparen) break;
                 if (k == .arrow and prev_kind == .rparen and self.lx.peek().kind == .lbrace) break;
+                if (k == .arrow and prev_kind == .rparen and self.in_return_type and initial_paren_closed) break;
                 if (!expecting_operand and k == .lbrace) break;
                 if (!expecting_operand and isStatementStartKind(k)) break;
+                // Member modifiers after a complete type start the next
+                // class member (ASI), they do not continue the type.
+                if (!expecting_operand and (k == .kw_readonly or k == .kw_accessor)) break;
                 // A bracket group followed by `:` is the next class
                 // member's index signature, not an indexed-access type
                 // (a conditional `? T[K] : ...` has pending_conditional).
@@ -2708,10 +2726,7 @@ pub const Parser = struct {
         // token may be another modifier (readonly/override/...), a binding
         // name/pattern, or `...`. `readonly` lexes as .kw_readonly, not .ident,
         // so requiring .ident here broke `private readonly x`.
-        return switch (k) {
-            .ident, .private_name, .kw_readonly, .kw_override, .kw_abstract, .kw_declare, .kw_static, .lbrace, .lbracket, .dotdotdot => true,
-            else => false,
-        };
+        return isBindingNameKind(k) or k == .private_name or k == .lbrace or k == .lbracket or k == .dotdotdot;
     }
 
     fn accessibilityFromName(name: []const u8) ?@import("ast").Accessibility {
@@ -3596,7 +3611,7 @@ pub const Parser = struct {
             // followed by `=>` (optionally via a return-type colon).
             if (tok.kind == .colon and jsxColonStartsArrowAnnotation(&lx, paren_depth, prev_kind)) {
                 out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
-                seg_start = jsxSkipTypeTokens(&lx);
+                seg_start = jsxSkipTypeTokens(&lx, true);
                 prev_ends = false;
                 prev_kind = .colon;
                 continue;
@@ -3604,7 +3619,7 @@ pub const Parser = struct {
             // `as` / `satisfies` cast after an operand: drop keyword + type.
             if ((tok.kind == .kw_as or tok.kind == .kw_satisfies) and prev_ends) {
                 out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
-                const end = jsxSkipTypeTokens(&lx);
+                const end = jsxSkipTypeTokens(&lx, false);
                 seg_start = end;
                 prev_ends = true;
                 prev_kind = tok.kind;
@@ -3701,7 +3716,7 @@ pub const Parser = struct {
 
     /// Consume a type on a raw token stream (mirrors skipType boundary
     /// rules); returns offset just past the last consumed token.
-    fn jsxSkipTypeTokens(lx: *lexer_mod.Lexer) usize {
+    fn jsxSkipTypeTokens(lx: *lexer_mod.Lexer, stop_at_final_arrow: bool) usize {
         var depth: u32 = 0;
         var expecting = true;
         var pending_cond = false;
@@ -3709,6 +3724,8 @@ pub const Parser = struct {
         var prev_kind: ?lexer_mod.TokenKind = null;
         var end: usize = 0;
         var scanned: u32 = 0;
+        const started_with_paren = lx.peek().kind == .lparen;
+        var initial_paren_closed = false;
         while (scanned < 16384) : (scanned += 1) {
             const tok = lx.next();
             const k = tok.kind;
@@ -3729,6 +3746,7 @@ pub const Parser = struct {
                 if (depth > 0) {
                     depth -= 1;
                     expecting = false;
+                    if (depth == 0 and k == .rparen and started_with_paren) initial_paren_closed = true;
                     end = tok.span.end;
                     if (depth == 0 and !jsxTypeContinues(lx)) break;
                     continue;
@@ -3755,6 +3773,10 @@ pub const Parser = struct {
                     break;
                 }
                 if (k == .arrow and prev_kind == .rparen and lx.peek().kind == .lbrace) {
+                    lx.peeked = tok;
+                    break;
+                }
+                if (stop_at_final_arrow and k == .arrow and prev_kind == .rparen and initial_paren_closed) {
                     lx.peeked = tok;
                     break;
                 }
@@ -3839,7 +3861,7 @@ pub const Parser = struct {
     /// annotation). Clone-based; does not disturb the real lexer.
     fn jsxColonStartsArrowAnnotation(lx: *lexer_mod.Lexer, paren_depth: u32, prev_kind: ?lexer_mod.TokenKind) bool {
         var clone = lx.*;
-        _ = jsxSkipTypeTokens(&clone);
+        _ = jsxSkipTypeTokens(&clone, true);
         // Return-type colon: `(params): R => ...` — prev token is `)`.
         if (prev_kind == .rparen or paren_depth == 0) {
             return clone.next().kind == .arrow;
