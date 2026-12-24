@@ -2192,7 +2192,6 @@ pub const Parser = struct {
                 // body follows immediately (`(): (() => arg) => {}`):
                 // otherwise `() => void` etc. is a function type.
                 if (k == .arrow and prev_kind != .rparen) break;
-                if (k == .arrow and prev_kind == .rparen and self.lx.peek().kind == .lbrace) break;
                 if (k == .arrow and prev_kind == .rparen and self.in_return_type and initial_paren_closed) break;
                 if (!expecting_operand and k == .lbrace) break;
                 if (!expecting_operand and isStatementStartKind(k)) break;
@@ -3769,10 +3768,6 @@ pub const Parser = struct {
                 }
                 if (k == .question) pending_cond = true;
                 if (k == .arrow and prev_kind != .rparen) {
-                    lx.peeked = tok;
-                    break;
-                }
-                if (k == .arrow and prev_kind == .rparen and lx.peek().kind == .lbrace) {
                     lx.peeked = tok;
                     break;
                 }

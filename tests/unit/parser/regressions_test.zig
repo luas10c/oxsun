@@ -783,6 +783,14 @@ test "parenthesized ternary branches are not eaten as arrow return types" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "index signature with function type returning object parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class C1 { [s: symbol]: () => { x: number }; m() {} }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "m()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
