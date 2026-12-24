@@ -101,3 +101,55 @@ test "useContext lowers to use and Context.Provider unwraps to Context" {
     try testing.expect(std.mem.indexOf(u8, out, "ThemeContext.Provider") == null);
     try testing.expect(std.mem.indexOf(u8, out, "React.createElement(ThemeContext,") != null);
 }
+
+test "auto-memoizes derived expressions and JSX without useMemo/useCallback" {
+    const alloc = testing.allocator;
+    const out = try compileReact19(
+        \\function UserList({ items, title }) {
+        \\  const filtered = items.filter((item) => item.active);
+        \\  const header = <h1>Static</h1>;
+        \\  return <div title={title}>{header}{filtered}</div>;
+        \\}
+    , alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "import { c as _c } from \"react/compiler-runtime\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const $ = _c(") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "$[0] !== items") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "Symbol.for(\"react.memo_cache_sentinel\")") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "filtered") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "title") != null);
+}
+
+test "auto-memoization skips impure calls and mutated locals" {
+    const alloc = testing.allocator;
+    const out = try compileReact19(
+        \\function Impure({ items }) {
+        \\  const id = Math.random();
+        \\  const now = Date.now();
+        \\  let list = items;
+        \\  list.push(id);
+        \\  return <div>{id}{now}{list}</div>;
+        \\}
+    , alloc);
+    defer alloc.free(out);
+    // Impure expressions and mutated locals must NOT be wrapped in cache slot comparisons.
+    try testing.expect(std.mem.indexOf(u8, out, "const id = Math.random();") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const now = Date.now();") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "list.push(id);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_c(") == null);
+}
+
+test "use memo directive enables auto-memoization on non-component functions" {
+    const alloc = testing.allocator;
+    const out = try compileReact19(
+        \\function buildView(a, b) {
+        \\  "use memo";
+        \\  const style = { color: a, size: b };
+        \\  return style;
+        \\}
+    , alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "import { c as _c } from \"react/compiler-runtime\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const $ = _c(3);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "$[0] !== a || $[1] !== b") != null);
+}

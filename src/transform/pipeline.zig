@@ -7,7 +7,7 @@ const class_names = @import("./class_names.zig");
 const modules = @import("./modules.zig");
 const decorators = @import("./decorators.zig");
 const jsx = @import("./jsx.zig");
-const react_compiler = @import("./react_compiler.zig");
+const react_compiler = @import("./react_compiler/mod.zig");
 
 const strip = @import("strip_types.zig");
 const elide = @import("elide_imports.zig");

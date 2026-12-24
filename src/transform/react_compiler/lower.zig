@@ -1,5 +1,6 @@
 const std = @import("std");
 const ast = @import("ast");
+const analyze = @import("./analyze.zig");
 
 const NodeId = ast.NodeId;
 const ZERO_SPAN = ast.Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
@@ -57,7 +58,8 @@ fn transformTopLevelStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: N
     var out: TransformResult = .{};
     switch (arena.get(stmt_id).*) {
         .fn_decl => |f| {
-            const r = try transformFunctionBody(arena, alloc, f.body);
+            const name = if (f.id) |id| arena.get(id).ident.name else "";
+            const r = try transformFunctionBody(arena, alloc, name, f.params, f.body);
             out.used_cache = r.used_cache;
             out.used_react_use = r.used_react_use;
             out.unwrapped_helper = r.used_react_use;
@@ -70,9 +72,10 @@ fn transformTopLevelStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: N
                     d.init = unwrapped.node_id;
                     out.unwrapped_helper = true;
                 }
-                const fn_body = getFnExprOrArrowBlock(arena, d.init.?);
-                if (fn_body) |b| {
-                    const r = try transformFunctionBody(arena, alloc, b);
+                const fn_info = getFnExprOrArrowInfo(arena, d.init.?);
+                if (fn_info) |info| {
+                    const name = if (arena.get(d.id).* == .ident) arena.get(d.id).ident.name else "";
+                    const r = try transformFunctionBody(arena, alloc, name, info.params, info.body);
                     out.used_cache = out.used_cache or r.used_cache;
                     out.used_react_use = out.used_react_use or r.used_react_use;
                     out.unwrapped_helper = out.unwrapped_helper or r.used_react_use;
@@ -98,8 +101,8 @@ fn transformTopLevelStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: N
                     exp.kind = .{ .default_expr = unwrapped.node_id };
                     out.unwrapped_helper = true;
                 }
-                if (getFnExprOrArrowBlock(arena, if (unwrapped.changed) unwrapped.node_id else expr_id)) |b| {
-                    const r = try transformFunctionBody(arena, alloc, b);
+                if (getFnExprOrArrowInfo(arena, if (unwrapped.changed) unwrapped.node_id else expr_id)) |info| {
+                    const r = try transformFunctionBody(arena, alloc, "", info.params, info.body);
                     out.used_cache = out.used_cache or r.used_cache;
                     out.used_react_use = out.used_react_use or r.used_react_use;
                     out.unwrapped_helper = out.unwrapped_helper or r.used_react_use;
@@ -217,21 +220,26 @@ fn mergePropsAndRef(arena: *ast.Arena, alloc: std.mem.Allocator, props_id: NodeI
     }
 }
 
-fn getFnExprOrArrowBlock(arena: *const ast.Arena, id: NodeId) ?NodeId {
+const FnInfo = struct {
+    params: []const NodeId,
+    body: NodeId,
+};
+
+fn getFnExprOrArrowInfo(arena: *const ast.Arena, id: NodeId) ?FnInfo {
     return switch (arena.get(id).*) {
-        .arrow_fn => |a| if (arena.get(a.body).* == .block) a.body else null,
-        .fn_expr => |f| f.body,
+        .arrow_fn => |a| if (arena.get(a.body).* == .block) .{ .params = a.params, .body = a.body } else null,
+        .fn_expr => |f| .{ .params = f.params, .body = f.body },
         else => null,
     };
 }
 
-fn hasUseNoMemoDirective(arena: *const ast.Arena, block_body: []const NodeId) bool {
+fn hasDirective(arena: *const ast.Arena, block_body: []const NodeId, directive: []const u8) bool {
     if (block_body.len == 0) return false;
     const first = arena.get(block_body[0]);
     if (first.* != .expr_stmt) return false;
     const expr = arena.get(first.expr_stmt.expr);
     if (expr.* != .str_lit) return false;
-    return std.mem.eql(u8, expr.str_lit.value, "use no memo");
+    return std.mem.eql(u8, expr.str_lit.value, directive);
 }
 
 const FnBodyResult = struct {
@@ -239,11 +247,26 @@ const FnBodyResult = struct {
     used_react_use: bool = false,
 };
 
-fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: NodeId) !FnBodyResult {
+fn transformFunctionBody(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    fn_name: []const u8,
+    params: []const NodeId,
+    block_id: NodeId,
+) !FnBodyResult {
     const blk_node = arena.getMut(block_id);
     if (blk_node.* != .block) return .{};
     const old_body = blk_node.block.body;
-    if (hasUseNoMemoDirective(arena, old_body)) return .{};
+    if (hasDirective(arena, old_body, "use no memo")) return .{};
+
+    const force_memo = hasDirective(arena, old_body, "use memo");
+    const auto_memo_enabled = force_memo or
+        (analyze.isComponentName(fn_name) and analyze.bodyReturnsJsx(arena, old_body));
+
+    var scope = analyze.Scope.init(alloc);
+    defer scope.deinit();
+    for (params) |p| try scope.addParamPattern(arena, p);
+    try scope.scanMutations(arena, old_body);
 
     var ctx = CacheCtx{
         .arena = arena,
@@ -257,14 +280,30 @@ fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: 
         switch (stmt.*) {
             .var_decl => |*vd| {
                 for (vd.declarators) |*d| {
-                    const init_id = d.init orelse continue;
-                    if (try tryLowerUseContext(arena, init_id)) |use_call| {
-                        d.init = use_call;
-                        used_react_use = true;
-                        continue;
-                    }
-                    if (try tryLowerMemoOrCallback(&ctx, init_id, &new_body)) |temp_id| {
-                        d.init = temp_id;
+                    if (d.init) |init_id| {
+                        var current_init = init_id;
+                        if (try tryLowerUseContext(arena, current_init)) |use_call| {
+                            d.init = use_call;
+                            current_init = use_call;
+                            used_react_use = true;
+                            try scope.addLocalPattern(arena, d.id, true);
+                            continue;
+                        }
+                        if (try tryLowerMemoOrCallback(&ctx, current_init, &new_body)) |temp_id| {
+                            d.init = temp_id;
+                            try scope.addLocalPattern(arena, d.id, true);
+                            continue;
+                        }
+                        if (auto_memo_enabled and vd.kind == .@"const") {
+                            if (try tryAutoMemoize(&ctx, &scope, current_init, &new_body)) |temp_id| {
+                                d.init = temp_id;
+                                try scope.addLocalPattern(arena, d.id, true);
+                                continue;
+                            }
+                        }
+                        try scope.addLocalPattern(arena, d.id, true);
+                    } else {
+                        try scope.addLocalPattern(arena, d.id, false);
                     }
                 }
                 try new_body.append(alloc, stmt_id);
@@ -276,6 +315,10 @@ fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: 
                         used_react_use = true;
                     } else if (try tryLowerMemoOrCallback(&ctx, arg_id, &new_body)) |temp_id| {
                         ret.argument = temp_id;
+                    } else if (auto_memo_enabled) {
+                        if (try tryAutoMemoize(&ctx, &scope, arg_id, &new_body)) |temp_id| {
+                            ret.argument = temp_id;
+                        }
                     }
                 }
                 try new_body.append(alloc, stmt_id);
@@ -296,6 +339,30 @@ fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: 
     new_body.deinit(alloc);
     arena.getMut(block_id).block.body = final_body;
     return .{ .used_cache = true, .used_react_use = used_react_use };
+}
+
+fn tryAutoMemoize(
+    ctx: *CacheCtx,
+    scope: *const analyze.Scope,
+    expr_id: NodeId,
+    out_stmts: *std.ArrayListUnmanaged(NodeId),
+) !?NodeId {
+    if (!analyze.isWorthMemoizing(ctx.arena, expr_id)) return null;
+    if (!analyze.isSafeToMemoize(ctx.arena, scope, expr_id)) return null;
+
+    var deps = std.ArrayListUnmanaged(analyze.ReactiveDep).empty;
+    defer deps.deinit(ctx.alloc);
+    var seen = std.StringHashMapUnmanaged(void).empty;
+    defer seen.deinit(ctx.alloc);
+
+    try analyze.collectReactiveDeps(ctx.arena, scope, ctx.alloc, expr_id, &deps, &seen);
+
+    var dep_ids = std.ArrayListUnmanaged(NodeId).empty;
+    defer dep_ids.deinit(ctx.alloc);
+    for (deps.items) |dep| try dep_ids.append(ctx.alloc, dep.node_id);
+
+    const span = ctx.arena.get(expr_id).span();
+    return try emitCacheBlock(ctx, expr_id, dep_ids.items, span, out_stmts);
 }
 
 fn tryLowerUseContext(arena: *ast.Arena, expr_id: NodeId) !?NodeId {
@@ -411,10 +478,11 @@ fn ensureReactUseImport(arena: *ast.Arena, alloc: std.mem.Allocator, program_id:
         .attributes = &.{},
         .span = ZERO_SPAN,
     } });
-    const new_body = try alloc.alloc(NodeId, prog.program.body.len + 1);
+    const prog_after = arena.getMut(program_id);
+    const new_body = try alloc.alloc(NodeId, prog_after.program.body.len + 1);
     new_body[0] = imp;
-    @memcpy(new_body[1..], prog.program.body);
-    prog.program.body = new_body;
+    @memcpy(new_body[1..], prog_after.program.body);
+    prog_after.program.body = new_body;
 }
 
 fn tryLowerMemoOrCallback(
@@ -455,71 +523,81 @@ fn tryLowerMemoOrCallback(
         } });
     } else call.args[0].expr;
 
+    return try emitCacheBlock(ctx, value_expr, deps.items, call.span, out_stmts);
+}
+
+fn emitCacheBlock(
+    ctx: *CacheCtx,
+    value_expr: NodeId,
+    deps: []const NodeId,
+    span: ast.Span,
+    out_stmts: *std.ArrayListUnmanaged(NodeId),
+) !NodeId {
     ctx.used = true;
     const temp_name = try std.fmt.allocPrint(ctx.alloc, "t{d}", .{ctx.next_temp});
     ctx.next_temp += 1;
 
-    const temp_decl_id = try ctx.arena.push(.{ .ident = .{ .name = temp_name, .span = call.span } });
+    const temp_decl_id = try ctx.arena.push(.{ .ident = .{ .name = temp_name, .span = span } });
     const decls = try ctx.alloc.alloc(ast.VarDeclarator, 1);
-    decls[0] = .{ .id = temp_decl_id, .init = null, .span = call.span };
-    const let_stmt = try ctx.arena.push(.{ .var_decl = .{ .kind = .let, .declarators = decls, .span = call.span } });
+    decls[0] = .{ .id = temp_decl_id, .init = null, .span = span };
+    const let_stmt = try ctx.arena.push(.{ .var_decl = .{ .kind = .let, .declarators = decls, .span = span } });
     try out_stmts.append(ctx.alloc, let_stmt);
 
-    if (deps.items.len == 0) {
+    if (deps.len == 0) {
         const slot = ctx.next_slot;
         ctx.next_slot += 1;
 
-        const cache_read = try makeCacheSlot(ctx.arena, slot, call.span);
-        const sym_for = try makeMemoSentinel(ctx.arena, ctx.alloc, call.span);
-        const cond = try ctx.arena.push(.{ .binary_expr = .{ .op = .eq3, .left = cache_read, .right = sym_for, .span = call.span } });
+        const cache_read = try makeCacheSlot(ctx.arena, slot, span);
+        const sym_for = try makeMemoSentinel(ctx.arena, ctx.alloc, span);
+        const cond = try ctx.arena.push(.{ .binary_expr = .{ .op = .eq3, .left = cache_read, .right = sym_for, .span = span } });
 
         const cons_body = try ctx.alloc.alloc(NodeId, 2);
-        cons_body[0] = try makeAssignStmt(ctx.arena, try makeIdent(ctx.arena, temp_name, call.span), value_expr, call.span);
-        cons_body[1] = try makeAssignStmt(ctx.arena, try makeCacheSlot(ctx.arena, slot, call.span), try makeIdent(ctx.arena, temp_name, call.span), call.span);
-        const cons_blk = try ctx.arena.push(.{ .block = .{ .body = cons_body, .span = call.span } });
+        cons_body[0] = try makeAssignStmt(ctx.arena, try makeIdent(ctx.arena, temp_name, span), value_expr, span);
+        cons_body[1] = try makeAssignStmt(ctx.arena, try makeCacheSlot(ctx.arena, slot, span), try makeIdent(ctx.arena, temp_name, span), span);
+        const cons_blk = try ctx.arena.push(.{ .block = .{ .body = cons_body, .span = span } });
 
         const alt_body = try ctx.alloc.alloc(NodeId, 1);
-        alt_body[0] = try makeAssignStmt(ctx.arena, try makeIdent(ctx.arena, temp_name, call.span), try makeCacheSlot(ctx.arena, slot, call.span), call.span);
-        const alt_blk = try ctx.arena.push(.{ .block = .{ .body = alt_body, .span = call.span } });
+        alt_body[0] = try makeAssignStmt(ctx.arena, try makeIdent(ctx.arena, temp_name, span), try makeCacheSlot(ctx.arena, slot, span), span);
+        const alt_blk = try ctx.arena.push(.{ .block = .{ .body = alt_body, .span = span } });
 
         try out_stmts.append(ctx.alloc, try ctx.arena.push(.{ .if_stmt = .{
             .cond = cond,
             .consequent = cons_blk,
             .alternate = alt_blk,
-            .span = call.span,
+            .span = span,
         } }));
     } else {
         const first_slot = ctx.next_slot;
-        ctx.next_slot += @intCast(deps.items.len + 1);
-        const result_slot = first_slot + @as(u32, @intCast(deps.items.len));
+        ctx.next_slot += @intCast(deps.len + 1);
+        const result_slot = first_slot + @as(u32, @intCast(deps.len));
 
-        var cond = try makeSlotNeq(ctx.arena, first_slot, deps.items[0], call.span);
-        for (deps.items[1..], 1..) |dep, idx| {
-            const next_cmp = try makeSlotNeq(ctx.arena, first_slot + @as(u32, @intCast(idx)), dep, call.span);
-            cond = try ctx.arena.push(.{ .binary_expr = .{ .op = .pipe2, .left = cond, .right = next_cmp, .span = call.span } });
+        var cond = try makeSlotNeq(ctx.arena, first_slot, deps[0], span);
+        for (deps[1..], 1..) |dep, idx| {
+            const next_cmp = try makeSlotNeq(ctx.arena, first_slot + @as(u32, @intCast(idx)), dep, span);
+            cond = try ctx.arena.push(.{ .binary_expr = .{ .op = .pipe2, .left = cond, .right = next_cmp, .span = span } });
         }
 
-        const cons_body = try ctx.alloc.alloc(NodeId, deps.items.len + 2);
-        cons_body[0] = try makeAssignStmt(ctx.arena, try makeIdent(ctx.arena, temp_name, call.span), value_expr, call.span);
-        for (deps.items, 0..) |dep, idx| {
-            cons_body[idx + 1] = try makeAssignStmt(ctx.arena, try makeCacheSlot(ctx.arena, first_slot + @as(u32, @intCast(idx)), call.span), dep, call.span);
+        const cons_body = try ctx.alloc.alloc(NodeId, deps.len + 2);
+        cons_body[0] = try makeAssignStmt(ctx.arena, try makeIdent(ctx.arena, temp_name, span), value_expr, span);
+        for (deps, 0..) |dep, idx| {
+            cons_body[idx + 1] = try makeAssignStmt(ctx.arena, try makeCacheSlot(ctx.arena, first_slot + @as(u32, @intCast(idx)), span), dep, span);
         }
-        cons_body[deps.items.len + 1] = try makeAssignStmt(ctx.arena, try makeCacheSlot(ctx.arena, result_slot, call.span), try makeIdent(ctx.arena, temp_name, call.span), call.span);
-        const cons_blk = try ctx.arena.push(.{ .block = .{ .body = cons_body, .span = call.span } });
+        cons_body[deps.len + 1] = try makeAssignStmt(ctx.arena, try makeCacheSlot(ctx.arena, result_slot, span), try makeIdent(ctx.arena, temp_name, span), span);
+        const cons_blk = try ctx.arena.push(.{ .block = .{ .body = cons_body, .span = span } });
 
         const alt_body = try ctx.alloc.alloc(NodeId, 1);
-        alt_body[0] = try makeAssignStmt(ctx.arena, try makeIdent(ctx.arena, temp_name, call.span), try makeCacheSlot(ctx.arena, result_slot, call.span), call.span);
-        const alt_blk = try ctx.arena.push(.{ .block = .{ .body = alt_body, .span = call.span } });
+        alt_body[0] = try makeAssignStmt(ctx.arena, try makeIdent(ctx.arena, temp_name, span), try makeCacheSlot(ctx.arena, result_slot, span), span);
+        const alt_blk = try ctx.arena.push(.{ .block = .{ .body = alt_body, .span = span } });
 
         try out_stmts.append(ctx.alloc, try ctx.arena.push(.{ .if_stmt = .{
             .cond = cond,
             .consequent = cons_blk,
             .alternate = alt_blk,
-            .span = call.span,
+            .span = span,
         } }));
     }
 
-    return try makeIdent(ctx.arena, temp_name, call.span);
+    return try makeIdent(ctx.arena, temp_name, span);
 }
 
 fn buildCacheInitStmt(arena: *ast.Arena, alloc: std.mem.Allocator, slot_count: u32) !NodeId {
@@ -639,10 +717,11 @@ fn injectCompilerRuntimeImport(arena: *ast.Arena, alloc: std.mem.Allocator, prog
         .span = ZERO_SPAN,
     } });
 
-    const new_body = try alloc.alloc(NodeId, prog.program.body.len + 1);
+    const prog_after = arena.getMut(program_id);
+    const new_body = try alloc.alloc(NodeId, prog_after.program.body.len + 1);
     new_body[0] = imp;
-    @memcpy(new_body[1..], prog.program.body);
-    prog.program.body = new_body;
+    @memcpy(new_body[1..], prog_after.program.body);
+    prog_after.program.body = new_body;
 }
 
 fn pruneUnusedReactImports(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) !void {
