@@ -84,3 +84,20 @@ test "use no memo directive skips memoization lowering" {
     try testing.expect(std.mem.indexOf(u8, out, "react/compiler-runtime") == null);
     try testing.expect(std.mem.indexOf(u8, out, "useMemo(") != null);
 }
+
+test "useContext lowers to use and Context.Provider unwraps to Context" {
+    const alloc = testing.allocator;
+    const out = try compileReact19(
+        \\import { useContext } from "react";
+        \\function Comp() {
+        \\  const theme = useContext(ThemeContext);
+        \\  return <ThemeContext.Provider value={theme}>hi</ThemeContext.Provider>;
+        \\}
+    , alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "useContext") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "import { use } from \"react\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const theme = use(ThemeContext);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "ThemeContext.Provider") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "React.createElement(ThemeContext,") != null);
+}

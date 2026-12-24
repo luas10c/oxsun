@@ -22,14 +22,23 @@ pub fn transformReact19(
 
     var uses_cache_runtime = false;
     var removed_any_helper = false;
+    var uses_react_use = false;
 
     const body = program.program.body;
     for (body) |stmt_id| {
         const res = try transformTopLevelStmt(arena, alloc, stmt_id);
         if (res.used_cache) uses_cache_runtime = true;
         if (res.unwrapped_helper) removed_any_helper = true;
+        if (res.used_react_use) uses_react_use = true;
     }
 
+    if (rewriteContextProviders(arena)) {
+        // Rewritten in-place across reachable JSX / _jsx / createElement calls.
+    }
+
+    if (uses_react_use) {
+        try ensureReactUseImport(arena, alloc, program_id);
+    }
     if (uses_cache_runtime) {
         try injectCompilerRuntimeImport(arena, alloc, program_id);
     }
@@ -41,13 +50,17 @@ pub fn transformReact19(
 const TransformResult = struct {
     used_cache: bool = false,
     unwrapped_helper: bool = false,
+    used_react_use: bool = false,
 };
 
 fn transformTopLevelStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: NodeId) anyerror!TransformResult {
     var out: TransformResult = .{};
     switch (arena.get(stmt_id).*) {
         .fn_decl => |f| {
-            if (try transformFunctionBody(arena, alloc, f.body)) out.used_cache = true;
+            const r = try transformFunctionBody(arena, alloc, f.body);
+            out.used_cache = r.used_cache;
+            out.used_react_use = r.used_react_use;
+            out.unwrapped_helper = r.used_react_use;
         },
         .var_decl => |vd| {
             for (vd.declarators) |*d| {
@@ -59,7 +72,10 @@ fn transformTopLevelStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: N
                 }
                 const fn_body = getFnExprOrArrowBlock(arena, d.init.?);
                 if (fn_body) |b| {
-                    if (try transformFunctionBody(arena, alloc, b)) out.used_cache = true;
+                    const r = try transformFunctionBody(arena, alloc, b);
+                    out.used_cache = out.used_cache or r.used_cache;
+                    out.used_react_use = out.used_react_use or r.used_react_use;
+                    out.unwrapped_helper = out.unwrapped_helper or r.used_react_use;
                 }
             }
         },
@@ -68,11 +84,13 @@ fn transformTopLevelStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: N
                 const r = try transformTopLevelStmt(arena, alloc, inner);
                 out.used_cache = out.used_cache or r.used_cache;
                 out.unwrapped_helper = out.unwrapped_helper or r.unwrapped_helper;
+                out.used_react_use = out.used_react_use or r.used_react_use;
             },
             .default_decl => |inner| {
                 const r = try transformTopLevelStmt(arena, alloc, inner);
                 out.used_cache = out.used_cache or r.used_cache;
                 out.unwrapped_helper = out.unwrapped_helper or r.unwrapped_helper;
+                out.used_react_use = out.used_react_use or r.used_react_use;
             },
             .default_expr => |expr_id| {
                 const unwrapped = try unwrapMemoAndForwardRef(arena, alloc, expr_id);
@@ -81,7 +99,10 @@ fn transformTopLevelStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: N
                     out.unwrapped_helper = true;
                 }
                 if (getFnExprOrArrowBlock(arena, if (unwrapped.changed) unwrapped.node_id else expr_id)) |b| {
-                    if (try transformFunctionBody(arena, alloc, b)) out.used_cache = true;
+                    const r = try transformFunctionBody(arena, alloc, b);
+                    out.used_cache = out.used_cache or r.used_cache;
+                    out.used_react_use = out.used_react_use or r.used_react_use;
+                    out.unwrapped_helper = out.unwrapped_helper or r.used_react_use;
                 }
             },
             else => {},
@@ -213,16 +234,22 @@ fn hasUseNoMemoDirective(arena: *const ast.Arena, block_body: []const NodeId) bo
     return std.mem.eql(u8, expr.str_lit.value, "use no memo");
 }
 
-fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: NodeId) !bool {
+const FnBodyResult = struct {
+    used_cache: bool = false,
+    used_react_use: bool = false,
+};
+
+fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: NodeId) !FnBodyResult {
     const blk_node = arena.getMut(block_id);
-    if (blk_node.* != .block) return false;
+    if (blk_node.* != .block) return .{};
     const old_body = blk_node.block.body;
-    if (hasUseNoMemoDirective(arena, old_body)) return false;
+    if (hasUseNoMemoDirective(arena, old_body)) return .{};
 
     var ctx = CacheCtx{
         .arena = arena,
         .alloc = alloc,
     };
+    var used_react_use = false;
 
     var new_body = std.ArrayListUnmanaged(NodeId).empty;
     for (old_body) |stmt_id| {
@@ -231,6 +258,11 @@ fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: 
             .var_decl => |*vd| {
                 for (vd.declarators) |*d| {
                     const init_id = d.init orelse continue;
+                    if (try tryLowerUseContext(arena, init_id)) |use_call| {
+                        d.init = use_call;
+                        used_react_use = true;
+                        continue;
+                    }
                     if (try tryLowerMemoOrCallback(&ctx, init_id, &new_body)) |temp_id| {
                         d.init = temp_id;
                     }
@@ -239,7 +271,10 @@ fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: 
             },
             .return_stmt => |*ret| {
                 if (ret.argument) |arg_id| {
-                    if (try tryLowerMemoOrCallback(&ctx, arg_id, &new_body)) |temp_id| {
+                    if (try tryLowerUseContext(arena, arg_id)) |use_call| {
+                        ret.argument = use_call;
+                        used_react_use = true;
+                    } else if (try tryLowerMemoOrCallback(&ctx, arg_id, &new_body)) |temp_id| {
                         ret.argument = temp_id;
                     }
                 }
@@ -251,7 +286,7 @@ fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: 
         }
     }
 
-    if (!ctx.used) return false;
+    if (!ctx.used) return .{ .used_cache = false, .used_react_use = used_react_use };
 
     // Prepend `const $ = _c(N);` at the start of the function body.
     const cache_decl = try buildCacheInitStmt(arena, alloc, ctx.next_slot);
@@ -260,7 +295,126 @@ fn transformFunctionBody(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: 
     @memcpy(final_body[1..], new_body.items);
     new_body.deinit(alloc);
     arena.getMut(block_id).block.body = final_body;
-    return true;
+    return .{ .used_cache = true, .used_react_use = used_react_use };
+}
+
+fn tryLowerUseContext(arena: *ast.Arena, expr_id: NodeId) !?NodeId {
+    const node = arena.get(expr_id);
+    if (node.* != .call_expr) return null;
+    const call = node.call_expr;
+    if (!isReactHelperCall(arena, call.callee, "useContext")) return null;
+    if (call.args.len != 1) return null;
+    const use_callee = try makeIdent(arena, "use", call.span);
+    return try arena.push(.{ .call_expr = .{
+        .callee = use_callee,
+        .type_args = call.type_args,
+        .args = call.args,
+        .optional = call.optional,
+        .span = call.span,
+    } });
+}
+
+fn rewriteContextProviders(arena: *ast.Arena) bool {
+    var changed = false;
+    for (arena.nodes.items) |*node| {
+        switch (node.*) {
+            .call_expr => |*call| {
+                if (call.args.len == 0 or !isJsxFactoryCall(arena, call.callee)) continue;
+                const first_arg = arena.get(call.args[0].expr);
+                if (first_arg.* == .member_expr) {
+                    const m = first_arg.member_expr;
+                    if (!m.computed and arena.get(m.prop).* == .ident and
+                        std.mem.eql(u8, arena.get(m.prop).ident.name, "Provider"))
+                    {
+                        call.args[0].expr = m.object;
+                        changed = true;
+                    }
+                }
+            },
+            .jsx_element => |el| {
+                const open_name = arena.get(el.opening.name);
+                if (open_name.* == .jsx_member_expr) {
+                    const m = open_name.jsx_member_expr;
+                    if (arena.get(m.prop).* == .jsx_name and
+                        std.mem.eql(u8, arena.get(m.prop).jsx_name.name, "Provider"))
+                    {
+                        el.opening.name = m.object;
+                        if (el.closing) |*cl| cl.name = m.object;
+                        changed = true;
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+    return changed;
+}
+
+fn isJsxFactoryCall(arena: *const ast.Arena, callee_id: NodeId) bool {
+    return switch (arena.get(callee_id).*) {
+        .ident => |id| std.mem.eql(u8, id.name, "_jsx") or
+            std.mem.eql(u8, id.name, "_jsxs") or
+            std.mem.eql(u8, id.name, "_jsxDEV"),
+        .member_expr => |m| !m.computed and
+            arena.get(m.object).* == .ident and
+            std.mem.eql(u8, arena.get(m.object).ident.name, "React") and
+            arena.get(m.prop).* == .ident and
+            std.mem.eql(u8, arena.get(m.prop).ident.name, "createElement"),
+        else => false,
+    };
+}
+
+fn ensureReactUseImport(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) !void {
+    const prog = arena.getMut(program_id);
+    for (prog.program.body) |stmt_id| {
+        const st = arena.getMut(stmt_id);
+        if (st.* != .import_decl) continue;
+        const src = arena.get(st.import_decl.source);
+        if (src.* != .str_lit or !std.mem.eql(u8, src.str_lit.value, "react")) continue;
+
+        const old_specs = st.import_decl.specifiers;
+        for (old_specs) |spec| {
+            if (spec.kind == .named and std.mem.eql(u8, arena.get(spec.local).ident.name, "use")) return;
+        }
+        const use_id = try makeIdent(arena, "use", ZERO_SPAN);
+        const specs = try alloc.alloc(ast.ImportSpecifier, old_specs.len + 1);
+        @memcpy(specs[0..old_specs.len], old_specs);
+        specs[old_specs.len] = .{
+            .kind = .named,
+            .local = use_id,
+            .imported = use_id,
+            .is_type_only = false,
+            .span = ZERO_SPAN,
+        };
+        arena.getMut(stmt_id).import_decl.specifiers = specs;
+        return;
+    }
+
+    const use_id = try makeIdent(arena, "use", ZERO_SPAN);
+    const specs = try alloc.alloc(ast.ImportSpecifier, 1);
+    specs[0] = .{
+        .kind = .named,
+        .local = use_id,
+        .imported = use_id,
+        .is_type_only = false,
+        .span = ZERO_SPAN,
+    };
+    const source = try arena.push(.{ .str_lit = .{
+        .raw = "\"react\"",
+        .value = "react",
+        .span = ZERO_SPAN,
+    } });
+    const imp = try arena.push(.{ .import_decl = .{
+        .specifiers = specs,
+        .source = source,
+        .is_type_only = false,
+        .attributes = &.{},
+        .span = ZERO_SPAN,
+    } });
+    const new_body = try alloc.alloc(NodeId, prog.program.body.len + 1);
+    new_body[0] = imp;
+    @memcpy(new_body[1..], prog.program.body);
+    prog.program.body = new_body;
 }
 
 fn tryLowerMemoOrCallback(
@@ -506,7 +660,8 @@ fn pruneUnusedReactImports(arena: *ast.Arena, alloc: std.mem.Allocator, program_
                         const is_target = std.mem.eql(u8, local_name, "memo") or
                             std.mem.eql(u8, local_name, "forwardRef") or
                             std.mem.eql(u8, local_name, "useMemo") or
-                            std.mem.eql(u8, local_name, "useCallback");
+                            std.mem.eql(u8, local_name, "useCallback") or
+                            std.mem.eql(u8, local_name, "useContext");
                         if (is_target and !isIdentUsedOutsideImports(arena, prog.program.body, local_name)) {
                             continue;
                         }
