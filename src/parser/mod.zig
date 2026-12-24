@@ -1512,7 +1512,10 @@ pub const Parser = struct {
             .kw_class => {
                 self.advance();
                 var id: ?@import("ast").NodeId = null;
-                if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
+                // `class implements I {}` in expression position is an
+                // anonymous class with an implements clause, not a class
+                // named "implements".
+                if (isBindingNameKind(self.cur.kind) and self.cur.kind != .kw_implements) id = try self.parseIdentExpr();
                 if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
                 var super_class: ?@import("ast").NodeId = null;
                 if (self.cur.kind == .kw_extends) {
@@ -3214,7 +3217,7 @@ pub const Parser = struct {
                         self.advance();
                         break :blk try self.arena.push(.{ .num_lit = .{ .raw = raw, .span = sp } });
                     },
-                    else => return error.ParseError,
+                    else => if (keywordName(self.cur.kind).len > 0) try self.parseIdentExpr() else return error.ParseError,
                 };
                 var initv: ?@import("ast").NodeId = null;
                 if (self.cur.kind == .eq) {

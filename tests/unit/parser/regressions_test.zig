@@ -791,6 +791,22 @@ test "index signature with function type returning object parses" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "anonymous class expression with implements clause parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const C4 = class implements number {};\nconst C5 = class Inner implements I {};\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const C4 = class") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "enum members may be keyword identifiers" {
+    const alloc = testing.allocator;
+    const out = try renderTs("enum E { implements, interface, let, module, number, package, private, constructor, any, boolean }\nconst y = E.implements;\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "\"implements\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "E.implements") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
