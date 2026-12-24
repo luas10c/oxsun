@@ -562,3 +562,122 @@ pub fn generate(arena: *const ast.Arena, alloc: std.mem.Allocator, source: []con
     try genr.gen(program_id);
     return genr.finish();
 }
+
+pub const IsolatedDeclError = struct {
+    code: []const u8,
+    message: []const u8,
+    span: ast.Span,
+};
+
+fn isLiteralInit(arena: *const ast.Arena, id: NodeId) bool {
+    return switch (arena.get(id).*) {
+        .num_lit, .str_lit, .bool_lit, .null_lit, .undefined_ref => true,
+        .unary_expr => |u| (u.op == .minus or u.op == .plus) and arena.get(u.argument).* == .num_lit,
+        else => false,
+    };
+}
+
+/// Validate TypeScript Isolated Declarations rules on exported statements.
+pub fn validateIsolatedDeclarations(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    program_id: NodeId,
+) ![]IsolatedDeclError {
+    var errs = std.ArrayListUnmanaged(IsolatedDeclError).empty;
+    const prog = arena.get(program_id);
+    if (prog.* != .program) return try errs.toOwnedSlice(alloc);
+
+    for (prog.program.body) |stmt_id| {
+        const node = arena.get(stmt_id);
+        if (node.* != .export_decl) continue;
+        const exp = node.export_decl;
+        const inner_id: NodeId = switch (exp.kind) {
+            .decl => |d| d,
+            .default_decl => |d| d,
+            else => continue,
+        };
+        try checkExportedDecl(arena, alloc, inner_id, &errs);
+    }
+
+    return try errs.toOwnedSlice(alloc);
+}
+
+fn checkExportedDecl(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    decl_id: NodeId,
+    errs: *std.ArrayListUnmanaged(IsolatedDeclError),
+) !void {
+    switch (arena.get(decl_id).*) {
+        .fn_decl => |f| {
+            if (!f.is_declare and f.return_type == null) {
+                try errs.append(alloc, .{
+                    .code = "TS9007",
+                    .message = "Function must have an explicit return type annotation with --isolatedDeclarations.",
+                    .span = f.span,
+                });
+            }
+            for (f.params, 0..) |param_id, i| {
+                const has_type = i < f.param_types.len and f.param_types[i] != null;
+                const has_default = i < f.param_defaults.len and f.param_defaults[i] != null;
+                if (!has_type and !has_default) {
+                    try errs.append(alloc, .{
+                        .code = "TS9011",
+                        .message = "Parameter must have an explicit type annotation with --isolatedDeclarations.",
+                        .span = arena.get(param_id).span(),
+                    });
+                }
+            }
+        },
+        .var_decl => |vd| {
+            if (vd.is_declare) return;
+            for (vd.declarators) |d| {
+                if (d.type_ann != null) continue;
+                if (d.init) |init_id| {
+                    if (isLiteralInit(arena, init_id)) continue;
+                }
+                try errs.append(alloc, .{
+                    .code = "TS9010",
+                    .message = "Variable must have an explicit type annotation with --isolatedDeclarations.",
+                    .span = d.span,
+                });
+            }
+        },
+        .class_decl => |c| {
+            if (c.is_declare) return;
+            for (c.body) |m| {
+                if (m.accessibility == .private) continue;
+                switch (m.kind) {
+                    .field, .auto_accessor => {
+                        if (m.type_ann == null) {
+                            if (m.value) |v| {
+                                if (isLiteralInit(arena, v)) continue;
+                            }
+                            try errs.append(alloc, .{
+                                .code = "TS9012",
+                                .message = "Property must have an explicit type annotation with --isolatedDeclarations.",
+                                .span = m.span,
+                            });
+                        }
+                    },
+                    .method, .getter => {
+                        if (m.value) |vid| {
+                            if (arena.get(vid).* == .fn_expr) {
+                                const f = arena.get(vid).fn_expr;
+                                if (f.return_type == null) {
+                                    try errs.append(alloc, .{
+                                        .code = "TS9007",
+                                        .message = "Method must have an explicit return type annotation with --isolatedDeclarations.",
+                                        .span = m.span,
+                                    });
+                                }
+                            }
+                        }
+                    },
+                    else => {},
+                }
+            }
+        },
+        else => {},
+    }
+}

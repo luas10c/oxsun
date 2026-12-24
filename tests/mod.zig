@@ -14,6 +14,7 @@ test {
     _ = @import("unit/resolver/paths_fs_test.zig");
     _ = @import("unit/resolver/tsconfig_paths_test.zig");
     // unit: transform
+    _ = @import("unit/transform/advanced_features_test.zig");
     _ = @import("unit/transform/class_names_test.zig");
     _ = @import("unit/transform/const_enum_test.zig");
     _ = @import("unit/transform/decorators_test.zig");

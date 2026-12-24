@@ -121,6 +121,7 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned:
                         cfg.transform.react.jsx_runtime = .classic;
                     }
                 }
+                if (getBoolProp(env, react, "refresh")) |rf| cfg.transform.react.refresh = rf;
                 if (getBoolProp(env, react, "compiler")) |enabled| {
                     cfg.transform.react.compiler = .{ .enabled = enabled, .target = .@"19" };
                 } else if (getProp(env, react, "compiler")) |rc| {

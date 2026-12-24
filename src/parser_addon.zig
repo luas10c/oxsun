@@ -80,7 +80,7 @@ fn getStringProp(env: napi_env, obj: napi_value, name: []const u8, alloc: std.me
     return getArgString(env, val, alloc) catch null;
 }
 
-fn parseOptsFromArg(env: napi_env, filename: []const u8, val: ?napi_value, alloc: std.mem.Allocator) parser_mod.ParseOptions {
+fn parseOptsFromArg(env: napi_env, filename: []const u8, val: ?napi_value, alloc: std.mem.Allocator) struct { opts: parser_mod.ParseOptions, include_ast: bool } {
     const is_ts_ext = std.mem.endsWith(u8, filename, ".ts") or
         std.mem.endsWith(u8, filename, ".tsx") or
         std.mem.endsWith(u8, filename, ".mts") or
@@ -94,11 +94,13 @@ fn parseOptsFromArg(env: napi_env, filename: []const u8, val: ?napi_value, alloc
         .decorators = true,
         .source_type = .module,
     };
+    var include_ast = false;
 
-    const obj = val orelse return opts;
+    const obj = val orelse return .{ .opts = opts, .include_ast = include_ast };
     if (getBoolProp(env, obj, "typescript")) |b| opts.typescript = b;
     if (getBoolProp(env, obj, "jsx")) |b| opts.jsx = b;
     if (getBoolProp(env, obj, "decorators")) |b| opts.decorators = b;
+    if (getBoolProp(env, obj, "ast")) |b| include_ast = b;
     if (getStringProp(env, obj, "sourceType", alloc)) |st| {
         defer st.deinit(alloc);
         if (std.mem.eql(u8, st.bytes, "script")) {
@@ -107,7 +109,7 @@ fn parseOptsFromArg(env: napi_env, filename: []const u8, val: ?napi_value, alloc
             opts.source_type = .module;
         }
     }
-    return opts;
+    return .{ .opts = opts, .include_ast = include_ast };
 }
 
 const OwnedDiag = struct {
@@ -127,15 +129,18 @@ const ParseResult = struct {
     errors: usize = 0,
     warnings: usize = 0,
     diags: []OwnedDiag = &.{},
+    ast_json: ?[]const u8 = null,
 
     fn deinit(self: *ParseResult, alloc: std.mem.Allocator) void {
         for (self.diags) |d| alloc.free(d.message);
         if (self.diags.len > 0) alloc.free(self.diags);
+        if (self.ast_json) |aj| alloc.free(aj);
         self.diags = &.{};
+        self.ast_json = null;
     }
 };
 
-fn runParse(source: []const u8, filename: []const u8, opts: parser_mod.ParseOptions, alloc: std.mem.Allocator) !ParseResult {
+fn runParse(source: []const u8, filename: []const u8, opts: parser_mod.ParseOptions, include_ast: bool, alloc: std.mem.Allocator) !ParseResult {
     var backing = std.heap.ArenaAllocator.init(alloc);
     defer backing.deinit();
     const a = backing.allocator();
@@ -143,9 +148,20 @@ fn runParse(source: []const u8, filename: []const u8, opts: parser_mod.ParseOpti
     var node_arena = ast.Arena.init(a);
     var diags = diagnostics.DiagnosticList{};
     var p = parser_mod.Parser.init(source, filename, &node_arena, a, &diags, opts);
-    _ = p.parseProgram() catch |err| {
+    const prog_id = p.parseProgram() catch |err| blk: {
         if (err == error.OutOfMemory) return err;
+        break :blk null;
     };
+
+    var ast_json: ?[]const u8 = null;
+    if (include_ast) {
+        if (prog_id) |pid| {
+            var buf = std.ArrayListUnmanaged(u8).empty;
+            defer buf.deinit(alloc);
+            try writeEstreeNode(&node_arena, pid, alloc, &buf);
+            ast_json = try buf.toOwnedSlice(alloc);
+        }
+    }
 
     var owned_diags = try alloc.alloc(OwnedDiag, diags.items.items.len);
     errdefer {
@@ -179,7 +195,139 @@ fn runParse(source: []const u8, filename: []const u8, opts: parser_mod.ParseOpti
         .errors = err_count,
         .warnings = warn_count,
         .diags = owned_diags,
+        .ast_json = ast_json,
     };
+}
+
+fn appendJsonStr(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, s: []const u8) !void {
+    try out.append(alloc, '"');
+    for (s) |ch| switch (ch) {
+        '"' => try out.appendSlice(alloc, "\\\""),
+        '\\' => try out.appendSlice(alloc, "\\\\"),
+        '\n' => try out.appendSlice(alloc, "\\n"),
+        '\r' => try out.appendSlice(alloc, "\\r"),
+        '\t' => try out.appendSlice(alloc, "\\t"),
+        else => try out.append(alloc, ch),
+    };
+    try out.append(alloc, '"');
+}
+
+fn appendFmt(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
+    const s = try std.fmt.allocPrint(alloc, fmt, args);
+    defer alloc.free(s);
+    try out.appendSlice(alloc, s);
+}
+
+fn writeEstreeNode(arena: *const ast.Arena, id: ast.NodeId, alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8)) anyerror!void {
+    const node = arena.get(id);
+    const sp = node.span();
+    switch (node.*) {
+        .program => |p| {
+            try appendFmt(out, alloc, "{{\"type\":\"Program\",\"start\":{d},\"end\":{d},\"sourceType\":\"{s}\",\"body\":[", .{ sp.start, sp.end, @tagName(p.source_type) });
+            for (p.body, 0..) |sid, i| {
+                if (i > 0) try out.append(alloc, ',');
+                try writeEstreeNode(arena, sid, alloc, out);
+            }
+            try out.appendSlice(alloc, "]}");
+        },
+        .block => |b| {
+            try appendFmt(out, alloc, "{{\"type\":\"BlockStatement\",\"start\":{d},\"end\":{d},\"body\":[", .{ sp.start, sp.end });
+            for (b.body, 0..) |sid, i| {
+                if (i > 0) try out.append(alloc, ',');
+                try writeEstreeNode(arena, sid, alloc, out);
+            }
+            try out.appendSlice(alloc, "]}");
+        },
+        .var_decl => |vd| {
+            try appendFmt(out, alloc, "{{\"type\":\"VariableDeclaration\",\"start\":{d},\"end\":{d},\"kind\":\"{s}\",\"declarations\":[", .{ sp.start, sp.end, @tagName(vd.kind) });
+            for (vd.declarators, 0..) |d, i| {
+                if (i > 0) try out.append(alloc, ',');
+                try appendFmt(out, alloc, "{{\"type\":\"VariableDeclarator\",\"start\":{d},\"end\":{d},\"id\":", .{ d.span.start, d.span.end });
+                try writeEstreeNode(arena, d.id, alloc, out);
+                try out.appendSlice(alloc, ",\"init\":");
+                if (d.init) |init_id| {
+                    try writeEstreeNode(arena, init_id, alloc, out);
+                } else {
+                    try out.appendSlice(alloc, "null");
+                }
+                try out.append(alloc, '}');
+            }
+            try out.appendSlice(alloc, "]}");
+        },
+        .ident => |x| {
+            try appendFmt(out, alloc, "{{\"type\":\"Identifier\",\"start\":{d},\"end\":{d},\"name\":", .{ sp.start, sp.end });
+            try appendJsonStr(out, alloc, x.name);
+            try out.append(alloc, '}');
+        },
+        .num_lit => |n| {
+            try appendFmt(out, alloc, "{{\"type\":\"Literal\",\"start\":{d},\"end\":{d},\"raw\":", .{ sp.start, sp.end });
+            try appendJsonStr(out, alloc, n.raw);
+            try out.append(alloc, '}');
+        },
+        .str_lit => |s| {
+            try appendFmt(out, alloc, "{{\"type\":\"Literal\",\"start\":{d},\"end\":{d},\"value\":", .{ sp.start, sp.end });
+            try appendJsonStr(out, alloc, s.value);
+            try out.append(alloc, '}');
+        },
+        .bool_lit => |b| {
+            try appendFmt(out, alloc, "{{\"type\":\"Literal\",\"start\":{d},\"end\":{d},\"value\":{}}}", .{ sp.start, sp.end, b.value });
+        },
+        .null_lit => {
+            try appendFmt(out, alloc, "{{\"type\":\"Literal\",\"start\":{d},\"end\":{d},\"value\":null}}", .{ sp.start, sp.end });
+        },
+        .expr_stmt => |e| {
+            try appendFmt(out, alloc, "{{\"type\":\"ExpressionStatement\",\"start\":{d},\"end\":{d},\"expression\":", .{ sp.start, sp.end });
+            try writeEstreeNode(arena, e.expr, alloc, out);
+            try out.append(alloc, '}');
+        },
+        .return_stmt => |r| {
+            try appendFmt(out, alloc, "{{\"type\":\"ReturnStatement\",\"start\":{d},\"end\":{d},\"argument\":", .{ sp.start, sp.end });
+            if (r.argument) |a| try writeEstreeNode(arena, a, alloc, out) else try out.appendSlice(alloc, "null");
+            try out.append(alloc, '}');
+        },
+        .binary_expr => |b| {
+            try appendFmt(out, alloc, "{{\"type\":\"BinaryExpression\",\"start\":{d},\"end\":{d},\"operator\":\"{s}\",\"left\":", .{ sp.start, sp.end, @tagName(b.op) });
+            try writeEstreeNode(arena, b.left, alloc, out);
+            try out.appendSlice(alloc, ",\"right\":");
+            try writeEstreeNode(arena, b.right, alloc, out);
+            try out.append(alloc, '}');
+        },
+        .call_expr => |call| {
+            try appendFmt(out, alloc, "{{\"type\":\"CallExpression\",\"start\":{d},\"end\":{d},\"optional\":{},\"callee\":", .{ sp.start, sp.end, call.optional });
+            try writeEstreeNode(arena, call.callee, alloc, out);
+            try out.appendSlice(alloc, ",\"arguments\":[");
+            for (call.args, 0..) |arg, i| {
+                if (i > 0) try out.append(alloc, ',');
+                try writeEstreeNode(arena, arg.expr, alloc, out);
+            }
+            try out.appendSlice(alloc, "]}");
+        },
+        .fn_decl => |f| {
+            try appendFmt(out, alloc, "{{\"type\":\"FunctionDeclaration\",\"start\":{d},\"end\":{d},\"async\":{},\"generator\":{},\"id\":", .{ sp.start, sp.end, f.is_async, f.is_generator });
+            if (f.id) |fid| try writeEstreeNode(arena, fid, alloc, out) else try out.appendSlice(alloc, "null");
+            try out.appendSlice(alloc, ",\"params\":[");
+            for (f.params, 0..) |pid, i| {
+                if (i > 0) try out.append(alloc, ',');
+                try writeEstreeNode(arena, pid, alloc, out);
+            }
+            try out.appendSlice(alloc, "],\"body\":");
+            try writeEstreeNode(arena, f.body, alloc, out);
+            try out.append(alloc, '}');
+        },
+        .export_decl => |exp| {
+            try appendFmt(out, alloc, "{{\"type\":\"ExportDeclaration\",\"start\":{d},\"end\":{d},\"declaration\":", .{ sp.start, sp.end });
+            switch (exp.kind) {
+                .decl => |d| try writeEstreeNode(arena, d, alloc, out),
+                .default_decl => |d| try writeEstreeNode(arena, d, alloc, out),
+                .default_expr => |d| try writeEstreeNode(arena, d, alloc, out),
+                else => try out.appendSlice(alloc, "null"),
+            }
+            try out.append(alloc, '}');
+        },
+        else => {
+            try appendFmt(out, alloc, "{{\"type\":\"{s}\",\"start\":{d},\"end\":{d}}}", .{ @tagName(node.*), sp.start, sp.end });
+        },
+    }
 }
 
 fn buildResultObject(env: napi_env, res: *const ParseResult) ?napi_value {
@@ -213,6 +361,11 @@ fn buildResultObject(env: napi_env, res: *const ParseResult) ?napi_value {
     if (createString(env, @tagName(res.source_type))) |st_val| {
         _ = c.napi_set_named_property(env, obj, "sourceType", st_val);
     }
+    if (res.ast_json) |aj| {
+        if (createString(env, aj)) |aj_val| {
+            _ = c.napi_set_named_property(env, obj, "astJson", aj_val);
+        }
+    }
 
     var diag_arr: napi_value = null;
     if (ok(c.napi_create_array_with_length(env, res.diags.len, &diag_arr))) {
@@ -243,6 +396,7 @@ const ParsedCallArgs = struct {
     filename: OwnedString,
     source: OwnedString,
     opts: parser_mod.ParseOptions,
+    include_ast: bool,
 
     fn deinit(self: ParsedCallArgs, alloc: std.mem.Allocator) void {
         self.filename.deinit(alloc);
@@ -271,8 +425,8 @@ fn extractArgs(env: napi_env, info: c.napi_callback_info, alloc: std.mem.Allocat
         _ = throwError(env, "parse: source must be a string");
         return null;
     };
-    const opts = parseOptsFromArg(env, filename.bytes, if (argc >= 3) argv[2] else null, alloc);
-    return .{ .filename = filename, .source = source, .opts = opts };
+    const parsed_opts = parseOptsFromArg(env, filename.bytes, if (argc >= 3) argv[2] else null, alloc);
+    return .{ .filename = filename, .source = source, .opts = parsed_opts.opts, .include_ast = parsed_opts.include_ast };
 }
 
 fn parseSyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) napi_value {
@@ -280,7 +434,7 @@ fn parseSyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) nap
     const args = extractArgs(env, info, alloc) orelse return null;
     defer args.deinit(alloc);
 
-    var res = runParse(args.source.bytes, args.filename.bytes, args.opts, alloc) catch {
+    var res = runParse(args.source.bytes, args.filename.bytes, args.opts, args.include_ast, alloc) catch {
         return throwError(env, "parseSync: out of memory");
     };
     defer res.deinit(alloc);
@@ -292,6 +446,7 @@ const AsyncParseWork = struct {
     filename: []const u8,
     source: []const u8,
     opts: parser_mod.ParseOptions,
+    include_ast: bool,
     result: ?ParseResult = null,
     err_msg: ?[]const u8 = null,
     deferred: c.napi_deferred = null,
@@ -300,7 +455,7 @@ const AsyncParseWork = struct {
 
 fn asyncExecute(_: napi_env, data: ?*anyopaque) callconv(.c) void {
     const box: *AsyncParseWork = @ptrCast(@alignCast(data.?));
-    box.result = runParse(box.source, box.filename, box.opts, std.heap.c_allocator) catch {
+    box.result = runParse(box.source, box.filename, box.opts, box.include_ast, std.heap.c_allocator) catch {
         box.err_msg = "parse: out of memory";
         return;
     };
@@ -366,6 +521,7 @@ fn parseAsyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) na
         },
         .source = undefined,
         .opts = args.opts,
+        .include_ast = args.include_ast,
         .deferred = deferred,
     };
     box.source = alloc.dupe(u8, args.source.bytes) catch {

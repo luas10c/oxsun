@@ -7,7 +7,9 @@ const class_names = @import("./class_names.zig");
 const modules = @import("./modules.zig");
 const decorators = @import("./decorators.zig");
 const jsx = @import("./jsx.zig");
+const minify = @import("./minify.zig");
 const react_compiler = @import("./react_compiler/mod.zig");
+const react_refresh = @import("./react_refresh.zig");
 
 const strip = @import("strip_types.zig");
 const elide = @import("elide_imports.zig");
@@ -21,6 +23,8 @@ pub const PipelineConfig = struct {
     jsx: bool = false,
     jsx_cfg: jsx.JsxConfig = .{},
     react_compiler_19: bool = false,
+    react_refresh: bool = false,
+    minify: bool = false,
     src_file: []const u8 = "",
     module_strict: bool = false,
     esmodule_interop: bool = false,
@@ -61,7 +65,9 @@ pub fn run(
         try strip.lowerUsingDecls(arena, alloc);
     }
     if (cfg.jsx and (!strip_ran or strip_saw_jsx)) try jsx.transformJsx(arena, alloc, cfg.jsx_cfg, program_id);
+    if (cfg.react_refresh) try react_refresh.transformFastRefresh(arena, alloc, cfg.src_file, program_id);
     if (cfg.react_compiler_19) try react_compiler.transformReact19(arena, alloc, program_id);
+    if (cfg.minify) try minify.minifyProgram(arena, alloc, program_id);
     // Interop must run before alias/path rewriting: that rewrite turns
     // bare specifiers into relative file paths, and the interop pass
     // only considers bare package specifiers — running it afterwards

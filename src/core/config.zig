@@ -30,6 +30,7 @@ pub const ReactTransformConfig = struct {
     jsx_factory: []const u8 = "React.createElement",
     jsx_fragment: []const u8 = "React.Fragment",
     jsx_import_source: []const u8 = "react",
+    refresh: bool = false,
     compiler: ?ReactCompilerConfig = null,
 };
 
