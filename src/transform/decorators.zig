@@ -8,6 +8,9 @@ const NodeId = ast.NodeId;
 pub const DecoratorConfig = struct {
     legacy: bool = false,
     emit_metadata: bool = false,
+    /// Set when stage-3 lowering handled at least one class (the
+    /// __esDecorate helpers must be prepended).
+    stage3_needed: ?*bool = null,
 };
 
 const ZERO_SPAN = lexer.token.Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
@@ -22,12 +25,14 @@ const METADATA_HELPER: []const u8 =
 const PARAM_HELPER: []const u8 =
     "var __param = function(paramIndex, decorator) { return function(target, key) { decorator(target, key, paramIndex); }; };";
 
-// Stage 3 decorator helpers for ES decorators proposal
-// Based on the official TypeScript ES decorator emit
+// Stage 3 decorator helpers (mirroring tsc's emit semantics):
+// __esDecorate resolves the target from ctor+static, fetches/updates
+// the property descriptor, and installs replacements; class
+// decorators operate on a {value} descriptor threaded by the caller.
 const ES_DECORATE_HELPERS: []const u8 =
-    "var __esDecorate = function(ctor, descriptor, decorators, contextIn, initializers, extraInitializers) { var kind = contextIn.kind, value = descriptor ? descriptor.value : ctor; for (var i = decorators.length - 1; i >= 0; i--) { var context = { kind: kind, name: contextIn.name, static: !!contextIn.static, private: !!contextIn.private, access: contextIn.access || {} }; context.addInitializer = function(initializer) { if (typeof initializer !== \"function\") throw new TypeError(\"initializer must be a function\"); extraInitializers.push(initializer); }; var result = decorators[i](value, context); if (result !== void 0) { if (kind === \"class\") { if (typeof result !== \"function\") throw new TypeError(\"class decorator must return a constructor or undefined\"); value = result; } else { value = result; } } } if (descriptor) descriptor.value = value; return value; };\n" ++
-    "var __runInitializers = function(thisArg, initializers, value) { for (var i = 0; i < initializers.length; i++) value = initializers[i].call(thisArg, value); return value; };\n" ++
-    "var __propKey = function(key) { return typeof key === \"string\" ? key : String(key); };\n";
+    "var __runInitializers = function (thisArg, initializers, value) { var useValue = arguments.length > 2; for (var i = 0; i < initializers.length; i++) { value = useValue ? initializers[i].call(thisArg, value) : initializers[i].call(thisArg); } return useValue ? value : void 0; };\n" ++
+    "var __esDecorate = function (ctor, descriptorIn, decorators, contextIn, initializers, extraInitializers) { function accept(f) { if (f !== void 0 && typeof f !== \"function\") throw new TypeError(\"Function expected\"); return f; } var kind = contextIn.kind, key = kind === \"getter\" ? \"get\" : kind === \"setter\" ? \"set\" : \"value\", target = !descriptorIn && ctor ? contextIn[\"static\"] ? ctor : ctor.prototype : null, descriptor = descriptorIn || (target ? Object.getOwnPropertyDescriptor(target, contextIn.name) : {}), _, done = false; for (var i = decorators.length - 1; i >= 0; i--) { var context = {}; for (var p in contextIn) context[p] = p === \"access\" ? {} : contextIn[p]; for (var p in contextIn.access) context.access[p] = contextIn.access[p]; context.addInitializer = function (f) { if (done) throw new TypeError(\"Cannot add initializers after decoration has completed\"); extraInitializers.push(accept(f || null)); }; var result = (0, decorators[i])(kind === \"accessor\" ? { get: descriptor.get, set: descriptor.set } : descriptor[key], context); if (kind === \"accessor\") { if (result === void 0) continue; if (result === null || typeof result !== \"object\") throw new TypeError(\"Object expected\"); if (_ = accept(result.get)) descriptor.get = _; if (_ = accept(result.set)) descriptor.set = _; if (_ = accept(result.init)) initializers.unshift(_); } else if (_ = accept(result)) { if (kind === \"field\") initializers.unshift(_); else descriptor[key] = _; } } if (target) Object.defineProperty(target, contextIn.name, descriptor); done = true; };\n" ++
+    "var __propKey = function (x) { return typeof x === \"symbol\" ? x : \"\".concat(x); };\n";
 
 const MemberInfo = struct {
     decorators: []const NodeId,
@@ -64,10 +69,13 @@ pub fn transformDecorators(
         // Legacy decorator handling
         try transformLegacyDecorators(arena, alloc, cfg, original_body, &new_body, &needs_decorate_helper, &needs_metadata_helper, &needs_param_helper);
     } else {
-        // Stage 3 decorator handling (default when decorators enabled)
-        // For now, Stage 3 decorators are preserved as-is in output
-        // A more complete implementation would require full class restructuring
-        try transformStage3Decorators(arena, alloc, original_body, &new_body, &needs_stage3_helpers);
+        // Stage 3 lowering (subset): decorated methods/accessors and
+        // class decorators are lowered via __esDecorate; unsupported
+        // shapes (decorated fields/accessors/private members, param
+        // decorators) are preserved as-is.
+        var cfg3 = cfg;
+        cfg3.stage3_needed = &needs_stage3_helpers;
+        try transformStage3Decorators(arena, alloc, cfg3, original_body, &new_body);
     }
 
     // Prepend helpers.
@@ -97,25 +105,16 @@ pub fn transformDecorators(
 fn transformStage3Decorators(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
     original_body: []const NodeId,
     new_body: *std.ArrayListUnmanaged(NodeId),
-    needs_stage3_helpers: *bool,
 ) !void {
-    // Mark as unused - this is kept for future Stage 3 implementation
-    _ = needs_stage3_helpers;
-    // For Stage 3 decorators without legacy mode, we preserve decorators as-is
-    // This is the standard behavior for modern JS/TS when not using legacy decorators
-    for (original_body) |stmt_id| {
-        const node = arena.get(stmt_id);
-
-        if (node.* == .class_decl and classHasDecoratorsOrMembersWithDecorators(arena, node.class_decl)) {
-            // Strip decorators and emit helper calls only
-            // For now, just pass through the class as-is
-            try new_body.append(alloc, stmt_id);
-        } else {
-            try new_body.append(alloc, stmt_id);
-        }
-    }
+    var dummy1 = false;
+    var dummy2 = false;
+    var dummy3 = false;
+    const lowered = try transformLegacyBody(arena, alloc, cfg, original_body, &dummy1, &dummy2, &dummy3);
+    defer alloc.free(lowered);
+    try new_body.appendSlice(alloc, lowered);
 }
 
 fn transformLegacyDecorators(
@@ -146,6 +145,9 @@ fn transformLegacyBody(
     needs_metadata_helper: *bool,
     needs_param_helper: *bool,
 ) anyerror![]NodeId {
+    if (!cfg.legacy) {
+        return transformStage3Body(arena, alloc, cfg, body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+    }
     var out = std.ArrayListUnmanaged(NodeId).empty;
     errdefer out.deinit(alloc);
     for (body) |stmt_id| {
@@ -510,6 +512,769 @@ fn makeVarDecl(arena: *ast.Arena, alloc: std.mem.Allocator, name: []const u8, in
     const declarator = try alloc.alloc(ast.VarDeclarator, 1);
     declarator[0] = .{ .id = id, .init = init, .type_ann = null, .span = ZERO_SPAN };
     return arena.push(.{ .var_decl = .{ .kind = .@"var", .declarators = declarator, .span = ZERO_SPAN } });
+}
+
+// ---- Stage 3 lowering (subset) ----
+
+fn s3StrLit(arena: *ast.Arena, alloc: std.mem.Allocator, text: []const u8) !NodeId {
+    var raw = std.ArrayListUnmanaged(u8).empty;
+    defer raw.deinit(alloc);
+    try raw.append(alloc, '"');
+    for (text) |c| {
+        if (c == '"' or c == '\\') try raw.append(alloc, '\\');
+        try raw.append(alloc, c);
+    }
+    try raw.append(alloc, '"');
+    return arena.push(.{ .str_lit = .{ .raw = try raw.toOwnedSlice(alloc), .value = text, .span = ZERO_SPAN } });
+}
+
+fn s3Null(arena: *ast.Arena) !NodeId {
+    return arena.push(.{ .null_lit = .{ .span = ZERO_SPAN } });
+}
+
+fn s3Call(arena: *ast.Arena, alloc: std.mem.Allocator, callee: NodeId, args: []const NodeId) !NodeId {
+    const argobjs = try alloc.alloc(ast.Argument, args.len);
+    for (args, 0..) |a, i| argobjs[i] = .{ .expr = a, .spread = false };
+    return arena.push(.{ .call_expr = .{ .callee = callee, .type_args = &.{}, .args = argobjs, .optional = false, .span = ZERO_SPAN } });
+}
+
+fn s3Member(arena: *ast.Arena, obj: NodeId, prop: NodeId, computed: bool) !NodeId {
+    return arena.push(.{ .member_expr = .{ .object = obj, .prop = prop, .computed = computed, .optional = false, .span = ZERO_SPAN } });
+}
+
+fn s3Array(arena: *ast.Arena, alloc: std.mem.Allocator, elems: []const NodeId) !NodeId {
+    const arr = try alloc.alloc(?NodeId, elems.len);
+    for (elems, 0..) |e, i| arr[i] = e;
+    return arena.push(.{ .array_expr = .{ .elements = arr, .span = ZERO_SPAN } });
+}
+
+fn s3Object(arena: *ast.Arena, alloc: std.mem.Allocator, pairs: []const [2]NodeId) !NodeId {
+    const props = try alloc.alloc(ast.ObjectProp, pairs.len);
+    for (pairs, 0..) |p, i| props[i] = .{ .kv = .{ .key = p[0], .value = p[1], .computed = false, .span = ZERO_SPAN } };
+    return arena.push(.{ .object_expr = .{ .props = props, .span = ZERO_SPAN } });
+}
+
+fn s3Arrow(arena: *ast.Arena, alloc: std.mem.Allocator, param_names: []const []const u8, body: NodeId) !NodeId {
+    const ids = try alloc.alloc(NodeId, param_names.len);
+    for (param_names, 0..) |n, i| ids[i] = try makeIdent(arena, n);
+    const nulls = try alloc.alloc(?NodeId, param_names.len);
+    for (nulls) |*v| v.* = null;
+    const p = try alloc.create(ast.ArrowFn);
+    p.* = .{
+        .type_params = &.{},
+        .params = ids,
+        .param_types = nulls,
+        .param_defaults = nulls,
+        .body = body,
+        .is_async = false,
+        .is_expr_body = arena.get(body).* != .block,
+        .span = ZERO_SPAN,
+    };
+    return arena.push(.{ .arrow_fn = p });
+}
+
+fn s3ExprStmt(arena: *ast.Arena, expr: NodeId) !NodeId {
+    return arena.push(.{ .expr_stmt = .{ .expr = expr, .span = ZERO_SPAN } });
+}
+
+fn s3Eligible(arena: *ast.Arena, body: []const ast.ClassMember) bool {
+    for (body) |m| {
+        if (m.value) |v| {
+            if (arena.get(v).* == .fn_expr) {
+                for (arena.get(v).fn_expr.param_decorators) |decs| {
+                    if (decs.len > 0) return false;
+                }
+            }
+        }
+        if (m.decorators.len == 0) continue;
+        if (m.kind != .method and m.kind != .getter and m.kind != .setter and m.kind != .field and m.kind != .auto_accessor) return false;
+        const kn = arena.get(m.key);
+        if (kn.* == .ident and std.mem.startsWith(u8, kn.ident.name, "#")) return false;
+    }
+    return true;
+}
+
+fn s3NameExpr(arena: *ast.Arena, alloc: std.mem.Allocator, info: MemberInfo) !NodeId {
+    if (info.is_computed) {
+        const callee = try makeIdent(arena, "__propKey");
+        return s3Call(arena, alloc, callee, &.{info.key_id});
+    }
+    const kn = arena.get(info.key_id);
+    switch (kn.*) {
+        .str_lit, .num_lit => return info.key_id,
+        .ident => return s3StrLit(arena, alloc, kn.ident.name),
+        else => {
+            const callee = try makeIdent(arena, "__propKey");
+            return s3Call(arena, alloc, callee, &.{info.key_id});
+        },
+    }
+}
+
+fn s3Access(arena: *ast.Arena, alloc: std.mem.Allocator, info: MemberInfo, name_expr: NodeId) !NodeId {
+    var pairs = std.ArrayListUnmanaged([2]NodeId).empty;
+    defer pairs.deinit(alloc);
+    const target = try makeIdent(arena, "target");
+    // has: (target) => <name> in target
+    const has_key = try s3StrLit(arena, alloc, "has");
+    const in_expr = try arena.push(.{ .binary_expr = .{ .op = .in, .left = name_expr, .right = target, .span = ZERO_SPAN } });
+    const has_arrow = try s3Arrow(arena, alloc, &.{"target"}, in_expr);
+    try pairs.append(alloc, .{ has_key, has_arrow });
+    if (info.kind == .method or info.kind == .getter or info.kind == .field or info.kind == .auto_accessor) {
+        const get_key = try s3StrLit(arena, alloc, "get");
+        const t2 = try makeIdent(arena, "target");
+        const mem = try s3Member(arena, t2, name_expr, true);
+        const get_arrow = try s3Arrow(arena, alloc, &.{"target"}, mem);
+        try pairs.append(alloc, .{ get_key, get_arrow });
+    }
+    if (info.kind == .setter or info.kind == .field or info.kind == .auto_accessor) {
+        const set_key = try s3StrLit(arena, alloc, "set");
+        const t3 = try makeIdent(arena, "target");
+        const value_id = try makeIdent(arena, "value");
+        const mem = try s3Member(arena, t3, name_expr, true);
+        const assign = try arena.push(.{ .assign_expr = .{ .op = .eq, .left = mem, .right = value_id, .span = ZERO_SPAN } });
+        const stmt = try s3ExprStmt(arena, assign);
+        const blk = try arena.push(.{ .block = .{ .body = try alloc.dupe(NodeId, &.{stmt}), .span = ZERO_SPAN } });
+        const set_arrow = try s3Arrow(arena, alloc, &.{ "target", "value" }, blk);
+        try pairs.append(alloc, .{ set_key, set_arrow });
+    }
+    return s3Object(arena, alloc, pairs.items);
+}
+
+fn s3RunInitializersStmt(arena: *ast.Arena, alloc: std.mem.Allocator, extra_name: []const u8) !NodeId {
+    const callee = try makeIdent(arena, "__runInitializers");
+    const this_id = try makeIdent(arena, "this");
+    const extra_id = try makeIdent(arena, extra_name);
+    const call = try s3Call(arena, alloc, callee, &.{ this_id, extra_id });
+    return s3ExprStmt(arena, call);
+}
+
+fn s3InjectCtor(arena: *ast.Arena, alloc: std.mem.Allocator, body_owner: *[]ast.ClassMember, extra_name: []const u8, is_derived: bool) !void {
+    const run_stmt = try s3RunInitializersStmt(arena, alloc, extra_name);
+    for (body_owner.*) |*m| {
+        if (m.kind != .constructor) continue;
+        const v = m.value orelse continue;
+        if (arena.get(v).* != .fn_expr) continue;
+        const body_node = arena.get(v).fn_expr.body;
+        if (arena.get(body_node).* != .block) continue;
+        const old = arena.get(body_node).block.body;
+        var insert_at: usize = 0;
+        if (is_derived and old.len > 0 and arena.get(old[0]).* == .expr_stmt) {
+            const e = arena.get(old[0]).expr_stmt.expr;
+            if (arena.get(e).* == .call_expr) {
+                const callee = arena.get(e).call_expr.callee;
+                if (arena.get(callee).* == .ident and std.mem.eql(u8, arena.get(callee).ident.name, "super")) insert_at = 1;
+            }
+        }
+        const new_body = try alloc.alloc(NodeId, old.len + 1);
+        for (old[0..insert_at], 0..) |s, i| new_body[i] = s;
+        new_body[insert_at] = run_stmt;
+        for (old[insert_at..], 0..) |s, i| new_body[insert_at + 1 + i] = s;
+        arena.getMut(body_node).block.body = new_body;
+        return;
+    }
+    // Synthesize a constructor.
+    const fn_p = try alloc.create(ast.FnExpr);
+    var stmts = std.ArrayListUnmanaged(NodeId).empty;
+    defer stmts.deinit(alloc);
+    var param_ids = std.ArrayListUnmanaged(NodeId).empty;
+    defer param_ids.deinit(alloc);
+    if (is_derived) {
+        const args_id = try makeIdent(arena, "args");
+        const rest_id = try arena.push(.{ .rest_elem = .{ .argument = args_id, .span = ZERO_SPAN } });
+        try param_ids.append(alloc, rest_id);
+        const super_id = try makeIdent(arena, "super");
+        const spread_arg = try alloc.alloc(ast.Argument, 1);
+        spread_arg[0] = .{ .expr = args_id, .spread = true };
+        const super_call = try arena.push(.{ .call_expr = .{ .callee = super_id, .type_args = &.{}, .args = spread_arg, .optional = false, .span = ZERO_SPAN } });
+        try stmts.append(alloc, try s3ExprStmt(arena, super_call));
+    }
+    try stmts.append(alloc, run_stmt);
+    const blk = try arena.push(.{ .block = .{ .body = try stmts.toOwnedSlice(alloc), .span = ZERO_SPAN } });
+    const nulls = try alloc.alloc(?NodeId, param_ids.items.len);
+    for (nulls) |*x| x.* = null;
+    fn_p.* = .{
+        .id = null,
+        .type_params = &.{},
+        .params = try param_ids.toOwnedSlice(alloc),
+        .param_decorators = &.{},
+        .param_types = nulls,
+        .param_defaults = &.{},
+        .param_access = &.{},
+        .param_readonly = &.{},
+        .body = blk,
+        .return_type = null,
+        .is_async = false,
+        .is_generator = false,
+        .span = ZERO_SPAN,
+    };
+    const fn_id = try arena.push(.{ .fn_expr = fn_p });
+    const key_id = try makeIdent(arena, "constructor");
+    const new_members = try alloc.alloc(ast.ClassMember, body_owner.*.len + 1);
+    for (body_owner.*, 0..) |mm, i| new_members[i] = mm;
+    new_members[new_members.len - 1] = .{
+        .kind = .constructor,
+        .key = key_id,
+        .value = fn_id,
+        .type_ann = null,
+        .is_declare = false,
+        .is_static = false,
+        .is_computed = false,
+        .accessibility = null,
+        .is_abstract = false,
+        .is_readonly = false,
+        .decorators = &.{},
+        .span = ZERO_SPAN,
+    };
+    body_owner.* = new_members;
+}
+
+const S3FieldInit = struct {
+    member_info_idx: usize,
+    init_var_name: []const u8,
+    static_acc_var: ?[]const u8 = null,
+    orig_init: ?NodeId = null,
+    is_static: bool = false,
+    is_accessor: bool = false,
+};
+
+fn s3VoidZero(arena: *ast.Arena) !NodeId {
+    const zero_lit = try arena.push(.{ .num_lit = .{ .raw = "0", .span = ZERO_SPAN } });
+    return arena.push(.{ .unary_expr = .{ .op = .void, .prefix = true, .argument = zero_lit, .span = ZERO_SPAN } });
+}
+
+fn s3RunInitExpr(arena: *ast.Arena, alloc: std.mem.Allocator, receiver: NodeId, init_var_name: []const u8, orig_init: ?NodeId) !NodeId {
+    const callee = try makeIdent(arena, "__runInitializers");
+    const init_id = try makeIdent(arena, init_var_name);
+    const val = orig_init orelse try s3VoidZero(arena);
+    return s3Call(arena, alloc, callee, &.{ receiver, init_id, val });
+}
+
+fn s3MakeGetterSetterFn(arena: *ast.Arena, alloc: std.mem.Allocator, is_setter: bool, storage_expr: NodeId) !NodeId {
+    var stmts = std.ArrayListUnmanaged(NodeId).empty;
+    var params = std.ArrayListUnmanaged(NodeId).empty;
+    if (is_setter) {
+        const val_id = try makeIdent(arena, "value");
+        try params.append(alloc, val_id);
+        const assign = try arena.push(.{ .assign_expr = .{ .op = .eq, .left = storage_expr, .right = val_id, .span = ZERO_SPAN } });
+        try stmts.append(alloc, try s3ExprStmt(arena, assign));
+    } else {
+        try stmts.append(alloc, try arena.push(.{ .return_stmt = .{ .argument = storage_expr, .span = ZERO_SPAN } }));
+    }
+    const blk = try arena.push(.{ .block = .{ .body = try stmts.toOwnedSlice(alloc), .span = ZERO_SPAN } });
+    const param_slice = try params.toOwnedSlice(alloc);
+    const nulls = try alloc.alloc(?NodeId, param_slice.len);
+    for (nulls) |*x| x.* = null;
+    const fn_p = try alloc.create(ast.FnExpr);
+    fn_p.* = .{
+        .id = null,
+        .type_params = &.{},
+        .params = param_slice,
+        .param_decorators = &.{},
+        .param_types = nulls,
+        .param_defaults = &.{},
+        .param_access = &.{},
+        .param_readonly = &.{},
+        .body = blk,
+        .return_type = null,
+        .is_async = false,
+        .is_generator = false,
+        .span = ZERO_SPAN,
+    };
+    return arena.push(.{ .fn_expr = fn_p });
+}
+
+/// Rewrite decorated fields and auto_accessors in a Stage 3 class body:
+/// - Strips all member decorators.
+/// - Instance decorated fields: `x = __runInitializers(this, _fieldInit_C_i, init);`
+/// - Static decorated fields: `static s;` (init deferred until after __esDecorate).
+/// - Instance decorated auto_accessors: `#_acc_i = __runInitializers(this, ...); get x()...; set x(v)...;`
+/// - Static decorated auto_accessors: `static get x() { return _staticAcc_C_i; } static set x(v) { _staticAcc_C_i = v; }`
+fn s3RewriteMembers(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    body_owner: *[]ast.ClassMember,
+    class_name: []const u8,
+    field_inits: *std.ArrayListUnmanaged(S3FieldInit),
+) !void {
+    var new_members = std.ArrayListUnmanaged(ast.ClassMember).empty;
+    var info_idx: usize = 0;
+
+    for (body_owner.*) |orig_m| {
+        var m = orig_m;
+        const had_decs = m.decorators.len > 0;
+        m.decorators = &.{};
+
+        if (!had_decs) {
+            try new_members.append(alloc, m);
+            continue;
+        }
+
+        const this_idx = info_idx;
+        info_idx += 1;
+
+        if (m.kind == .field) {
+            const init_var = try std.fmt.allocPrint(alloc, "_fieldInit_{s}_{d}", .{ class_name, this_idx });
+            try field_inits.append(alloc, .{
+                .member_info_idx = this_idx,
+                .init_var_name = init_var,
+                .orig_init = m.value,
+                .is_static = m.is_static,
+                .is_accessor = false,
+            });
+            if (m.is_static) {
+                m.value = null;
+            } else {
+                const this_id = try makeIdent(arena, "this");
+                m.value = try s3RunInitExpr(arena, alloc, this_id, init_var, m.value);
+            }
+            try new_members.append(alloc, m);
+            continue;
+        }
+
+        if (m.kind == .auto_accessor) {
+            const init_var = try std.fmt.allocPrint(alloc, "_fieldInit_{s}_{d}", .{ class_name, this_idx });
+            if (m.is_static) {
+                const acc_var = try std.fmt.allocPrint(alloc, "_staticAcc_{s}_{d}", .{ class_name, this_idx });
+                try field_inits.append(alloc, .{
+                    .member_info_idx = this_idx,
+                    .init_var_name = init_var,
+                    .static_acc_var = acc_var,
+                    .orig_init = m.value,
+                    .is_static = true,
+                    .is_accessor = true,
+                });
+                const get_storage = try makeIdent(arena, acc_var);
+                const set_storage = try makeIdent(arena, acc_var);
+                const getter_fn = try s3MakeGetterSetterFn(arena, alloc, false, get_storage);
+                const setter_fn = try s3MakeGetterSetterFn(arena, alloc, true, set_storage);
+                var gm = m;
+                gm.kind = .getter;
+                gm.value = getter_fn;
+                var sm = m;
+                sm.kind = .setter;
+                sm.value = setter_fn;
+                try new_members.append(alloc, gm);
+                try new_members.append(alloc, sm);
+            } else {
+                try field_inits.append(alloc, .{
+                    .member_info_idx = this_idx,
+                    .init_var_name = init_var,
+                    .orig_init = m.value,
+                    .is_static = false,
+                    .is_accessor = true,
+                });
+                const priv_name = try std.fmt.allocPrint(alloc, "#_acc_{d}", .{this_idx});
+                const priv_key = try makeIdent(arena, priv_name);
+                const this_id = try makeIdent(arena, "this");
+                const init_expr = try s3RunInitExpr(arena, alloc, this_id, init_var, m.value);
+                try new_members.append(alloc, .{
+                    .kind = .field,
+                    .key = priv_key,
+                    .value = init_expr,
+                    .type_ann = null,
+                    .is_declare = false,
+                    .is_static = false,
+                    .is_computed = false,
+                    .accessibility = null,
+                    .is_abstract = false,
+                    .is_readonly = false,
+                    .decorators = &.{},
+                    .span = m.span,
+                });
+                const get_storage = try s3Member(arena, try makeIdent(arena, "this"), try makeIdent(arena, priv_name), false);
+                const set_storage = try s3Member(arena, try makeIdent(arena, "this"), try makeIdent(arena, priv_name), false);
+                const getter_fn = try s3MakeGetterSetterFn(arena, alloc, false, get_storage);
+                const setter_fn = try s3MakeGetterSetterFn(arena, alloc, true, set_storage);
+                var gm = m;
+                gm.kind = .getter;
+                gm.value = getter_fn;
+                var sm = m;
+                sm.kind = .setter;
+                sm.value = setter_fn;
+                try new_members.append(alloc, gm);
+                try new_members.append(alloc, sm);
+            }
+            continue;
+        }
+
+        try new_members.append(alloc, m);
+    }
+
+    body_owner.* = try new_members.toOwnedSlice(alloc);
+}
+
+fn s3FindFieldInit(field_inits: []const S3FieldInit, info_idx: usize) ?S3FieldInit {
+    for (field_inits) |fi| {
+        if (fi.member_info_idx == info_idx) return fi;
+    }
+    return null;
+}
+
+fn emitStage3Calls(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    class_name_id: NodeId,
+    class_name: []const u8,
+    member_infos: []const MemberInfo,
+    field_inits: []const S3FieldInit,
+    saved_class_decs: []const NodeId,
+    out: *std.ArrayListUnmanaged(NodeId),
+) !void {
+    const meta_name = try std.fmt.allocPrint(alloc, "_metadata_{s}", .{class_name});
+    const inst_extra = try std.fmt.allocPrint(alloc, "_instanceExtraInitializers_{s}", .{class_name});
+    const stat_extra = try std.fmt.allocPrint(alloc, "_staticExtraInitializers_{s}", .{class_name});
+    const class_extra = try std.fmt.allocPrint(alloc, "_classExtraInitializers_{s}", .{class_name});
+
+    var has_inst = false;
+    var has_stat = false;
+    for (member_infos) |info| {
+        if (info.decorators.len == 0) continue;
+        if (info.is_static) {
+            has_stat = true;
+        } else {
+            has_inst = true;
+        }
+    }
+
+    for (field_inits) |fi| {
+        const empty_arr = try arena.push(.{ .array_expr = .{ .elements = &.{}, .span = ZERO_SPAN } });
+        try out.append(alloc, try makeVarDecl(arena, alloc, fi.init_var_name, empty_arr));
+        if (fi.static_acc_var) |acc_var| {
+            const void0 = try s3VoidZero(arena);
+            try out.append(alloc, try makeVarDecl(arena, alloc, acc_var, void0));
+        }
+    }
+    if (has_inst) {
+        const empty_arr = try arena.push(.{ .array_expr = .{ .elements = &.{}, .span = ZERO_SPAN } });
+        try out.append(alloc, try makeVarDecl(arena, alloc, inst_extra, empty_arr));
+    }
+    if (has_stat) {
+        const empty_arr = try arena.push(.{ .array_expr = .{ .elements = &.{}, .span = ZERO_SPAN } });
+        try out.append(alloc, try makeVarDecl(arena, alloc, stat_extra, empty_arr));
+    }
+    if (saved_class_decs.len > 0) {
+        const empty_arr = try arena.push(.{ .array_expr = .{ .elements = &.{}, .span = ZERO_SPAN } });
+        try out.append(alloc, try makeVarDecl(arena, alloc, class_extra, empty_arr));
+    }
+
+    // var _metadata_X = typeof Symbol === "function" && Symbol.metadata ? Object.create(null) : void 0;
+    {
+        const sym1 = try makeIdent(arena, "Symbol");
+        const typeof_expr = try arena.push(.{ .unary_expr = .{ .op = .typeof, .prefix = true, .argument = sym1, .span = ZERO_SPAN } });
+        const fn_str = try s3StrLit(arena, alloc, "function");
+        const eq_expr = try arena.push(.{ .binary_expr = .{ .op = .eq3, .left = typeof_expr, .right = fn_str, .span = ZERO_SPAN } });
+        const sym2 = try makeIdent(arena, "Symbol");
+        const meta_prop = try makeIdent(arena, "metadata");
+        const sym_meta = try s3Member(arena, sym2, meta_prop, false);
+        const cond = try arena.push(.{ .binary_expr = .{ .op = .amp2, .left = eq_expr, .right = sym_meta, .span = ZERO_SPAN } });
+        const obj_id = try makeIdent(arena, "Object");
+        const create_id = try makeIdent(arena, "create");
+        const create_mem = try s3Member(arena, obj_id, create_id, false);
+        const null_lit = try s3Null(arena);
+        const create_call = try s3Call(arena, alloc, create_mem, &.{null_lit});
+        const void_expr = try s3VoidZero(arena);
+        const cond_expr = try arena.push(.{ .cond_expr = .{ .cond = cond, .consequent = create_call, .alternate = void_expr, .span = ZERO_SPAN } });
+        try out.append(alloc, try makeVarDecl(arena, alloc, meta_name, cond_expr));
+    }
+
+    // Stage 3 order: static non-fields, instance non-fields, static fields, instance fields.
+    for ([_]bool{ false, true }) |want_field| {
+        for ([_]bool{ true, false }) |want_static| {
+            for (member_infos, 0..) |info, info_idx| {
+                if (info.decorators.len == 0 or info.is_static != want_static) continue;
+                const is_field = info.kind == .field;
+                if (is_field != want_field) continue;
+                const kind_name: []const u8 = switch (info.kind) {
+                    .getter => "getter",
+                    .setter => "setter",
+                    .field => "field",
+                    .auto_accessor => "accessor",
+                    else => "method",
+                };
+                const name_expr = try s3NameExpr(arena, alloc, info);
+                const access = try s3Access(arena, alloc, info, name_expr);
+                const callee = try makeIdent(arena, "__esDecorate");
+                const decs_arr = try s3Array(arena, alloc, info.decorators);
+                const meta_id = try makeIdent(arena, meta_name);
+                const kind_key = try s3StrLit(arena, alloc, "kind");
+                const kind_val = try s3StrLit(arena, alloc, kind_name);
+                const name_key = try s3StrLit(arena, alloc, "name");
+                const static_key = try s3StrLit(arena, alloc, "static");
+                const static_val = try arena.push(.{ .bool_lit = .{ .value = info.is_static, .span = ZERO_SPAN } });
+                const priv_key = try s3StrLit(arena, alloc, "private");
+                const priv_val = try arena.push(.{ .bool_lit = .{ .value = false, .span = ZERO_SPAN } });
+                const access_key = try s3StrLit(arena, alloc, "access");
+                const meta_key = try s3StrLit(arena, alloc, "metadata");
+                const ctx = try s3Object(arena, alloc, &.{
+                    .{ kind_key, kind_val },
+                    .{ name_key, name_expr },
+                    .{ static_key, static_val },
+                    .{ priv_key, priv_val },
+                    .{ access_key, access },
+                    .{ meta_key, meta_id },
+                });
+                const ctor_arg = if (is_field) try s3Null(arena) else class_name_id;
+                const desc_arg = try s3Null(arena);
+                const init_arg = if (s3FindFieldInit(field_inits, info_idx)) |fi|
+                    try makeIdent(arena, fi.init_var_name)
+                else
+                    try s3Null(arena);
+                const extra_id = try makeIdent(arena, if (info.is_static) stat_extra else inst_extra);
+                const call = try s3Call(arena, alloc, callee, &.{ ctor_arg, desc_arg, decs_arr, ctx, init_arg, extra_id });
+                try out.append(alloc, try s3ExprStmt(arena, call));
+            }
+        }
+    }
+
+    // if (_metadata_X) Object.defineProperty(C, Symbol.metadata, {...});
+    {
+        const meta_id2 = try makeIdent(arena, meta_name);
+        const obj_id = try makeIdent(arena, "Object");
+        const def_id = try makeIdent(arena, "defineProperty");
+        const def_mem = try s3Member(arena, obj_id, def_id, false);
+        const sym_id = try makeIdent(arena, "Symbol");
+        const meta_prop2 = try makeIdent(arena, "metadata");
+        const sym_meta = try s3Member(arena, sym_id, meta_prop2, false);
+        const t_key = try s3StrLit(arena, alloc, "enumerable");
+        const t_val = try arena.push(.{ .bool_lit = .{ .value = true, .span = ZERO_SPAN } });
+        const c_key = try s3StrLit(arena, alloc, "configurable");
+        const w_key = try s3StrLit(arena, alloc, "writable");
+        const v_key = try s3StrLit(arena, alloc, "value");
+        const meta_id3 = try makeIdent(arena, meta_name);
+        const opts = try s3Object(arena, alloc, &.{
+            .{ t_key, t_val },
+            .{ c_key, t_val },
+            .{ w_key, t_val },
+            .{ v_key, meta_id3 },
+        });
+        const call = try s3Call(arena, alloc, def_mem, &.{ class_name_id, sym_meta, opts });
+        const stmt = try s3ExprStmt(arena, call);
+        const if_node = try arena.push(.{ .if_stmt = .{ .cond = meta_id2, .consequent = stmt, .alternate = null, .span = ZERO_SPAN } });
+        try out.append(alloc, if_node);
+    }
+
+    // Initialize static decorated fields and static decorated auto-accessors.
+    for (field_inits) |fi| {
+        if (!fi.is_static) continue;
+        const init_call = try s3RunInitExpr(arena, alloc, class_name_id, fi.init_var_name, fi.orig_init);
+        if (fi.static_acc_var) |acc_var| {
+            const target = try makeIdent(arena, acc_var);
+            const assign = try arena.push(.{ .assign_expr = .{ .op = .eq, .left = target, .right = init_call, .span = ZERO_SPAN } });
+            try out.append(alloc, try s3ExprStmt(arena, assign));
+        } else {
+            const info = member_infos[fi.member_info_idx];
+            const name_expr = try s3NameExpr(arena, alloc, info);
+            const target = try s3Member(arena, class_name_id, name_expr, true);
+            const assign = try arena.push(.{ .assign_expr = .{ .op = .eq, .left = target, .right = init_call, .span = ZERO_SPAN } });
+            try out.append(alloc, try s3ExprStmt(arena, assign));
+        }
+    }
+
+    if (has_stat) {
+        const callee = try makeIdent(arena, "__runInitializers");
+        const extra_id = try makeIdent(arena, stat_extra);
+        const call = try s3Call(arena, alloc, callee, &.{ class_name_id, extra_id });
+        try out.append(alloc, try s3ExprStmt(arena, call));
+    }
+
+    if (saved_class_decs.len > 0) {
+        const callee = try makeIdent(arena, "__esDecorate");
+        const desc_name = try std.fmt.allocPrint(alloc, "_classDescriptor_{s}", .{class_name});
+        const value_key = try s3StrLit(arena, alloc, "value");
+        const desc_obj = try s3Object(arena, alloc, &.{.{ value_key, class_name_id }});
+        try out.append(alloc, try makeVarDecl(arena, alloc, desc_name, desc_obj));
+        const kind_key = try s3StrLit(arena, alloc, "kind");
+        const kind_val = try s3StrLit(arena, alloc, "class");
+        const name_key = try s3StrLit(arena, alloc, "name");
+        const name_val = try s3StrLit(arena, alloc, class_name);
+        const meta_key = try s3StrLit(arena, alloc, "metadata");
+        const meta_id = try makeIdent(arena, meta_name);
+        const ctx = try s3Object(arena, alloc, &.{
+            .{ kind_key, kind_val },
+            .{ name_key, name_val },
+            .{ meta_key, meta_id },
+        });
+        const decs_arr = try s3Array(arena, alloc, saved_class_decs);
+        const null1 = try s3Null(arena);
+        const null2 = try s3Null(arena);
+        const extra_id = try makeIdent(arena, class_extra);
+        const desc_id = try makeIdent(arena, desc_name);
+        const call = try s3Call(arena, alloc, callee, &.{ null1, desc_id, decs_arr, ctx, null2, extra_id });
+        try out.append(alloc, try s3ExprStmt(arena, call));
+        const new_val = try s3Member(arena, desc_id, try makeIdent(arena, "value"), false);
+        const assign = try arena.push(.{ .assign_expr = .{ .op = .eq, .left = class_name_id, .right = new_val, .span = ZERO_SPAN } });
+        try out.append(alloc, try s3ExprStmt(arena, assign));
+        const run_callee = try makeIdent(arena, "__runInitializers");
+        const run_extra = try makeIdent(arena, class_extra);
+        const run_call = try s3Call(arena, alloc, run_callee, &.{ class_name_id, run_extra });
+        try out.append(alloc, try s3ExprStmt(arena, run_call));
+    }
+
+    if (cfg.stage3_needed) |p| p.* = true;
+}
+
+fn handleStage3ClassDecl(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    stmt_id: NodeId,
+    class_node_id: NodeId,
+    class: *const ast.ClassDecl,
+    is_default_export: bool,
+    out: *std.ArrayListUnmanaged(NodeId),
+) !bool {
+    if (!classHasDecoratorsOrMembersWithDecorators(arena, class)) return false;
+    if (!s3Eligible(arena, class.body)) return false;
+
+    const is_anon_default = class.id == null and is_default_export;
+    if (class.id == null and !is_anon_default) return false;
+
+    const class_name_id = class.id orelse try makeIdent(arena, "_default");
+    const class_name = arena.get(class_name_id).ident.name;
+
+    var member_infos = try captureMemberInfos(arena, alloc, class);
+    defer member_infos.deinit(alloc);
+    const saved_class_decs = class.decorators;
+
+    var field_inits = std.ArrayListUnmanaged(S3FieldInit).empty;
+    defer field_inits.deinit(alloc);
+
+    {
+        const node = arena.getMut(class_node_id);
+        node.class_decl.decorators = &.{};
+        if (is_anon_default) node.class_decl.id = class_name_id;
+        try s3RewriteMembers(arena, alloc, &node.class_decl.body, class_name, &field_inits);
+    }
+
+    var has_inst = false;
+    for (member_infos.items) |info| {
+        if (info.decorators.len > 0 and !info.is_static) has_inst = true;
+    }
+    if (has_inst) {
+        const extra_name = try std.fmt.allocPrint(alloc, "_instanceExtraInitializers_{s}", .{class_name});
+        try s3InjectCtor(arena, alloc, &arena.getMut(class_node_id).class_decl.body, extra_name, class.super_class != null);
+    }
+
+    if (is_anon_default) {
+        // `export default @Dec class {}` -> `class _default {} ... export default _default;`
+        try out.append(alloc, class_node_id);
+        try emitStage3Calls(arena, alloc, cfg, class_name_id, class_name, member_infos.items, field_inits.items, saved_class_decs, out);
+        const ref = try makeIdent(arena, class_name);
+        const exp = try arena.push(.{ .export_decl = .{ .kind = .{ .default_expr = ref }, .span = ZERO_SPAN } });
+        try out.append(alloc, exp);
+    } else {
+        try out.append(alloc, stmt_id);
+        try emitStage3Calls(arena, alloc, cfg, class_name_id, class_name, member_infos.items, field_inits.items, saved_class_decs, out);
+    }
+    return true;
+}
+
+fn handleStage3VarClassExpr(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    append_id: NodeId,
+    var_stmt_id: NodeId,
+    out: *std.ArrayListUnmanaged(NodeId),
+) !bool {
+    const vd = arena.get(var_stmt_id).var_decl;
+    if (vd.kind == .using or vd.declarators.len != 1) return false;
+    const d = vd.declarators[0];
+    const init_id = d.init orelse return false;
+    if (arena.get(init_id).* != .class_expr) return false;
+    if (arena.get(d.id).* != .ident) return false;
+    const cx = arena.get(init_id).class_expr;
+    if (!s3Eligible(arena, cx.body)) return false;
+    var any_decs = cx.decorators.len > 0;
+    for (cx.body) |m| {
+        if (m.decorators.len > 0) any_decs = true;
+    }
+    if (!any_decs) return false;
+
+    const shim = ast.ClassDecl{
+        .id = cx.id,
+        .type_params = cx.type_params,
+        .super_class = cx.super_class,
+        .body = cx.body,
+        .decorators = try alloc.dupe(NodeId, cx.decorators),
+        .span = cx.span,
+    };
+    var member_infos = try captureMemberInfos(arena, alloc, &shim);
+    defer member_infos.deinit(alloc);
+    const saved_class_decs = shim.decorators;
+    const class_name = arena.get(d.id).ident.name;
+
+    var field_inits = std.ArrayListUnmanaged(S3FieldInit).empty;
+    defer field_inits.deinit(alloc);
+
+    {
+        const node = arena.getMut(init_id);
+        node.class_expr.decorators = &.{};
+        try s3RewriteMembers(arena, alloc, &node.class_expr.body, class_name, &field_inits);
+    }
+    if (saved_class_decs.len > 0 and arena.get(var_stmt_id).var_decl.kind == .@"const") {
+        arena.getMut(var_stmt_id).var_decl.kind = .let;
+    }
+    var has_inst = false;
+    for (member_infos.items) |info| {
+        if (info.decorators.len > 0 and !info.is_static) has_inst = true;
+    }
+    if (has_inst) {
+        const extra_name = try std.fmt.allocPrint(alloc, "_instanceExtraInitializers_{s}", .{class_name});
+        try s3InjectCtor(arena, alloc, &arena.getMut(init_id).class_expr.body, extra_name, cx.super_class != null);
+    }
+    try out.append(alloc, append_id);
+    try emitStage3Calls(arena, alloc, cfg, d.id, class_name, member_infos.items, field_inits.items, saved_class_decs, out);
+    return true;
+}
+
+fn transformStage3Body(
+    arena: *ast.Arena,
+    alloc: std.mem.Allocator,
+    cfg: DecoratorConfig,
+    body: []const NodeId,
+    needs_decorate_helper: *bool,
+    needs_metadata_helper: *bool,
+    needs_param_helper: *bool,
+) anyerror![]NodeId {
+    var out = std.ArrayListUnmanaged(NodeId).empty;
+    errdefer out.deinit(alloc);
+    for (body) |stmt_id| {
+        try transformNestedInStmt(arena, alloc, cfg, stmt_id, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+        const n = arena.get(stmt_id);
+
+        if (n.* == .export_decl) {
+            switch (n.export_decl.kind) {
+                .decl => |inner_id| {
+                    const inner = arena.get(inner_id);
+                    if (inner.* == .class_decl) {
+                        if (try handleStage3ClassDecl(arena, alloc, cfg, stmt_id, inner_id, inner.class_decl, false, &out)) continue;
+                    } else if (inner.* == .var_decl) {
+                        if (try handleStage3VarClassExpr(arena, alloc, cfg, stmt_id, inner_id, &out)) continue;
+                    }
+                },
+                .default_decl => |inner_id| {
+                    const inner = arena.get(inner_id);
+                    if (inner.* == .class_decl) {
+                        if (try handleStage3ClassDecl(arena, alloc, cfg, stmt_id, inner_id, inner.class_decl, true, &out)) continue;
+                    }
+                },
+                else => {},
+            }
+        }
+
+        if (n.* == .var_decl) {
+            if (try handleStage3VarClassExpr(arena, alloc, cfg, stmt_id, stmt_id, &out)) continue;
+        }
+
+        if (n.* == .class_decl) {
+            if (try handleStage3ClassDecl(arena, alloc, cfg, stmt_id, stmt_id, n.class_decl, false, &out)) continue;
+        }
+
+        try out.append(alloc, stmt_id);
+    }
+    return out.toOwnedSlice(alloc);
 }
 
 fn classExprNeedsLowering(arena: *ast.Arena, c: *const ast.ClassExpr) bool {

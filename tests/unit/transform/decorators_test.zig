@@ -70,8 +70,9 @@ test "stage 3 mode does not inject legacy helpers" {
     defer alloc.free(out);
 
     try testing.expect(std.mem.indexOf(u8, out, "var __decorate") == null);
-    try testing.expect(std.mem.indexOf(u8, out, "__esDecorate") == null);
-    try testing.expect(std.mem.indexOf(u8, out, "__runInitializers") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "__esDecorate") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "var __esDecorate") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
 }
 
 test "stage 3 mode keeps the class declaration without rewriting it" {
@@ -139,7 +140,59 @@ test "stage 3 preserve mode keeps decorator syntax" {
     const out = try stage3AndRender("@Dec class Foo { @Log method() {} }", alloc);
     defer alloc.free(out);
 
-    try testing.expect(std.mem.indexOf(u8, out, "@Dec") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "@Log") != null);
+    // Lowered via __esDecorate (no legacy __decorate helper).
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "@Log") == null);
     try testing.expect(std.mem.indexOf(u8, out, "class Foo") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "__esDecorate") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"kind\": \"class\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"kind\": \"method\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"name\": \"method\"") != null);
+}
+
+test "stage 3 decorated field lowers via __esDecorate and __runInitializers" {
+    const alloc = testing.allocator;
+    const out = try stage3AndRender("class Foo { @Dec field = 1; @Dec static s = 2; }", alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "__esDecorate") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"kind\": \"field\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "__runInitializers(this, _fieldInit_Foo_0, 1)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "Foo[\"s\"] = __runInitializers(Foo, _fieldInit_Foo_1, 2)") != null);
+}
+
+test "stage 3 decorated auto-accessor lowers to backing storage + getter/setter" {
+    const alloc = testing.allocator;
+    const out = try stage3AndRender("class Foo { @Dec accessor x = 10; @Dec static accessor y = 20; }", alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "accessor ") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"kind\": \"accessor\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "#_acc_0 = __runInitializers(this, _fieldInit_Foo_0, 10)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "get x()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "set x(value)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_staticAcc_Foo_1 = __runInitializers(Foo, _fieldInit_Foo_1, 20)") != null);
+}
+
+test "stage 3 anonymous export default class lowers cleanly" {
+    const alloc = testing.allocator;
+    const out = try stage3AndRender("@Dec export default class { @Log m() {} }", alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "@Log") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "class _default") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "export default _default;") != null);
+}
+
+test "stage 3 leaves undecorated classes untouched" {
+    const alloc = testing.allocator;
+    const out = try stage3AndRender("class Plain { m() {} }", alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "__esDecorate") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "_metadata_") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "class Plain") != null);
 }
