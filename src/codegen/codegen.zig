@@ -577,7 +577,7 @@ pub const Codegen = struct {
         try self.w(";");
     }
 
-    fn genFnDecl(self: *Codegen, f: ast.FnDecl) !void {
+    fn genFnDecl(self: *Codegen, f: *const ast.FnDecl) !void {
         if (f.is_async) try self.w("async ");
         try self.w("function");
         if (f.is_generator) try self.wb('*');
@@ -1483,7 +1483,7 @@ pub const Codegen = struct {
         if (wrap) try self.w(")");
     }
 
-    fn genArrow(self: *Codegen, f: ast.ArrowFn) !void {
+    fn genArrow(self: *Codegen, f: *const ast.ArrowFn) !void {
         if (f.is_async) try self.w("async ");
         const single_needs_parens = f.params.len == 1 and ((f.param_defaults.len > 0 and f.param_defaults[0] != null) or switch (self.arena.get(f.params[0]).*) {
             .object_pat, .array_pat, .assign_pat, .assign_expr, .rest_elem, .object_expr, .array_expr => true,
@@ -1520,7 +1520,7 @@ pub const Codegen = struct {
         }
     }
 
-    fn genFnExpr(self: *Codegen, f: ast.FnExpr) !void {
+    fn genFnExpr(self: *Codegen, f: *const ast.FnExpr) !void {
         if (f.is_async) try self.w("async ");
         try self.w("function");
         if (f.is_generator) try self.wb('*');
@@ -1543,7 +1543,7 @@ pub const Codegen = struct {
         try self.gen(f.body);
     }
 
-    fn hasConstructorPropertyAssignments(f: ast.FnExpr) bool {
+    fn hasConstructorPropertyAssignments(f: *const ast.FnExpr) bool {
         for (f.param_access, 0..) |access, i| {
             if (access != null) return true;
             if (i < f.param_readonly.len and f.param_readonly[i]) return true;

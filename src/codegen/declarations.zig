@@ -292,7 +292,7 @@ pub const DeclarationGen = struct {
         try self.w("}");
     }
 
-    fn genFunctionDecl(self: *DeclarationGen, f: ast.FnDecl) !void {
+    fn genFunctionDecl(self: *DeclarationGen, f: *const ast.FnDecl) !void {
         if (f.is_async) try self.w("async ");
         try self.w("function");
         if (f.is_generator) try self.wb('*');

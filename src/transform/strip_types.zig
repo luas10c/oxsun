@@ -71,7 +71,7 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                 // after this loop in lowerUsingBodies: it restructures
                 // statement bodies, which a flat node scan cannot do.
             },
-            .fn_decl => |*f| {
+            .fn_decl => |f| {
                 if (f.is_declare) {
                     node.* = .{ .empty_stmt = .{ .span = f.span } };
                 }

@@ -100,6 +100,23 @@ pub const Parser = struct {
         self.await_ctx = saved.await_ctx;
         self.gen_ctx = saved.gen_ctx;
     }
+    // FnDecl/FnExpr/ArrowFn payloads are boxed (pointer in the union)
+    // to keep Node small; allocations come from the parser arena.
+    fn pushFnDecl(self: *Parser, v: @import("ast").FnDecl) !@import("ast").NodeId {
+        const p = try self.alloc.create(@import("ast").FnDecl);
+        p.* = v;
+        return self.arena.push(.{ .fn_decl = p });
+    }
+    fn pushFnExpr(self: *Parser, v: @import("ast").FnExpr) !@import("ast").NodeId {
+        const p = try self.alloc.create(@import("ast").FnExpr);
+        p.* = v;
+        return self.arena.push(.{ .fn_expr = p });
+    }
+    fn pushArrowFn(self: *Parser, v: @import("ast").ArrowFn) !@import("ast").NodeId {
+        const p = try self.alloc.create(@import("ast").ArrowFn);
+        p.* = v;
+        return self.arena.push(.{ .arrow_fn = p });
+    }
     /// Mirror of awaitIsOperator for `yield`: operator when the next
     /// token can start its operand (or `*` delegates inside a
     /// generator); an identifier reference otherwise, so `yield()` and
@@ -317,7 +334,7 @@ pub const Parser = struct {
             const node = self.arena.getMut(inner);
             switch (node.*) {
                 .var_decl => |*v| v.is_declare = true,
-                .fn_decl => |*f| f.is_declare = true,
+                .fn_decl => |f| f.is_declare = true,
                 .class_decl => |*c| c.is_declare = true,
                 else => {
                     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
@@ -494,7 +511,7 @@ pub const Parser = struct {
                     break :blk try self.parseBlock();
                 };
                 const sp2 = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-                return try self.arena.push(.{ .fn_decl = .{
+                return try self.pushFnDecl(.{
                     .id = id2,
                     .type_params = &.{},
                     .params = params2.ids,
@@ -509,7 +526,7 @@ pub const Parser = struct {
                     .is_generator = is_gen,
                     .is_declare = is_ambient2,
                     .span = sp2,
-                } });
+                });
             }
             // fallback: treat as expr stmt
             self.cur = lexer_mod.Token{ .kind = .ident, .raw = "async", .span = self.cur.span };
@@ -1143,7 +1160,7 @@ pub const Parser = struct {
             self.restoreFunctionCtx(saved_await_ctx);
             const sp = expr_span(self.arena, left);
             const params = try self.alloc.dupe(@import("ast").NodeId, &[_]@import("ast").NodeId{left});
-            return try self.arena.push(.{ .arrow_fn = .{ .type_params = &.{}, .params = params, .param_types = &.{}, .param_defaults = &.{}, .body = body, .is_async = false, .is_expr_body = self.arena.get(body).* != .block, .span = sp } });
+            return try self.pushArrowFn(.{ .type_params = &.{}, .params = params, .param_types = &.{}, .param_defaults = &.{}, .body = body, .is_async = false, .is_expr_body = self.arena.get(body).* != .block, .span = sp });
         }
         if (isAssignOp(self.cur.kind)) {
             const op = self.cur.kind;
@@ -1583,7 +1600,7 @@ pub const Parser = struct {
                     };
                     self.restoreFunctionCtx(saved_await_ctx);
                     const params = try self.alloc.dupe(@import("ast").NodeId, &.{param});
-                    return try self.arena.push(.{ .arrow_fn = .{
+                    return try self.pushArrowFn(.{
                         .type_params = &.{},
                         .params = params,
                         .param_types = &.{},
@@ -1592,7 +1609,7 @@ pub const Parser = struct {
                         .is_async = true,
                         .is_expr_body = self.arena.get(body).* != .block,
                         .span = sp0,
-                    } });
+                    });
                 }
                 // Not an arrow: leave the following tokens for parsePostfix,
                 // so `async(x)` remains a normal call expression.
@@ -1747,7 +1764,7 @@ pub const Parser = struct {
                 return err;
             };
             self.restoreFunctionCtx(saved_await_ctx);
-            return try self.arena.push(.{ .arrow_fn = .{
+            return try self.pushArrowFn(.{
                 .type_params = &.{},
                 .params = params,
                 .param_types = &.{},
@@ -1756,7 +1773,7 @@ pub const Parser = struct {
                 .is_async = is_async,
                 .is_expr_body = self.arena.get(body).* != .block,
                 .span = sp0,
-            } });
+            });
         }
 
         if (has_rest or items.items.len == 0) return error.ParseError;
@@ -1858,7 +1875,7 @@ pub const Parser = struct {
                     }
                     if (self.cur.kind != .lbrace) return error.ParseError;
                     const body = try self.parseBlock();
-                    break :blk try self.arena.push(.{ .fn_expr = .{
+                    break :blk try self.pushFnExpr(.{
                         .id = null,
                         .type_params = &.{},
                         .params = pp.ids,
@@ -1872,7 +1889,7 @@ pub const Parser = struct {
                         .is_async = is_async,
                         .is_generator = is_generator,
                         .span = sp,
-                    } });
+                    });
                 };
                 self.restoreFunctionCtx(saved_await_ctx);
                 try props.append(self.alloc, .{ .method = .{
@@ -2347,7 +2364,7 @@ pub const Parser = struct {
             break :blk try self.parseBlock();
         };
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-        return try self.arena.push(.{ .fn_decl = .{
+        return try self.pushFnDecl(.{
             .id = id,
             .type_params = &.{},
             .params = params.ids,
@@ -2362,7 +2379,7 @@ pub const Parser = struct {
             .is_generator = is_generator,
             .is_declare = is_ambient,
             .span = sp,
-        } });
+        });
     }
     fn parseFunctionExpression(self: *Parser, is_async: bool, sp0: @import("ast").Span) anyerror!@import("ast").NodeId {
         var is_generator = false;
@@ -2384,7 +2401,7 @@ pub const Parser = struct {
             return_type = try self.parseTsType();
         }
         const body = try self.parseBlock();
-        return try self.arena.push(.{ .fn_expr = .{
+        return try self.pushFnExpr(.{
             .id = id,
             .type_params = &.{},
             .params = params.ids,
@@ -2398,7 +2415,7 @@ pub const Parser = struct {
             .is_async = is_async,
             .is_generator = is_generator,
             .span = sp0,
-        } });
+        });
     }
 
     fn parseClassDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
@@ -2848,7 +2865,7 @@ pub const Parser = struct {
                 }
                 if (self.cur.kind == .lbrace) {
                     const body = try self.parseBlock();
-                    value = try self.arena.push(.{ .fn_expr = .{
+                    value = try self.pushFnExpr(.{
                         .id = null,
                         .type_params = &.{},
                         .params = pp.ids,
@@ -2862,7 +2879,7 @@ pub const Parser = struct {
                         .is_async = is_async,
                         .is_generator = is_generator,
                         .span = self.arena.get(key).span(),
-                    } });
+                    });
                     if (!is_constructor and explicit_kind == null) kind = .method;
                 } else {
                     _ = self.eat(.semicolon);
