@@ -14,9 +14,9 @@
   "devDependencies": {
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "husky": "^9.1.7",
-    "neostaged": "^0.2.0"
+    "neostaged": "^0.3.2"
   },
   "license": "MIT"
 }
