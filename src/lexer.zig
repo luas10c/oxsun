@@ -430,7 +430,7 @@ pub const Lexer = struct {
         self.advance(); // eat '#'
         while (self.pos < self.src.len) {
             const ch = self.src[self.pos];
-            if (std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$') {
+            if (std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$' or ch > 127) {
                 self.pos += 1;
             } else if (ch == '\\' and self.scanUnicodeEscape()) {
                 continue;
@@ -650,7 +650,7 @@ pub const Lexer = struct {
             return self.readIdent();
         }
 
-        if (c == '#' and self.pos + 1 < self.src.len and (std.ascii.isAlphabetic(self.src[self.pos + 1]) or self.src[self.pos + 1] == '_' or self.src[self.pos + 1] == '\\')) {
+        if (c == '#' and self.pos + 1 < self.src.len and (std.ascii.isAlphabetic(self.src[self.pos + 1]) or self.src[self.pos + 1] == '_' or self.src[self.pos + 1] == '$' or self.src[self.pos + 1] == '\\' or self.src[self.pos + 1] > 127)) {
             return self.readPrivateName();
         }
 

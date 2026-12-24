@@ -984,6 +984,14 @@ test "jsx automatic dev runtime emits _jsxDEV with source location metadata" {
     try testing.expect(std.mem.indexOf(u8, out, "columnNumber:") != null);
 }
 
+test "private identifiers starting with $ or unicode parse cleanly" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class C { #$ = 1; #π() { return this.#$ + this.#\u{0061}; } }\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "#$ = 1;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "#π()") != null);
+}
+
 test "jsx expression containers use real AST parser for complex TS expressions" {
     const alloc = testing.allocator;
     var parsed = try util.parse(
