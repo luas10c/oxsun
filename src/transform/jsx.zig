@@ -62,7 +62,7 @@ pub fn transformJsx(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig,
                         needs_jsx = true;
                     }
                 }
-                const call = try buildJsxCall(arena, alloc, cfg, el, names);
+                const call = try buildJsxCall(arena, alloc, cfg, el.*, names);
                 arena.getMut(i).* = arena.get(call).*;
             },
             .jsx_fragment => |frag| {

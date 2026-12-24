@@ -168,9 +168,9 @@ pub fn transformEsmInterop(
                 }
             },
             .export_decl => |exp| {
-                const rewritten = try rewriteEsmInteropExport(arena, alloc, io, src_file, exp, mode, &scanner);
+                const rewritten = try rewriteEsmInteropExport(arena, alloc, io, src_file, exp.*, mode, &scanner);
                 if (rewritten) |stmts| {
-                    if (try exportUsesNodeInterop(arena, io, src_file, exp, mode, alloc, &scanner)) needs_node_interop_helpers = true;
+                    if (try exportUsesNodeInterop(arena, io, src_file, exp.*, mode, alloc, &scanner)) needs_node_interop_helpers = true;
                     try new_body.appendSlice(alloc, stmts);
                 } else {
                     try new_body.append(alloc, stmt_id);
@@ -497,14 +497,14 @@ fn rewriteNodeInteropExport(
                 try stmts.append(alloc, try buildConst(arena, alloc, pattern, pattern_init, exp.span));
             }
 
-            try stmts.append(alloc, try arena.push(.{ .export_decl = .{
+            try stmts.append(alloc, try arena.pushExportDecl(.{
                 .kind = .{ .named = .{
                     .specifiers = try out_specs.toOwnedSlice(alloc),
                     .source = null,
                     .is_type_only = false,
                 } },
                 .span = exp.span,
-            } }));
+            }));
 
             const owned = try stmts.toOwnedSlice(alloc);
             return owned;
@@ -523,14 +523,14 @@ fn rewriteNodeInteropExport(
 
                 var specs = try alloc.alloc(ast.ExportSpecifier, 1);
                 specs[0] = .{ .local = local, .exported = exported, .is_type_only = false, .span = exp.span };
-                try stmts.append(alloc, try arena.push(.{ .export_decl = .{
+                try stmts.append(alloc, try arena.pushExportDecl(.{
                     .kind = .{ .named = .{
                         .specifiers = specs,
                         .source = null,
                         .is_type_only = false,
                     } },
                     .span = exp.span,
-                } }));
+                }));
 
                 const owned = try stmts.toOwnedSlice(alloc);
                 return owned;
@@ -578,14 +578,14 @@ fn rewriteNodeInteropExport(
             const pattern = try arena.push(.{ .object_pat = .{ .props = pat_props, .rest = null, .span = exp.span } });
             var stmts = std.ArrayListUnmanaged(NodeId).empty;
             try stmts.append(alloc, try buildConst(arena, alloc, pattern, require_call, exp.span));
-            try stmts.append(alloc, try arena.push(.{ .export_decl = .{
+            try stmts.append(alloc, try arena.pushExportDecl(.{
                 .kind = .{ .named = .{
                     .specifiers = out_specs,
                     .source = null,
                     .is_type_only = false,
                 } },
                 .span = exp.span,
-            } }));
+            }));
             return try stmts.toOwnedSlice(alloc);
         },
         else => return null,

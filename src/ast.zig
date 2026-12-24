@@ -708,7 +708,7 @@ pub const Node = union(enum) {
     debugger_stmt: struct { span: Span },
     import_decl: ImportDecl,
     raw_decl: struct { kind: RawDeclKind, span: Span },
-    export_decl: ExportDecl,
+    export_decl: *ExportDecl,
     ident: Ident,
     num_lit: NumLit,
     str_lit: StrLit,
@@ -748,7 +748,7 @@ pub const Node = union(enum) {
     ts_array_type: TsArrayType,
     ts_tuple: TsTupleType,
     ts_keyword: TsKeywordType,
-    ts_interface: TsInterfaceDecl,
+    ts_interface: *TsInterfaceDecl,
     ts_type_alias: TsTypeAliasDecl,
     ts_enum: TsEnumDecl,
     ts_namespace: TsNamespaceDecl,
@@ -757,7 +757,7 @@ pub const Node = union(enum) {
     ts_satisfies: TsSatisfiesExpr,
     ts_instantiation: TsInstantiationExpr,
     ts_type_assert: TsTypeAssert,
-    jsx_element: JsxElement,
+    jsx_element: *JsxElement,
     jsx_fragment: JsxFragment,
     jsx_expr_container: JsxExprContainer,
     jsx_text: JsxText,
@@ -865,6 +865,12 @@ pub const Arena = struct {
         const id: NodeId = @intCast(self.nodes.items.len);
         try self.nodes.append(self.alloc, node);
         return id;
+    }
+
+    pub fn pushExportDecl(self: *Arena, v: ExportDecl) !NodeId {
+        const p = try self.alloc.create(ExportDecl);
+        p.* = v;
+        return self.push(.{ .export_decl = p });
     }
 
     pub fn get(self: *const Arena, id: NodeId) *const Node {

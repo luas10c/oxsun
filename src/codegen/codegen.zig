@@ -232,7 +232,7 @@ pub const Codegen = struct {
                 try self.gen(node.labeled_stmt.body);
             },
             .import_decl => try self.genImport(node.import_decl),
-            .export_decl => try self.genExport(node.export_decl),
+            .export_decl => try self.genExport(node.export_decl.*),
             .ident => try self.w(node.ident.name),
             .num_lit => try self.w(node.num_lit.raw),
             .str_lit => try self.w(node.str_lit.raw),

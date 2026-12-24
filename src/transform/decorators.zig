@@ -1438,7 +1438,7 @@ fn handleStage3ClassDecl(
         try out.append(alloc, class_node_id);
         try emitStage3Calls(arena, alloc, cfg, class_name_id, class_name, member_infos.items, field_inits.items, priv_infos.items, saved_class_decs, out);
         const ref = try makeIdent(arena, class_name);
-        const exp = try arena.push(.{ .export_decl = .{ .kind = .{ .default_expr = ref }, .span = ZERO_SPAN } });
+        const exp = try arena.pushExportDecl(.{ .kind = .{ .default_expr = ref }, .span = ZERO_SPAN });
         try out.append(alloc, exp);
     } else {
         try out.append(alloc, stmt_id);
@@ -1636,7 +1636,7 @@ fn handleDecoratedVarClassExpr(
     final_decls[0] = .{ .id = d.id, .init = ref, .type_ann = null, .span = d.span };
     const final_var = try arena.push(.{ .var_decl = .{ .kind = vd.kind, .declarators = final_decls, .is_await = vd.is_await, .span = vd.span } });
     if (exported) {
-        const exp = try arena.push(.{ .export_decl = .{ .kind = .{ .decl = final_var }, .span = vd.span } });
+        const exp = try arena.pushExportDecl(.{ .kind = .{ .decl = final_var }, .span = vd.span });
         try out.append(alloc, exp);
     } else {
         try out.append(alloc, final_var);
@@ -1771,10 +1771,10 @@ fn handleDecoratedExportDefaultClass(
     }
 
     const ref = try arena.push(.{ .ident = .{ .name = class_name, .span = ZERO_SPAN } });
-    const exp = try arena.push(.{ .export_decl = .{
+    const exp = try arena.pushExportDecl(.{
         .kind = .{ .default_expr = ref },
         .span = ZERO_SPAN,
-    } });
+    });
     try new_body.append(alloc, exp);
 }
 
@@ -1866,10 +1866,10 @@ fn emitNamedExport(
     const exported = try arena.push(.{ .ident = .{ .name = class_name, .span = ZERO_SPAN } });
     const specs = try alloc.alloc(ast.ExportSpecifier, 1);
     specs[0] = .{ .local = local, .exported = exported, .is_type_only = false, .span = ZERO_SPAN };
-    const exp = try arena.push(.{ .export_decl = .{
+    const exp = try arena.pushExportDecl(.{
         .kind = .{ .named = .{ .specifiers = specs, .source = null, .is_type_only = false } },
         .span = ZERO_SPAN,
-    } });
+    });
     try new_body.append(alloc, exp);
 }
 

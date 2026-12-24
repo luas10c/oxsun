@@ -32,10 +32,10 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             if (self.cur.kind == .kw_class) {
                 const class_id = try self.parseClassDeclStmtWithDecorators(decorators);
                 const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-                return try self.arena.push(.{ .export_decl = .{
+                return try self.arena.pushExportDecl(.{
                     .kind = if (is_default) .{ .default_decl = class_id } else .{ .decl = class_id },
                     .span = sp,
-                } });
+                });
             }
         }
         return error.ParseError;
@@ -130,7 +130,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         {
             const decl = try self.parseStatement();
             const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-            return try self.arena.push(.{ .export_decl = .{ .kind = .{ .decl = decl }, .span = sp } });
+            return try self.arena.pushExportDecl(.{ .kind = .{ .decl = decl }, .span = sp });
         }
         var is_type_only = false;
         if (self.cur.kind == .kw_type) {
@@ -146,7 +146,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
                 break :blk try self.arena.push(.{ .expr_stmt = .{ .expr = expr, .span = esp } });
             } else try self.parseStatement();
             const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-            return try self.arena.push(.{ .export_decl = .{ .kind = .{ .default_decl = decl }, .span = sp } });
+            return try self.arena.pushExportDecl(.{ .kind = .{ .default_decl = decl }, .span = sp });
         }
         if (self.cur.kind == .star) {
             self.advance(); // *
@@ -176,7 +176,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             const import_attributes = try self.parseImportAttributes();
             _ = self.eat(.semicolon);
             const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-            return try self.arena.push(.{ .export_decl = .{ .kind = .{ .all = .{ .exported = exported, .source = source_node, .is_type_only = is_type_only, .attributes = import_attributes.attributes, .attribute_syntax = import_attributes.syntax } }, .span = sp } });
+            return try self.arena.pushExportDecl(.{ .kind = .{ .all = .{ .exported = exported, .source = source_node, .is_type_only = is_type_only, .attributes = import_attributes.attributes, .attribute_syntax = import_attributes.syntax } }, .span = sp });
         }
         if (self.cur.kind == .lbrace) {
             self.advance(); // {
@@ -229,11 +229,11 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             const import_attributes = try self.parseImportAttributes();
             _ = self.eat(.semicolon);
             const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-            return try self.arena.push(.{ .export_decl = .{ .kind = .{ .named = .{ .specifiers = try specifiers.toOwnedSlice(self.alloc), .source = source, .is_type_only = is_type_only, .attributes = import_attributes.attributes, .attribute_syntax = import_attributes.syntax } }, .span = sp } });
+            return try self.arena.pushExportDecl(.{ .kind = .{ .named = .{ .specifiers = try specifiers.toOwnedSlice(self.alloc), .source = source, .is_type_only = is_type_only, .attributes = import_attributes.attributes, .attribute_syntax = import_attributes.syntax } }, .span = sp });
         }
         const decl = try self.parseStatement();
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-        return try self.arena.push(.{ .export_decl = .{ .kind = .{ .decl = decl }, .span = sp } });
+        return try self.arena.pushExportDecl(.{ .kind = .{ .decl = decl }, .span = sp });
     }
     if (self.cur.kind == .kw_function) return self.parseFnDeclStmt(false);
     if (self.cur.kind == .kw_async) {

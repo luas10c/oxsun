@@ -17,12 +17,14 @@ const ZERO = ast.Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
 
 fn buildSimpleElement(arena: *ast.Arena, tag: []const u8) !ast.NodeId {
     const name = try arena.push(.{ .jsx_name = .{ .name = tag, .span = ZERO } });
-    return arena.push(.{ .jsx_element = .{
+    const el = try arena.alloc.create(ast.JsxElement);
+    el.* = .{
         .opening = .{ .name = name, .attrs = &.{}, .self_closing = true, .span = ZERO },
         .children = &.{},
         .closing = null,
         .span = ZERO,
-    } });
+    };
+    return arena.push(.{ .jsx_element = el });
 }
 
 fn renderArena(arena: *ast.Arena, program_id: ast.NodeId, alloc: std.mem.Allocator) ![]const u8 {

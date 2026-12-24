@@ -113,7 +113,7 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                     node.* = .{ .empty_stmt = .{ .span = imp.span } };
                 }
             },
-            .export_decl => |*exp| {
+            .export_decl => |exp| {
                 switch (exp.kind) {
                     .decl => |decl_id| {
                         const child_is_declare = switch (arena.get(decl_id).*) {
