@@ -153,3 +153,38 @@ test "use memo directive enables auto-memoization on non-component functions" {
     try testing.expect(std.mem.indexOf(u8, out, "const $ = _c(3);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "$[0] !== a || $[1] !== b") != null);
 }
+
+test "reactive scope merging groups adjacent declarations with identical deps" {
+    const alloc = testing.allocator;
+    const out = try compileReact19(
+        \\function Profile({ user }) {
+        \\  const name = user.toUpperCase();
+        \\  const badge = <span>{user}</span>;
+        \\  return <div>{name}{badge}</div>;
+        \\}
+    , alloc);
+    defer alloc.free(out);
+    // Both `name` and `badge` depend only on `user`, so they merge into ONE `$[0] !== user` check.
+    const marker = "$[0] !== user";
+    const first_idx = std.mem.indexOf(u8, out, marker) orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.indexOf(u8, out[first_idx + marker.len ..], "!== user") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "const name = t0;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const badge = t1;") != null);
+}
+
+test "auto-memoization runs inside if/else branches" {
+    const alloc = testing.allocator;
+    const out = try compileReact19(
+        \\function Status({ loading, label }) {
+        \\  if (loading) {
+        \\    return <span>Loading</span>;
+        \\  } else {
+        \\    return <span>{label}</span>;
+        \\  }
+        \\}
+    , alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const $ = _c(") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "Symbol.for(\"react.memo_cache_sentinel\")") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "!== label") != null);
+}

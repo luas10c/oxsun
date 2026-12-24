@@ -221,7 +221,7 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
                 self.advance();
                 const args = try self.parseArguments();
                 const sp = expr_span(self.arena, expr);
-                expr = try self.arena.push(.{ .call_expr = .{ .callee = expr, .type_args = &.{}, .args = args, .optional = true, .span = sp } });
+                expr = try self.arena.push(.{ .call_expr = .{ .callee = expr, .args = args, .optional = true, .span = sp } });
                 continue;
             }
             if (self.cur.kind == .template_no_sub or self.cur.kind == .template_head) {
@@ -246,7 +246,7 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             self.advance();
             const args = try self.parseArguments();
             const sp = expr_span(self.arena, expr);
-            expr = try self.arena.push(.{ .call_expr = .{ .callee = expr, .type_args = &.{}, .args = args, .optional = false, .span = sp } });
+            expr = try self.arena.push(.{ .call_expr = .{ .callee = expr, .args = args, .optional = false, .span = sp } });
         } else if (self.cur.kind == .template_no_sub or self.cur.kind == .template_head) {
             const quasi = try self.parseTemplateLiteral();
             const sp = expr_span(self.arena, expr);
@@ -435,7 +435,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 self.advance();
                 args = try self.parseArguments();
             }
-            return try self.arena.push(.{ .new_expr = .{ .callee = callee, .type_args = &.{}, .args = args, .span = sp0 } });
+            return try self.arena.push(.{ .new_expr = .{ .callee = callee, .args = args, .span = sp0 } });
         },
         .lparen => return self.parseParenExprOrArrow(false, sp0),
         .lbracket => {

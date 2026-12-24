@@ -153,9 +153,9 @@ pub fn transformEsmInterop(
         const node = arena.get(stmt_id);
         switch (node.*) {
             .import_decl => |imp| {
-                const rewritten = try rewriteEsmInteropImport(arena, alloc, io, src_file, stmt_id, imp, mode, &scanner);
+                const rewritten = try rewriteEsmInteropImport(arena, alloc, io, src_file, stmt_id, imp.*, mode, &scanner);
                 if (rewritten) |stmts| {
-                    if (try importUsesNodeInterop(arena, io, src_file, imp, mode, alloc, &scanner)) needs_node_interop_helpers = true;
+                    if (try importUsesNodeInterop(arena, io, src_file, imp.*, mode, alloc, &scanner)) needs_node_interop_helpers = true;
                     for (imp.specifiers) |spec| {
                         if (spec.kind == .namespace) {
                             needs_node_interop_helpers = true;
@@ -243,7 +243,7 @@ fn buildEsModuleMark(arena: *ast.Arena, alloc: std.mem.Allocator, span: Span) !N
     args[0] = .{ .expr = exports_arg, .spread = false };
     args[1] = .{ .expr = key_arg, .spread = false };
     args[2] = .{ .expr = opts_arg, .spread = false };
-    const call = try arena.push(.{ .call_expr = .{ .callee = callee, .type_args = &.{}, .args = args, .optional = false, .span = span } });
+    const call = try arena.push(.{ .call_expr = .{ .callee = callee, .args = args, .optional = false, .span = span } });
     return arena.push(.{ .expr_stmt = .{ .expr = call, .span = span } });
 }
 
@@ -306,13 +306,13 @@ fn rewriteEsmInteropImport(
     };
 
     var stmts = std.ArrayListUnmanaged(NodeId).empty;
-    try stmts.append(alloc, try arena.push(.{ .import_decl = .{
+    try stmts.append(alloc, try arena.pushImportDecl(.{
         .specifiers = import_specs,
         .source = imp.source,
         .is_type_only = false,
         .attributes = &.{},
         .span = imp.span,
-    } }));
+    }));
 
     if (unwrap) {
         try stmts.append(alloc, try buildConst(arena, alloc, base_local, try buildEsModuleDefaultUnwrap(arena, whole_local, imp.span), imp.span));
@@ -407,7 +407,7 @@ fn rewriteNodeInteropNamespaceImport(arena: *ast.Arena, alloc: std.mem.Allocator
     const star_ident = try arena.push(.{ .ident = .{ .name = "__importStar", .span = imp.span } });
     var args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = require_call, .spread = false };
-    const star_call = try arena.push(.{ .call_expr = .{ .callee = star_ident, .type_args = &.{}, .args = args, .optional = false, .span = imp.span } });
+    const star_call = try arena.push(.{ .call_expr = .{ .callee = star_ident, .args = args, .optional = false, .span = imp.span } });
 
     var stmts = std.ArrayListUnmanaged(NodeId).empty;
     try stmts.append(alloc, try buildConst(arena, alloc, ns_local, star_call, imp.span));
@@ -606,13 +606,13 @@ fn buildNodeInteropHelpers(arena: *ast.Arena, alloc: std.mem.Allocator, span: Sp
         .span = span,
     };
 
-    const import_decl = try arena.push(.{ .import_decl = .{
+    const import_decl = try arena.pushImportDecl(.{
         .specifiers = import_specs,
         .source = module_source,
         .is_type_only = false,
         .attributes = &.{},
         .span = span,
-    } });
+    });
 
     // createRequire expects a filename/URL, not a directory: passing
     // import.meta.dirname makes relative requires resolve against the
@@ -624,7 +624,7 @@ fn buildNodeInteropHelpers(arena: *ast.Arena, alloc: std.mem.Allocator, span: Sp
 
     var args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = import_meta_url, .spread = false };
-    const create_require_call = try arena.push(.{ .call_expr = .{ .callee = create_require_imported, .type_args = &.{}, .args = args, .optional = false, .span = span } });
+    const create_require_call = try arena.push(.{ .call_expr = .{ .callee = create_require_imported, .args = args, .optional = false, .span = span } });
     const require_ident = try makeNodeRequireIdent(arena, span);
     const require_decl = try buildConst(arena, alloc, require_ident, create_require_call, span);
 
@@ -642,7 +642,7 @@ fn makeNodeRequireIdent(arena: *ast.Arena, span: Span) !NodeId {
 fn buildNamedRequireCall(arena: *ast.Arena, alloc: std.mem.Allocator, require_ident: NodeId, source: NodeId, span: Span) !NodeId {
     var args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = source, .spread = false };
-    return arena.push(.{ .call_expr = .{ .callee = require_ident, .type_args = &.{}, .args = args, .optional = false, .span = span } });
+    return arena.push(.{ .call_expr = .{ .callee = require_ident, .args = args, .optional = false, .span = span } });
 }
 
 fn buildObjectPatternFromImportSpecifiers(arena: *ast.Arena, alloc: std.mem.Allocator, specs: []const ast.ImportSpecifier, span: Span) !NodeId {
@@ -685,13 +685,13 @@ fn buildDefaultImportDecl(arena: *ast.Arena, alloc: std.mem.Allocator, local: No
         .is_type_only = false,
         .span = arena.get(local).span(),
     };
-    return arena.push(.{ .import_decl = .{
+    return arena.pushImportDecl(.{
         .specifiers = specs,
         .source = source,
         .is_type_only = false,
         .attributes = &.{},
         .span = span,
-    } });
+    });
 }
 
 fn isBarePackageSpecifier(specifier: []const u8) bool {

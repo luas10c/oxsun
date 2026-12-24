@@ -198,6 +198,7 @@ pub const Codegen = struct {
                     .fn_expr => |f| f.id == null,
                     .class_expr => |c| c.id == null,
                     .object_expr => true,
+                    .member_expr => |m| m.computed and self.arena.get(m.object).* == .ident and std.mem.eql(u8, self.arena.get(m.object).ident.name, "let"),
                     else => false,
                 };
                 if (needs_parens) try self.w("(");
@@ -218,7 +219,7 @@ pub const Codegen = struct {
             .for_stmt => try self.genFor(node.for_stmt),
             .while_stmt => try self.genWhile(node.while_stmt),
             .switch_stmt => try self.genSwitch(node.switch_stmt),
-            .try_stmt => try self.genTry(node.try_stmt),
+            .try_stmt => try self.genTry(node.try_stmt.*),
             .throw_stmt => {
                 try self.w("throw ");
                 try self.gen(node.throw_stmt.argument);
@@ -231,7 +232,7 @@ pub const Codegen = struct {
                 try self.w(": ");
                 try self.gen(node.labeled_stmt.body);
             },
-            .import_decl => try self.genImport(node.import_decl),
+            .import_decl => try self.genImport(node.import_decl.*),
             .export_decl => try self.genExport(node.export_decl.*),
             .ident => try self.w(node.ident.name),
             .num_lit => try self.w(node.num_lit.raw),
@@ -680,6 +681,10 @@ pub const Codegen = struct {
             .seq_expr,
             .assign_expr,
             .arrow_fn,
+            .yield_expr,
+            .await_expr,
+            .unary_expr,
+            .binary_expr,
             => true,
             else => false,
         };

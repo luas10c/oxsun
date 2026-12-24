@@ -404,13 +404,13 @@ pub fn makeJsxRuntimeImport(self: *Parser) anyerror!@import("ast").NodeId {
             .span = zero_sp,
         });
     }
-    return try self.arena.push(.{ .import_decl = .{
+    return try self.arena.pushImportDecl(.{
         .specifiers = try specs.toOwnedSlice(self.alloc),
         .source = source_node,
         .is_type_only = false,
         .attributes = &.{},
         .span = zero_sp,
-    } });
+    });
 }
 
 pub fn transformJsxToAst(self: *Parser, src: []const u8, span: @import("ast").Span) anyerror!@import("ast").NodeId {
@@ -560,7 +560,6 @@ pub fn jsxBuildCallNode(
             args[5] = .{ .expr = this_arg, .spread = false };
             return self.arena.push(.{ .call_expr = .{
                 .callee = callee,
-                .type_args = &.{},
                 .args = args,
                 .optional = false,
                 .span = span,
@@ -581,7 +580,6 @@ pub fn jsxBuildCallNode(
         if (key_node) |k| args[2] = .{ .expr = k, .spread = false };
         return self.arena.push(.{ .call_expr = .{
             .callee = callee,
-            .type_args = &.{},
             .args = args,
             .optional = false,
             .span = span,
@@ -602,7 +600,6 @@ pub fn jsxBuildCallNode(
     for (children, 0..) |c, idx| args[2 + idx] = .{ .expr = c, .spread = false };
     return self.arena.push(.{ .call_expr = .{
         .callee = callee,
-        .type_args = &.{},
         .args = args,
         .optional = false,
         .span = span,

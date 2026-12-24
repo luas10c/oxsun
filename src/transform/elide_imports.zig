@@ -27,7 +27,7 @@ pub fn elideTypeOnlyImports(
     for (0..arena.nodes.items.len) |i| {
         switch (arena.nodes.items[i]) {
             .import_decl => {
-                const imp = &arena.getMut(@intCast(i)).import_decl;
+                const imp = arena.getMut(@intCast(i)).import_decl;
                 if (imp.is_type_only) continue;
                 if (imp.attributes.len > 0) continue;
 

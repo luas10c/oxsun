@@ -518,7 +518,7 @@ fn s3Null(arena: *ast.Arena) !NodeId {
 fn s3Call(arena: *ast.Arena, alloc: std.mem.Allocator, callee: NodeId, args: []const NodeId) !NodeId {
     const argobjs = try alloc.alloc(ast.Argument, args.len);
     for (args, 0..) |a, i| argobjs[i] = .{ .expr = a, .spread = false };
-    return arena.push(.{ .call_expr = .{ .callee = callee, .type_args = &.{}, .args = argobjs, .optional = false, .span = ZERO_SPAN } });
+    return arena.push(.{ .call_expr = .{ .callee = callee, .args = argobjs, .optional = false, .span = ZERO_SPAN } });
 }
 
 fn s3Member(arena: *ast.Arena, obj: NodeId, prop: NodeId, computed: bool) !NodeId {
@@ -670,7 +670,7 @@ fn s3InjectCtor(arena: *ast.Arena, alloc: std.mem.Allocator, body_owner: *[]ast.
         const super_id = try makeIdent(arena, "super");
         const spread_arg = try alloc.alloc(ast.Argument, 1);
         spread_arg[0] = .{ .expr = args_id, .spread = true };
-        const super_call = try arena.push(.{ .call_expr = .{ .callee = super_id, .type_args = &.{}, .args = spread_arg, .optional = false, .span = ZERO_SPAN } });
+        const super_call = try arena.push(.{ .call_expr = .{ .callee = super_id, .args = spread_arg, .optional = false, .span = ZERO_SPAN } });
         try stmts.append(alloc, try s3ExprStmt(arena, super_call));
     }
     try stmts.append(alloc, run_stmt);
@@ -1954,7 +1954,6 @@ fn emitMemberDecorateStmts(
         args[3] = .{ .expr = desc_id, .spread = false };
         const call_id = try arena.push(.{ .call_expr = .{
             .callee = decorate_ident,
-            .type_args = &.{},
             .args = args,
             .optional = false,
             .span = ZERO_SPAN,
@@ -2045,7 +2044,6 @@ fn emitClassDecorateStmt(
     call_args[1] = .{ .expr = class_name_id, .spread = false };
     const call_id = try arena.push(.{ .call_expr = .{
         .callee = decorate_ident,
-        .type_args = &.{},
         .args = call_args,
         .optional = false,
         .span = ZERO_SPAN,
@@ -2082,7 +2080,6 @@ fn buildMetadataCall(arena: *ast.Arena, alloc: std.mem.Allocator, key: []const u
     args[1] = .{ .expr = val_node, .spread = false };
     const call = try arena.push(.{ .call_expr = .{
         .callee = meta_ident,
-        .type_args = &.{},
         .args = args,
         .optional = false,
         .span = ZERO_SPAN,
@@ -2140,7 +2137,7 @@ fn buildMetadataCallExpr(arena: *ast.Arena, alloc: std.mem.Allocator, key: []con
     const args = try alloc.alloc(ast.Argument, 2);
     args[0] = .{ .expr = key_node, .spread = false };
     args[1] = .{ .expr = value_expr, .spread = false };
-    return arena.push(.{ .call_expr = .{ .callee = meta_ident, .type_args = &.{}, .args = args, .optional = false, .span = ZERO_SPAN } });
+    return arena.push(.{ .call_expr = .{ .callee = meta_ident, .args = args, .optional = false, .span = ZERO_SPAN } });
 }
 
 fn mapTypeToRuntimeExpr(arena: *ast.Arena, alloc: std.mem.Allocator, type_id: NodeId) !NodeId {
@@ -2203,7 +2200,6 @@ fn buildParamCall(arena: *ast.Arena, alloc: std.mem.Allocator, index: u32, decor
     args[1] = .{ .expr = decorator, .spread = false };
     return arena.push(.{ .call_expr = .{
         .callee = param_ident,
-        .type_args = &.{},
         .args = args,
         .optional = false,
         .span = ZERO_SPAN,

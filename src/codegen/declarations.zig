@@ -80,7 +80,7 @@ pub const DeclarationGen = struct {
     fn genTopLevel(self: *DeclarationGen, stmt_id: NodeId, already_exported: bool, is_module: bool) anyerror!void {
         switch (self.arena.get(stmt_id).*) {
             .export_decl => |exp| try self.genExport(exp.*, is_module),
-            .import_decl => |imp| try self.genImportForDts(imp),
+            .import_decl => |imp| try self.genImportForDts(imp.*),
             .ts_interface => |i| {
                 if (already_exported) {
                     try self.w("export ");

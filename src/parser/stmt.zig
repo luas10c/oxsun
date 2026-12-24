@@ -657,7 +657,7 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
     _ = self.eat(.semicolon);
 
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-    const node_id = try self.arena.push(.{ .import_decl = .{
+    const node_id = try self.arena.pushImportDecl(.{
         .specifiers = try specifiers.toOwnedSlice(self.alloc),
         .source = source_node,
         .is_type_only = is_type_only,
@@ -665,7 +665,7 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
         .attributes = import_attributes.attributes,
         .attribute_syntax = import_attributes.syntax,
         .span = sp,
-    } });
+    });
     return node_id;
 }
 
@@ -886,7 +886,7 @@ pub fn parseTryStmt(self: *Parser) anyerror!@import("ast").NodeId {
         finalizer = try self.parseBlock();
     }
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-    return try self.arena.push(.{ .try_stmt = .{ .block = block, .handler = handler, .finalizer = finalizer, .span = sp } });
+    return try self.arena.pushTryStmt(.{ .block = block, .handler = handler, .finalizer = finalizer, .span = sp });
 }
 pub fn parseSwitchStmt(self: *Parser) anyerror!@import("ast").NodeId {
     const start_pos = self.cur.span.start;

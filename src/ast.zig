@@ -336,7 +336,6 @@ pub const Argument = struct {
 
 pub const CallExpr = struct {
     callee: NodeId,
-    type_args: []NodeId,
     args: []Argument,
     optional: bool,
     span: Span,
@@ -352,7 +351,6 @@ pub const MemberExpr = struct {
 
 pub const NewExpr = struct {
     callee: NodeId,
-    type_args: []NodeId,
     args: []Argument,
     span: Span,
 };
@@ -701,12 +699,12 @@ pub const Node = union(enum) {
     for_stmt: ForStmt,
     while_stmt: WhileStmt,
     switch_stmt: SwitchStmt,
-    try_stmt: TryStmt,
+    try_stmt: *TryStmt,
     throw_stmt: ThrowStmt,
     labeled_stmt: LabeledStmt,
     break_continue: BreakContinue,
     debugger_stmt: struct { span: Span },
-    import_decl: ImportDecl,
+    import_decl: *ImportDecl,
     raw_decl: struct { kind: RawDeclKind, span: Span },
     export_decl: *ExportDecl,
     ident: Ident,
@@ -871,6 +869,18 @@ pub const Arena = struct {
         const p = try self.alloc.create(ExportDecl);
         p.* = v;
         return self.push(.{ .export_decl = p });
+    }
+
+    pub fn pushImportDecl(self: *Arena, v: ImportDecl) !NodeId {
+        const p = try self.alloc.create(ImportDecl);
+        p.* = v;
+        return self.push(.{ .import_decl = p });
+    }
+
+    pub fn pushTryStmt(self: *Arena, v: TryStmt) !NodeId {
+        const p = try self.alloc.create(TryStmt);
+        p.* = v;
+        return self.push(.{ .try_stmt = p });
     }
 
     pub fn get(self: *const Arena, id: NodeId) *const Node {

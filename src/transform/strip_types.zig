@@ -92,7 +92,7 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                     c.body = try kept.toOwnedSlice(alloc);
                 }
             },
-            .import_decl => |*imp| {
+            .import_decl => |imp| {
                 if (imp.is_type_only) {
                     node.* = .{ .empty_stmt = .{ .span = imp.span } };
                     continue;
@@ -525,7 +525,7 @@ fn lowerUsingForOf(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: ast.Nod
         try finally_body.append(alloc, stmt);
     }
     const finally_block = try arena.push(.{ .block = .{ .body = try finally_body.toOwnedSlice(alloc), .span = span } });
-    const try_stmt = try arena.push(.{ .try_stmt = .{ .block = try_block, .handler = null, .finalizer = finally_block, .span = span } });
+    const try_stmt = try arena.pushTryStmt(.{ .block = try_block, .handler = null, .finalizer = finally_block, .span = span });
     arena.getMut(stmt_id).for_stmt.body = try_stmt;
 }
 
@@ -564,7 +564,7 @@ fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.Node
         try finally_body.append(alloc, stmt);
     }
     const finally_block = try arena.push(.{ .block = .{ .body = try finally_body.toOwnedSlice(alloc), .span = span } });
-    const try_stmt = try arena.push(.{ .try_stmt = .{ .block = try_block, .handler = null, .finalizer = finally_block, .span = span } });
+    const try_stmt = try arena.pushTryStmt(.{ .block = try_block, .handler = null, .finalizer = finally_block, .span = span });
 
     var out = std.ArrayListUnmanaged(ast.NodeId).empty;
     errdefer out.deinit(alloc);
@@ -609,7 +609,6 @@ fn makeDisposeStmt(arena: *ast.Arena, alloc: std.mem.Allocator, name_id: ast.Nod
         const this_arg = try arena.push(.{ .ident = .{ .name = ident.name, .span = ident.span } });
         const d_call = try arena.push(.{ .call_expr = .{
             .callee = d_call_mem,
-            .type_args = &.{},
             .args = try alloc.dupe(ast.Argument, &.{.{ .expr = this_arg, .spread = false }}),
             .optional = false,
             .span = span,
@@ -626,7 +625,7 @@ fn makeDisposeStmt(arena: *ast.Arena, alloc: std.mem.Allocator, name_id: ast.Nod
     const prop = try arena.push(.{ .ident = .{ .name = "dispose", .span = span } });
     const sym_member = try arena.push(.{ .member_expr = .{ .object = sym, .prop = prop, .computed = false, .optional = false, .span = span } });
     const member = try arena.push(.{ .member_expr = .{ .object = obj, .prop = sym_member, .computed = true, .optional = false, .span = span } });
-    const call = try arena.push(.{ .call_expr = .{ .callee = member, .type_args = &.{}, .args = &.{}, .optional = true, .span = span } });
+    const call = try arena.push(.{ .call_expr = .{ .callee = member, .args = &.{}, .optional = true, .span = span } });
     const stmt = try arena.push(.{ .expr_stmt = .{ .expr = call, .span = span } });
     return arena.push(.{ .if_stmt = .{ .cond = cond, .consequent = stmt, .alternate = null, .span = span } });
 }

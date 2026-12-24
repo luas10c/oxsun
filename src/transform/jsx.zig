@@ -138,7 +138,6 @@ fn buildJsxCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, el:
         }
         return arena.push(.{ .call_expr = .{
             .callee = callee,
-            .type_args = &.{},
             .args = try args.toOwnedSlice(alloc),
             .optional = false,
             .span = el.span,
@@ -155,7 +154,6 @@ fn buildJsxCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, el:
     const callee = try arena.push(.{ .ident = .{ .name = cfg.factory, .span = el.span } });
     return arena.push(.{ .call_expr = .{
         .callee = callee,
-        .type_args = &.{},
         .args = try args.toOwnedSlice(alloc),
         .optional = false,
         .span = el.span,
@@ -295,7 +293,6 @@ fn buildFragmentCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig
         try args.append(alloc, .{ .expr = props_node, .spread = false });
         return arena.push(.{ .call_expr = .{
             .callee = callee,
-            .type_args = &.{},
             .args = try args.toOwnedSlice(alloc),
             .optional = false,
             .span = frag.span,
@@ -313,7 +310,6 @@ fn buildFragmentCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig
 
     return arena.push(.{ .call_expr = .{
         .callee = callee,
-        .type_args = &.{},
         .args = try args.toOwnedSlice(alloc),
         .optional = false,
         .span = frag.span,
@@ -372,13 +368,13 @@ fn injectJsxRuntimeImport(
     const source_raw = try std.fmt.allocPrint(alloc, "\"{s}/jsx-runtime\"", .{cfg.import_source});
     const source = try arena.push(.{ .str_lit = .{ .raw = source_raw, .value = source_val, .span = span } });
 
-    const import_id = try arena.push(.{ .import_decl = .{
+    const import_id = try arena.pushImportDecl(.{
         .specifiers = try specifiers.toOwnedSlice(alloc),
         .source = source,
         .is_type_only = false,
         .attributes = &.{},
         .span = span,
-    } });
+    });
 
     const prog = &arena.getMut(program_id).program;
     var insert_at: usize = 0;
