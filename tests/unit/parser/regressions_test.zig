@@ -881,6 +881,14 @@ test "accessibility modifiers on arrow parameters are consumed" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "literal member names after a field type are not swallowed" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class Foo {\n    \"2.5\": B\n    3.0: number;\n    \"4.0\": string;\n}\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "3.0") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

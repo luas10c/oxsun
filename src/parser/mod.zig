@@ -2270,6 +2270,7 @@ pub const Parser = struct {
                 if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByColon()) break;
                 if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByMethodParams()) break;
                 if (!expecting_operand and k == .ident and !asserts_mode) break;
+                if (!expecting_operand and (k == .number or k == .string or k == .template_no_sub or k == .template_head)) break;
             }
             if (k == .template_head) {
                 depth += 1;
@@ -3890,6 +3891,10 @@ pub const Parser = struct {
                     break;
                 }
                 if (!expecting and k == .ident and !asserts_mode) {
+                    lx.peeked = tok;
+                    break;
+                }
+                if (!expecting and (k == .number or k == .string or k == .template_no_sub or k == .template_head)) {
                     lx.peeked = tok;
                     break;
                 }
