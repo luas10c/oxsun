@@ -69,7 +69,13 @@ pub fn parseCondInner(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeI
         else => false,
     })) {
         self.advance();
-        const cons = try self.parseAssign();
+        const saved_no_in = self.no_in_operator;
+        self.no_in_operator = false;
+        const cons = self.parseAssign() catch |err| {
+            self.no_in_operator = saved_no_in;
+            return err;
+        };
+        self.no_in_operator = saved_no_in;
         try self.expect(.colon);
         const alt = try self.parseCond(1);
         const sp = expr_span(self.arena, test_expr);
@@ -327,6 +333,9 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             if (self.cur.kind == .lparen) {
                 self.saw_module_specifier = true;
                 self.advance();
+                const saved_no_in = self.no_in_operator;
+                self.no_in_operator = false;
+                defer self.no_in_operator = saved_no_in;
                 const source = try self.parseAssign();
                 if (self.eat(.comma) and self.cur.kind != .rparen) {
                     _ = try self.parseAssign();

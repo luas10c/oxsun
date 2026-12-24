@@ -245,6 +245,27 @@ pub const Lexer = struct {
                 self.pos += @intCast(offset);
                 const c = self.src[self.pos];
                 if (c == '\\') {
+                    if (self.pos + 1 < self.src.len) {
+                        const nxt = self.src[self.pos + 1];
+                        if (nxt == '\r' and self.pos + 2 < self.src.len and self.src[self.pos + 2] == '\n') {
+                            self.pos += 3;
+                            self.line += 1;
+                            self.line_start = self.pos;
+                            continue;
+                        }
+                        if (nxt == '\n' or nxt == '\r') {
+                            self.pos += 2;
+                            self.line += 1;
+                            self.line_start = self.pos;
+                            continue;
+                        }
+                        if (nxt == 0xE2 and self.pos + 3 < self.src.len and self.src[self.pos + 2] == 0x80 and (self.src[self.pos + 3] == 0xA8 or self.src[self.pos + 3] == 0xA9)) {
+                            self.pos += 4;
+                            self.line += 1;
+                            self.line_start = self.pos;
+                            continue;
+                        }
+                    }
                     // Clamp: a trailing backslash at EOF must not overshoot
                     // len (raw slices below assume pos <= src.len).
                     self.pos += 2;
