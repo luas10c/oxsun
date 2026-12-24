@@ -2,6 +2,8 @@ const std = @import("std");
 
 const ast = @import("ast");
 const lexer = @import("lexer");
+const parser = @import("parser");
+const diagnostics = @import("diagnostics");
 const json5 = @import("./json5.zig");
 
 const Span = lexer.token.Span;
@@ -373,12 +375,12 @@ fn rewriteEsmInteropExport(
 
             const source_val = arena.get(source).str_lit.value;
             if (!try shouldRewriteExportSourceForNodeInterop(source_val, io, src_file, mode, alloc, scanner)) return null;
-            return rewriteNodeInteropExport(arena, alloc, src_file, exp);
+            return rewriteNodeInteropExport(arena, alloc, io, src_file, exp);
         },
         .all => |all| {
             const source_val = arena.get(all.source).str_lit.value;
             if (!try shouldRewriteExportSourceForNodeInterop(source_val, io, src_file, mode, alloc, scanner)) return null;
-            return rewriteNodeInteropExport(arena, alloc, src_file, exp);
+            return rewriteNodeInteropExport(arena, alloc, io, src_file, exp);
         },
         else => return null,
     }
@@ -468,10 +470,10 @@ fn rewriteNodeInteropImport(arena: *ast.Arena, alloc: std.mem.Allocator, imp: as
 fn rewriteNodeInteropExport(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
+    io: std.Io,
     src_file: []const u8,
     exp: ast.ExportDecl,
 ) !?[]NodeId {
-    _ = src_file;
     switch (exp.kind) {
         .named => |named| {
             const source = named.source orelse return null;
@@ -534,27 +536,80 @@ fn rewriteNodeInteropExport(
             const source_val = arena.get(all.source).str_lit.value;
             if (!isBarePackageSpecifier(source_val)) return null;
 
-            const exported = all.exported orelse return null;
-            const local = try arena.push(.{ .ident = .{ .name = arena.get(exported).ident.name, .span = exp.span } });
+            if (all.exported) |exported| {
+                const local = try arena.push(.{ .ident = .{ .name = arena.get(exported).ident.name, .span = exp.span } });
+                const require_ident = try makeNodeRequireIdent(arena, exp.span);
+                const require_call = try buildNamedRequireCall(arena, alloc, require_ident, all.source, exp.span);
+
+                var stmts = std.ArrayListUnmanaged(NodeId).empty;
+                try stmts.append(alloc, try buildConst(arena, alloc, local, require_call, exp.span));
+
+                var specs = try alloc.alloc(ast.ExportSpecifier, 1);
+                specs[0] = .{ .local = local, .exported = exported, .is_type_only = false, .span = exp.span };
+                try stmts.append(alloc, try arena.push(.{ .export_decl = .{
+                    .kind = .{ .named = .{
+                        .specifiers = specs,
+                        .source = null,
+                        .is_type_only = false,
+                    } },
+                    .span = exp.span,
+                } }));
+
+                const owned = try stmts.toOwnedSlice(alloc);
+                return owned;
+            }
+
+            // `export * from "opaque-cjs"`: ESM requires static export names.
+            // Parse the resolved CJS entry to statically discover its exported
+            // property names and emit `const { k: _pkg_k } = require("pkg"); export { _pkg_k as k };`.
+            const entry_path = try resolvePackageEntryPath(source_val, io, src_file, alloc) orelse return null;
+            defer alloc.free(entry_path);
+
+            const names = try discoverCjsExportNames(entry_path, io, alloc, 0);
+            defer {
+                for (names) |n| alloc.free(n);
+                alloc.free(names);
+            }
+            if (names.len == 0) return null;
+
+            const mod_prefix = try makeGeneratedModuleName(source_val, alloc);
             const require_ident = try makeNodeRequireIdent(arena, exp.span);
             const require_call = try buildNamedRequireCall(arena, alloc, require_ident, all.source, exp.span);
 
-            var stmts = std.ArrayListUnmanaged(NodeId).empty;
-            try stmts.append(alloc, try buildConst(arena, alloc, local, require_call, exp.span));
+            var pat_props = try alloc.alloc(ast.ObjectPatProp, names.len);
+            var out_specs = try alloc.alloc(ast.ExportSpecifier, names.len);
+            for (names, 0..) |name, i| {
+                const name_dup = try alloc.dupe(u8, name);
+                const local_name = try std.fmt.allocPrint(alloc, "_{s}_{s}", .{ mod_prefix, name_dup });
+                const key_id = try arena.push(.{ .ident = .{ .name = name_dup, .span = exp.span } });
+                const local_id = try arena.push(.{ .ident = .{ .name = local_name, .span = exp.span } });
+                const exported_id = try arena.push(.{ .ident = .{ .name = name_dup, .span = exp.span } });
+                pat_props[i] = .{ .assign = .{
+                    .key = key_id,
+                    .value = local_id,
+                    .computed = false,
+                    .span = exp.span,
+                } };
+                out_specs[i] = .{
+                    .local = local_id,
+                    .exported = exported_id,
+                    .is_type_only = false,
+                    .span = exp.span,
+                };
+            }
 
-            var specs = try alloc.alloc(ast.ExportSpecifier, 1);
-            specs[0] = .{ .local = local, .exported = exported, .is_type_only = false, .span = exp.span };
+            const pattern = try arena.push(.{ .object_pat = .{ .props = pat_props, .rest = null, .span = exp.span } });
+            var stmts = std.ArrayListUnmanaged(NodeId).empty;
+            try stmts.append(alloc, try buildConst(arena, alloc, pattern, require_call, exp.span));
             try stmts.append(alloc, try arena.push(.{ .export_decl = .{
                 .kind = .{ .named = .{
-                    .specifiers = specs,
+                    .specifiers = out_specs,
                     .source = null,
                     .is_type_only = false,
                 } },
                 .span = exp.span,
             } }));
-
-            const owned = try stmts.toOwnedSlice(alloc);
-            return owned;
+            return try stmts.toOwnedSlice(alloc);
         },
         else => return null,
     }
@@ -979,4 +1034,256 @@ fn makeGeneratedModuleName(source_val: []const u8, alloc: std.mem.Allocator) ![]
     if (out.items[out.items.len - 1] == '_' and out.items.len > 1) _ = out.pop();
 
     return out.toOwnedSlice(alloc);
+}
+
+fn isValidExportIdent(name: []const u8) bool {
+    if (name.len == 0) return false;
+    if (std.mem.eql(u8, name, "default") or std.mem.eql(u8, name, "__esModule")) return false;
+    if (!(std.ascii.isAlphabetic(name[0]) or name[0] == '_' or name[0] == '$')) return false;
+    for (name[1..]) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '$')) return false;
+    }
+    return true;
+}
+
+fn isModuleExportsExpr(arena: *const ast.Arena, id: NodeId) bool {
+    return switch (arena.get(id).*) {
+        .member_expr => |m| !m.computed and
+            arena.get(m.object).* == .ident and std.mem.eql(u8, arena.get(m.object).ident.name, "module") and
+            arena.get(m.prop).* == .ident and std.mem.eql(u8, arena.get(m.prop).ident.name, "exports"),
+        else => false,
+    };
+}
+
+fn isExportsTarget(arena: *const ast.Arena, id: NodeId) bool {
+    if (isModuleExportsExpr(arena, id)) return true;
+    return arena.get(id).* == .ident and std.mem.eql(u8, arena.get(id).ident.name, "exports");
+}
+
+fn addExportName(
+    alloc: std.mem.Allocator,
+    seen: *std.StringHashMapUnmanaged(void),
+    out: *std.ArrayListUnmanaged([]u8),
+    name: []const u8,
+) !void {
+    if (!isValidExportIdent(name)) return;
+    if (seen.contains(name)) return;
+    const dup = try alloc.dupe(u8, name);
+    try seen.put(alloc, dup, {});
+    try out.append(alloc, dup);
+}
+
+fn collectObjectPropNames(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    obj_id: NodeId,
+    var_map: *const std.StringHashMapUnmanaged(NodeId),
+    seen: *std.StringHashMapUnmanaged(void),
+    out: *std.ArrayListUnmanaged([]u8),
+    io: std.Io,
+    entry_dir: []const u8,
+    depth: u8,
+) anyerror!void {
+    switch (arena.get(obj_id).*) {
+        .object_expr => |o| {
+            for (o.props) |p| switch (p) {
+                .kv => |kv| if (!kv.computed) switch (arena.get(kv.key).*) {
+                    .ident => |id| try addExportName(alloc, seen, out, id.name),
+                    .str_lit => |s| try addExportName(alloc, seen, out, s.value),
+                    else => {},
+                },
+                .shorthand => |id_node| if (arena.get(id_node).* == .ident) {
+                    try addExportName(alloc, seen, out, arena.get(id_node).ident.name);
+                },
+                .method => |m| if (!m.computed) switch (arena.get(m.key).*) {
+                    .ident => |id| try addExportName(alloc, seen, out, id.name),
+                    .str_lit => |s| try addExportName(alloc, seen, out, s.value),
+                    else => {},
+                },
+                .spread => |sp| {
+                    try collectObjectPropNames(arena, alloc, sp, var_map, seen, out, io, entry_dir, depth);
+                },
+            };
+        },
+        .ident => |id| {
+            if (var_map.get(id.name)) |rhs| {
+                if (rhs != obj_id) {
+                    try collectObjectPropNames(arena, alloc, rhs, var_map, seen, out, io, entry_dir, depth);
+                }
+            }
+        },
+        .call_expr => |c| {
+            // `Object.assign(target, src1, ...)` / `Object.freeze(obj)`
+            if (arena.get(c.callee).* == .member_expr) {
+                const m = arena.get(c.callee).member_expr;
+                if (!m.computed and arena.get(m.object).* == .ident and std.mem.eql(u8, arena.get(m.object).ident.name, "Object") and arena.get(m.prop).* == .ident) {
+                    const prop_name = arena.get(m.prop).ident.name;
+                    if (std.mem.eql(u8, prop_name, "assign") or std.mem.eql(u8, prop_name, "freeze") or std.mem.eql(u8, prop_name, "seal")) {
+                        for (c.args) |a| {
+                            if (!a.spread) try collectObjectPropNames(arena, alloc, a.expr, var_map, seen, out, io, entry_dir, depth);
+                        }
+                        return;
+                    }
+                }
+            }
+            // `require("./sub")`
+            if (arena.get(c.callee).* == .ident and std.mem.eql(u8, arena.get(c.callee).ident.name, "require") and c.args.len == 1 and !c.args[0].spread) {
+                if (arena.get(c.args[0].expr).* == .str_lit and depth < 4) {
+                    const req_spec = arena.get(c.args[0].expr).str_lit.value;
+                    if (std.mem.startsWith(u8, req_spec, "./") or std.mem.startsWith(u8, req_spec, "../")) {
+                        if (try resolveRelativeCjsFile(entry_dir, req_spec, io, alloc)) |sub_path| {
+                            defer alloc.free(sub_path);
+                            const sub_names = try discoverCjsExportNames(sub_path, io, alloc, depth + 1);
+                            defer {
+                                for (sub_names) |sn| alloc.free(sn);
+                                alloc.free(sub_names);
+                            }
+                            for (sub_names) |sn| try addExportName(alloc, seen, out, sn);
+                        }
+                    }
+                }
+            }
+        },
+        .assign_expr => |a| {
+            // Chained assignment: `module.exports = exports = { ... }`
+            if (a.op == .eq) {
+                try collectObjectPropNames(arena, alloc, a.right, var_map, seen, out, io, entry_dir, depth);
+            }
+        },
+        else => {},
+    }
+}
+
+fn resolveRelativeCjsFile(base_dir: []const u8, rel_spec: []const u8, io: std.Io, alloc: std.mem.Allocator) !?[]u8 {
+    const joined = try std.fs.path.join(alloc, &.{ base_dir, rel_spec });
+    switch (try pathKind(joined, io)) {
+        .file => return joined,
+        .directory => {
+            if (try resolveDirectoryEntryPath(joined, io, alloc)) |entry| {
+                alloc.free(joined);
+                return entry;
+            }
+        },
+        .missing => {},
+    }
+    alloc.free(joined);
+    for ([_][]const u8{ ".js", ".cjs" }) |ext| {
+        const cand = try std.fmt.allocPrint(alloc, "{s}/{s}{s}", .{ base_dir, rel_spec, ext });
+        if (try pathKind(cand, io) == .file) return cand;
+        alloc.free(cand);
+    }
+    return null;
+}
+
+fn collectCjsExportsFromStmts(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    stmts: []const NodeId,
+    var_map: *std.StringHashMapUnmanaged(NodeId),
+    seen: *std.StringHashMapUnmanaged(void),
+    out: *std.ArrayListUnmanaged([]u8),
+    io: std.Io,
+    entry_dir: []const u8,
+    depth: u8,
+) anyerror!void {
+    for (stmts) |stmt_id| {
+        switch (arena.get(stmt_id).*) {
+            .var_decl => |v| {
+                for (v.declarators) |d| {
+                    if (d.init) |init_id| {
+                        if (arena.get(d.id).* == .ident) {
+                            try var_map.put(alloc, arena.get(d.id).ident.name, init_id);
+                        }
+                    }
+                }
+            },
+            .expr_stmt => |es| {
+                switch (arena.get(es.expr).*) {
+                    .assign_expr => |a| {
+                        if (a.op != .eq) continue;
+                        if (isExportsTarget(arena, a.left)) {
+                            try collectObjectPropNames(arena, alloc, a.right, var_map, seen, out, io, entry_dir, depth);
+                        } else if (arena.get(a.left).* == .member_expr) {
+                            const m = arena.get(a.left).member_expr;
+                            if (isExportsTarget(arena, m.object)) {
+                                if (!m.computed and arena.get(m.prop).* == .ident) {
+                                    try addExportName(alloc, seen, out, arena.get(m.prop).ident.name);
+                                } else if (m.computed and arena.get(m.prop).* == .str_lit) {
+                                    try addExportName(alloc, seen, out, arena.get(m.prop).str_lit.value);
+                                }
+                            }
+                        }
+                    },
+                    .call_expr => |c| {
+                        // `Object.assign(module.exports, ...)` / `Object.defineProperty(exports, "k", ...)` / `Object.defineProperties(exports, { ... })`
+                        if (arena.get(c.callee).* == .member_expr) {
+                            const m = arena.get(c.callee).member_expr;
+                            if (!m.computed and arena.get(m.object).* == .ident and std.mem.eql(u8, arena.get(m.object).ident.name, "Object") and arena.get(m.prop).* == .ident) {
+                                const fn_name = arena.get(m.prop).ident.name;
+                                if (std.mem.eql(u8, fn_name, "assign") and c.args.len >= 2 and !c.args[0].spread and isExportsTarget(arena, c.args[0].expr)) {
+                                    for (c.args[1..]) |arg| {
+                                        if (!arg.spread) try collectObjectPropNames(arena, alloc, arg.expr, var_map, seen, out, io, entry_dir, depth);
+                                    }
+                                } else if (std.mem.eql(u8, fn_name, "defineProperty") and c.args.len >= 2 and !c.args[0].spread and isExportsTarget(arena, c.args[0].expr)) {
+                                    if (!c.args[1].spread and arena.get(c.args[1].expr).* == .str_lit) {
+                                        try addExportName(alloc, seen, out, arena.get(c.args[1].expr).str_lit.value);
+                                    }
+                                } else if (std.mem.eql(u8, fn_name, "defineProperties") and c.args.len >= 2 and !c.args[0].spread and isExportsTarget(arena, c.args[0].expr)) {
+                                    if (!c.args[1].spread) {
+                                        try collectObjectPropNames(arena, alloc, c.args[1].expr, var_map, seen, out, io, entry_dir, depth);
+                                    }
+                                }
+                            }
+                        }
+                        // Unwrap top-level IIFE `(function() { ... })()`
+                        if (arena.get(c.callee).* == .fn_expr) {
+                            const body = arena.get(c.callee).fn_expr.body;
+                            if (arena.get(body).* == .block) {
+                                try collectCjsExportsFromStmts(arena, alloc, arena.get(body).block.body, var_map, seen, out, io, entry_dir, depth);
+                            }
+                        }
+                    },
+                    else => {},
+                }
+            },
+            .block => |b| {
+                try collectCjsExportsFromStmts(arena, alloc, b.body, var_map, seen, out, io, entry_dir, depth);
+            },
+            else => {},
+        }
+    }
+}
+
+/// Statically discover exportable property names from an opaque CJS file
+/// (used to lower `export * from "opaque-cjs"` in ESM output).
+fn discoverCjsExportNames(entry_path: []const u8, io: std.Io, alloc: std.mem.Allocator, depth: u8) anyerror![][]u8 {
+    const code = (try readTextFile(entry_path, io, alloc)) orelse return &.{};
+    defer alloc.free(code);
+
+    var parse_arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer parse_arena_state.deinit();
+    const pa = parse_arena_state.allocator();
+
+    var node_arena = ast.Arena.init(pa);
+    var diags = diagnostics.DiagnosticList{};
+    var p = parser.Parser.init(code, entry_path, &node_arena, pa, &diags, .{
+        .typescript = false,
+        .jsx = false,
+        .decorators = false,
+    });
+    const prog_id = p.parseProgram() catch return &.{};
+
+    var var_map = std.StringHashMapUnmanaged(NodeId).empty;
+    defer var_map.deinit(alloc);
+    var seen = std.StringHashMapUnmanaged(void).empty;
+    defer seen.deinit(alloc);
+    var out = std.ArrayListUnmanaged([]u8).empty;
+    errdefer {
+        for (out.items) |n| alloc.free(n);
+        out.deinit(alloc);
+    }
+
+    const entry_dir = std.fs.path.dirname(entry_path) orelse ".";
+    try collectCjsExportsFromStmts(&node_arena, alloc, node_arena.get(prog_id).program.body, &var_map, &seen, &out, io, entry_dir, depth);
+    return try out.toOwnedSlice(alloc);
 }

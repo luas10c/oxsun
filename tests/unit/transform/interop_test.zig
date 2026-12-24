@@ -218,3 +218,62 @@ test "CjsScanner reports a missing file without failing" {
     try testing.expect(!result.has_named_exports);
     try testing.expect(!result.has_require_calls);
 }
+
+test "export * from opaque CJS rewrites to explicit require destructure + named exports" {
+    const alloc = testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try writePkg(&tmp, io, alloc, "node_modules/opaque-pkg", &.{
+        .{ .path = "package.json", .data = "{\"main\":\"index.js\"}" },
+        .{ .path = "index.js", .data = "const helper = 1;\nmodule.exports = { foo: 1, bar() {}, helper, default: 99 };\n" },
+    });
+
+    const out = try interopWithTmpPkg(&tmp, alloc, "export * from \"opaque-pkg\";");
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "createRequire(import.meta.url)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "require(\"opaque-pkg\")") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "export * from") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "_opaque_pkg_foo as foo") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_opaque_pkg_bar as bar") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_opaque_pkg_helper as helper") != null);
+    // `export *` must never re-export `default`.
+    try testing.expect(std.mem.indexOf(u8, out, "as default") == null);
+}
+
+test "export * from opaque CJS follows local bindings, Object.freeze, and relative require" {
+    const alloc = testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try writePkg(&tmp, io, alloc, "node_modules/chain-pkg", &.{
+        .{ .path = "package.json", .data = "{\"main\":\"index.js\"}" },
+        .{ .path = "index.js", .data = "module.exports = require(\"./lib\");\n" },
+        .{ .path = "lib.js", .data = "const api = { alpha: 1, beta: 2 };\nmodule.exports = Object.freeze(api);\n" },
+    });
+
+    const out = try interopWithTmpPkg(&tmp, alloc, "export * from \"chain-pkg\";");
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "require(\"chain-pkg\")") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_chain_pkg_alpha as alpha") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_chain_pkg_beta as beta") != null);
+}
+
+test "export * from unresolvable dynamic CJS stays untouched without spurious helper" {
+    const alloc = testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try writePkg(&tmp, io, alloc, "node_modules/dyn-pkg", &.{
+        .{ .path = "package.json", .data = "{\"main\":\"index.js\"}" },
+        .{ .path = "index.js", .data = "module.exports = makeDynamic();\n" },
+    });
+
+    const out = try interopWithTmpPkg(&tmp, alloc, "export * from \"dyn-pkg\";");
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "export * from \"dyn-pkg\";") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "createRequire") == null);
+}
