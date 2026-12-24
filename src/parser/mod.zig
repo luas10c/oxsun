@@ -3224,12 +3224,22 @@ pub const Parser = struct {
         const start_col = self.cur.span.col;
         self.advance(); // namespace/module
         var id: ?@import("ast").NodeId = null;
+        var dotted: std.ArrayListUnmanaged(@import("ast").NodeId) = .empty;
         if (self.cur.kind == .ident or self.cur.kind == .string) {
             if (isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr() else {
                 const raw = self.cur.raw;
                 const sp = self.cur.span;
                 self.advance();
                 id = try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = sp } });
+            }
+        }
+        // Dotted namespace name: `namespace A.B.C {}` desugars to
+        // nested ts_namespace nodes.
+        if (id) |first_id| {
+            try dotted.append(self.alloc, first_id);
+            while (self.eat(.dot)) {
+                if (self.cur.kind != .ident) return error.ParseError;
+                try dotted.append(self.alloc, try self.parseIdentExpr());
             }
         }
         var body: []@import("ast").NodeId = &.{};
@@ -3243,6 +3253,17 @@ pub const Parser = struct {
             body = try stmts.toOwnedSlice(self.alloc);
         }
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
+        if (dotted.items.len > 1) {
+            var current_body = body;
+            var idx = dotted.items.len;
+            var result: @import("ast").NodeId = 0;
+            while (idx > 0) {
+                idx -= 1;
+                result = try self.arena.push(.{ .ts_namespace = .{ .id = dotted.items[idx], .body = current_body, .span = sp } });
+                current_body = try self.alloc.dupe(@import("ast").NodeId, &.{result});
+            }
+            return result;
+        }
         const idnode = if (id) |i| i else try self.arena.push(.{ .ident = .{ .name = "ns", .span = sp } });
         return try self.arena.push(.{ .ts_namespace = .{ .id = idnode, .body = body, .span = sp } });
     }

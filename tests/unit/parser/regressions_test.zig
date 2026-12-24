@@ -750,6 +750,23 @@ test "this parameters are erased from functions, methods and arrows" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "parenthesized anonymous function expression statement keeps parens" {
+    const alloc = testing.allocator;
+    const out = try renderTs("(function() { return x });\nfor (let x of []) { (function() { return x}); }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "(function()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
+test "dotted namespace lowers to nested IIFEs" {
+    const alloc = testing.allocator;
+    const out = try renderTs("namespace b.a { export const v = 1; }\nconsole.log(b.a.v);\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "var b") != null);
+    try testing.expect(std.mem.indexOf(u8, out, ".a") != null);
+    try testing.expect(std.mem.indexOf(u8, out, ".;") == null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

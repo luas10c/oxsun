@@ -193,7 +193,19 @@ pub const Codegen = struct {
             .program => try self.genProgram(node.program),
             .block => try self.genBlock(node.block),
             .expr_stmt => {
+                // Anonymous function/class expressions and object
+                // literals as statements need parens to stay expressions
+                // (`(function() {})` is not a declaration).
+                const inner = self.arena.get(node.expr_stmt.expr);
+                const needs_parens = switch (inner.*) {
+                    .fn_expr => |f| f.id == null,
+                    .class_expr => |c| c.id == null,
+                    .object_expr => true,
+                    else => false,
+                };
+                if (needs_parens) try self.w("(");
                 try self.gen(node.expr_stmt.expr);
+                if (needs_parens) try self.w(")");
                 try self.w(";");
             },
             .empty_stmt => {},
@@ -1806,6 +1818,14 @@ pub const Codegen = struct {
                     try self.w(";");
                 },
                 .all => {},
+            },
+            .ts_namespace => |n| {
+                // Nested namespace: generate its IIFE, then sync the
+                // inner binding onto the parent namespace object.
+                try self.gen(stmt_id);
+                const inner_name = self.arena.get(n.id).ident.name;
+                try self.nl();
+                try self.wf("{s}.{s} = {s};", .{ ns_name, inner_name, inner_name });
             },
             else => try self.gen(stmt_id),
         }
