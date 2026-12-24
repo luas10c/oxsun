@@ -1,0 +1,86 @@
+const std = @import("std");
+const testing = std.testing;
+const transform = @import("transform");
+const react_compiler = transform.react_compiler;
+const util = @import("../../util.zig");
+
+fn compileReact19(source: []const u8, alloc: std.mem.Allocator) ![]const u8 {
+    var parsed = try util.parse(source, alloc, .{ .typescript = true, .jsx = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    try react_compiler.transformReact19(&parsed.arena, parsed.alloc, parsed.program_id);
+    return util.render(&parsed, alloc);
+}
+
+test "forwardRef unwraps into ref prop for ident and object pattern props" {
+    const alloc = testing.allocator;
+    const out1 = try compileReact19(
+        \\import { forwardRef } from "react";
+        \\const Input = forwardRef((props, ref) => { return props.value; });
+    , alloc);
+    defer alloc.free(out1);
+    try testing.expect(std.mem.indexOf(u8, out1, "forwardRef") == null);
+    try testing.expect(std.mem.indexOf(u8, out1, "{ ref, ...props }") != null);
+
+    const out2 = try compileReact19(
+        \\import { forwardRef } from "react";
+        \\const Button = forwardRef(({ label }, ref) => { return label; });
+    , alloc);
+    defer alloc.free(out2);
+    try testing.expect(std.mem.indexOf(u8, out2, "forwardRef") == null);
+    try testing.expect(std.mem.indexOf(u8, out2, "{ label, ref }") != null);
+}
+
+test "memo unwraps without comparator and preserves custom comparator" {
+    const alloc = testing.allocator;
+    const out1 = try compileReact19(
+        \\import { memo } from "react";
+        \\const Card = memo((props) => { return props.title; });
+    , alloc);
+    defer alloc.free(out1);
+    try testing.expect(std.mem.indexOf(u8, out1, "memo(") == null);
+    try testing.expect(std.mem.indexOf(u8, out1, "const Card =") != null);
+
+    const out2 = try compileReact19(
+        \\import { memo } from "react";
+        \\const Card = memo((props) => { return props.title; }, areEqual);
+    , alloc);
+    defer alloc.free(out2);
+    try testing.expect(std.mem.indexOf(u8, out2, "memo(") != null);
+    try testing.expect(std.mem.indexOf(u8, out2, "areEqual") != null);
+}
+
+test "useMemo and useCallback lower to react/compiler-runtime cache slots" {
+    const alloc = testing.allocator;
+    const out = try compileReact19(
+        \\import { useMemo, useCallback } from "react";
+        \\function Comp(props) {
+        \\  const total = useMemo(() => props.a + props.b, [props.a, props.b]);
+        \\  const label = useMemo(() => "static", []);
+        \\  const onClick = useCallback(() => props.onPress(), [props.onPress]);
+        \\  return [total, label, onClick];
+        \\}
+    , alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "import { c as _c } from \"react/compiler-runtime\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const $ = _c(6);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "Symbol.for(\"react.memo_cache_sentinel\")") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "$[0] !== props.a || $[1] !== props.b") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "useMemo(") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "useCallback(") == null);
+}
+
+test "use no memo directive skips memoization lowering" {
+    const alloc = testing.allocator;
+    const out = try compileReact19(
+        \\import { useMemo } from "react";
+        \\function Comp(props) {
+        \\  "use no memo";
+        \\  const v = useMemo(() => props.a, [props.a]);
+        \\  return v;
+        \\}
+    , alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "react/compiler-runtime") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "useMemo(") != null);
+}

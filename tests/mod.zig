@@ -24,6 +24,7 @@ test {
     _ = @import("unit/transform/module_interop_test.zig");
     _ = @import("unit/transform/output_options_test.zig");
     _ = @import("unit/transform/pipeline_test.zig");
+    _ = @import("unit/transform/react_compiler_test.zig");
     _ = @import("unit/transform/strip_types_test.zig");
     // shared helpers
     _ = @import("util.zig");

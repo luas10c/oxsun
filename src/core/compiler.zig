@@ -454,6 +454,7 @@ pub fn compileWithArena(
             .fragment = cfg.transform.react.jsx_fragment,
             .import_source = cfg.transform.react.jsx_import_source,
         },
+        .react_compiler_19 = if (cfg.transform.react.compiler) |rc| rc.enabled and rc.target == .@"19" else false,
         .src_file = filename,
         .module_strict = cfg.module.strict,
         .esmodule_interop = cfg.module.es_module_interop,

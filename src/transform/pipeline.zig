@@ -7,6 +7,7 @@ const class_names = @import("./class_names.zig");
 const modules = @import("./modules.zig");
 const decorators = @import("./decorators.zig");
 const jsx = @import("./jsx.zig");
+const react_compiler = @import("./react_compiler.zig");
 
 const strip = @import("strip_types.zig");
 const elide = @import("elide_imports.zig");
@@ -19,6 +20,7 @@ pub const PipelineConfig = struct {
     typescript: bool = true,
     jsx: bool = false,
     jsx_cfg: jsx.JsxConfig = .{},
+    react_compiler_19: bool = false,
     src_file: []const u8 = "",
     module_strict: bool = false,
     esmodule_interop: bool = false,
@@ -59,6 +61,7 @@ pub fn run(
         try strip.lowerUsingDecls(arena, alloc);
     }
     if (cfg.jsx and (!strip_ran or strip_saw_jsx)) try jsx.transformJsx(arena, alloc, cfg.jsx_cfg, program_id);
+    if (cfg.react_compiler_19) try react_compiler.transformReact19(arena, alloc, program_id);
     // Interop must run before alias/path rewriting: that rewrite turns
     // bare specifiers into relative file paths, and the interop pass
     // only considers bare package specifiers — running it afterwards

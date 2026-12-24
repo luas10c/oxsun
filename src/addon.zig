@@ -113,7 +113,24 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned:
             if (getProp(env, tr, "react")) |react| {
                 if (getStringProp(env, react, "runtime", alloc)) |rt| {
                     defer rt.deinit(alloc);
-                    if (std.mem.eql(u8, rt.bytes, "automatic")) cfg.transform.react.jsx_runtime = .automatic else if (std.mem.eql(u8, rt.bytes, "classic")) cfg.transform.react.jsx_runtime = .classic;
+                    if (std.mem.eql(u8, rt.bytes, "automatic_dev") or std.mem.eql(u8, rt.bytes, "jsxdev")) {
+                        cfg.transform.react.jsx_runtime = .automatic_dev;
+                    } else if (std.mem.eql(u8, rt.bytes, "automatic")) {
+                        cfg.transform.react.jsx_runtime = .automatic;
+                    } else if (std.mem.eql(u8, rt.bytes, "classic")) {
+                        cfg.transform.react.jsx_runtime = .classic;
+                    }
+                }
+                if (getBoolProp(env, react, "compiler")) |enabled| {
+                    cfg.transform.react.compiler = .{ .enabled = enabled, .target = .@"19" };
+                } else if (getProp(env, react, "compiler")) |rc| {
+                    var rc_cfg = core.config.ReactCompilerConfig{ .enabled = true, .target = .@"19" };
+                    if (getBoolProp(env, rc, "enabled")) |en| rc_cfg.enabled = en;
+                    if (getStringProp(env, rc, "target", alloc)) |t| {
+                        defer t.deinit(alloc);
+                        if (std.mem.eql(u8, t.bytes, "17")) rc_cfg.target = .@"17" else if (std.mem.eql(u8, t.bytes, "18")) rc_cfg.target = .@"18" else if (std.mem.eql(u8, t.bytes, "19")) rc_cfg.target = .@"19";
+                    }
+                    cfg.transform.react.compiler = rc_cfg;
                 }
                 if (getStringProp(env, react, "factory", alloc)) |f| {
                     defer f.deinit(alloc);

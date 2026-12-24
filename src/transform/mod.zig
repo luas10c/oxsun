@@ -6,4 +6,5 @@ pub const jsx = @import("./jsx.zig");
 pub const module_interop = @import("./module_interop.zig");
 pub const modules = @import("./modules.zig");
 pub const pipeline = @import("./pipeline.zig");
+pub const react_compiler = @import("./react_compiler.zig");
 pub const strip_types = @import("./strip_types.zig");
