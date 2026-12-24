@@ -435,6 +435,14 @@ pub const Lexer = struct {
                 continue;
             } else break;
         }
+        if (self.pos == start) {
+            self.advance();
+            return .{
+                .kind = .invalid,
+                .span = self.spanFrom(start, sl, sc),
+                .raw = self.src[start..self.pos],
+            };
+        }
         const raw = self.src[start..self.pos];
         const kind = tok.lookupKeyword(raw) orelse .ident;
         return .{

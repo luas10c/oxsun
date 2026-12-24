@@ -1561,8 +1561,13 @@ pub const Parser = struct {
                 if (self.opts.typescript and self.cur.kind == .kw_implements) {
                     self.advance();
                     while (self.cur.kind != .lbrace and self.cur.kind != .eof) {
+                        const before = self.cur.span.start;
                         _ = try self.parseTsType();
-                        if (self.cur.kind == .comma) self.advance();
+                        if (self.cur.kind == .comma) {
+                            self.advance();
+                        } else if (self.cur.span.start == before) {
+                            return error.ParseError;
+                        }
                     }
                 }
                 const body = try self.parseClassBody();
@@ -1585,12 +1590,20 @@ pub const Parser = struct {
                     return try self.arena.push(.{ .new_target = .{ .span = sp0 } });
                 }
                 var callee = try self.parsePrimary();
-                while (self.cur.kind == .dot or self.cur.kind == .question_dot) {
-                    const optional = self.cur.kind == .question_dot;
-                    self.advance();
-                    const prop = try self.parseIdentExpr();
-                    const sp = expr_span(self.arena, callee);
-                    callee = try self.arena.push(.{ .member_expr = .{ .object = callee, .prop = prop, .computed = false, .optional = optional, .span = sp } });
+                while (self.cur.kind == .dot or self.cur.kind == .question_dot or self.cur.kind == .lbracket) {
+                    if (self.cur.kind == .lbracket) {
+                        self.advance(); // [
+                        const prop = try self.parseExpr();
+                        try self.expect(.rbracket);
+                        const sp = expr_span(self.arena, callee);
+                        callee = try self.arena.push(.{ .member_expr = .{ .object = callee, .prop = prop, .computed = true, .optional = false, .span = sp } });
+                    } else {
+                        const optional = self.cur.kind == .question_dot;
+                        self.advance();
+                        const prop = try self.parseIdentExpr();
+                        const sp = expr_span(self.arena, callee);
+                        callee = try self.arena.push(.{ .member_expr = .{ .object = callee, .prop = prop, .computed = false, .optional = optional, .span = sp } });
+                    }
                 }
                 if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
                 var args: []@import("ast").Argument = &.{};
@@ -1675,8 +1688,7 @@ pub const Parser = struct {
                     (self.jsxEnabled() or self.lx.peek().kind == .gt))
                 {
                     const raw = self.consumeJsxRaw();
-                    const out = self.transformJsx(raw);
-                    return try self.arena.push(.{ .raw_js = .{ .code = out, .span = @import("ast").Span{ .start = 0, .end = 0, .line = 1, .col = 1 } } });
+                    return try self.transformJsxToAst(raw, sp0);
                 }
                 if (self.opts.typescript and self.cur.kind == .lt) {
                     self.skipTypeParams();
@@ -2702,8 +2714,13 @@ pub const Parser = struct {
         if (self.opts.typescript and self.cur.kind == .kw_implements) {
             self.advance();
             while (self.cur.kind != .lbrace and self.cur.kind != .eof) {
+                const before = self.cur.span.start;
                 _ = try self.parseTsType();
-                if (self.cur.kind == .comma) self.advance();
+                if (self.cur.kind == .comma) {
+                    self.advance();
+                } else if (self.cur.span.start == before) {
+                    return error.ParseError;
+                }
             }
         }
         const body = try self.parseClassBody();
@@ -3435,10 +3452,9 @@ pub const Parser = struct {
         } });
     }
 
-    fn transformJsx(self: *Parser, src: []const u8) []const u8 {
+    fn transformJsxToAst(self: *Parser, src: []const u8, span: @import("ast").Span) anyerror!@import("ast").NodeId {
         var i: usize = 0;
-        const res = self.jsxParseElement(src, &i);
-        return res;
+        return self.jsxParseElementNode(src, &i, span);
     }
 
     fn jsxSkipWs(src: []const u8, i: *usize) void {
@@ -3449,7 +3465,7 @@ pub const Parser = struct {
         const start = i.*;
         while (i.* < src.len) {
             const c = src[i.*];
-            if (std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c == '.' or c == '-') {
+            if (std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c == '.' or c == '-' or c == ':') {
                 i.* += 1;
             } else break;
         }
@@ -3457,14 +3473,33 @@ pub const Parser = struct {
         return self.alloc.dupe(u8, src[start..i.*]) catch "";
     }
 
-    fn jsxNameToExpr(self: *Parser, name: []const u8) []const u8 {
-        if (name.len == 0) return "";
-        // fragment handled separately
-        if (name[0] >= 'a' and name[0] <= 'z' and std.mem.indexOfScalar(u8, name, '.') == null) {
-            // quoted string for host components
-            return std.fmt.allocPrint(self.alloc, "\"{s}\"", .{name}) catch name;
+    fn jsxDottedExprToNode(self: *Parser, name: []const u8, span: @import("ast").Span) anyerror!@import("ast").NodeId {
+        var it = std.mem.splitScalar(u8, name, '.');
+        const first = it.next().?;
+        var node = try self.arena.push(.{ .ident = .{ .name = first, .span = span } });
+        while (it.next()) |part| {
+            const prop = try self.arena.push(.{ .ident = .{ .name = part, .span = span } });
+            node = try self.arena.push(.{ .member_expr = .{
+                .object = node,
+                .prop = prop,
+                .computed = false,
+                .optional = false,
+                .span = span,
+            } });
         }
-        return name; // component identifier / member
+        return node;
+    }
+
+    fn jsxNameToNode(self: *Parser, name: []const u8, span: @import("ast").Span) anyerror!@import("ast").NodeId {
+        if (name.len == 0) {
+            return self.arena.push(.{ .str_lit = .{ .raw = "\"\"", .value = "", .span = span } });
+        }
+        if (name[0] >= 'a' and name[0] <= 'z' and std.mem.indexOfScalar(u8, name, '.') == null) {
+            const raw = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{name});
+            return self.arena.push(.{ .str_lit = .{ .raw = raw, .value = name, .span = span } });
+        }
+        // Component identifier or dotted member expression (`Foo`, `Foo.Bar`, `this._tagName`).
+        return self.jsxDottedExprToNode(name, span);
     }
 
     fn jsxFactoryExpr(self: *Parser) []const u8 {
@@ -3475,54 +3510,186 @@ pub const Parser = struct {
         return if (self.opts.jsx_fragment.len > 0) self.opts.jsx_fragment else "React.Fragment";
     }
 
-    fn jsxAutomaticCall(self: *Parser, tag_expr: []const u8, props: []const u8, children: JsxChildren) []const u8 {
-        if (children.count == 0) {
-            self.jsx_uses_jsx = true;
-            const p: []const u8 = if (std.mem.eql(u8, props, "null")) "{}" else props;
-            return std.fmt.allocPrint(self.alloc, "_jsx({s}, {s})", .{ tag_expr, p }) catch "";
-        }
-        if (children.count == 1) {
-            self.jsx_uses_jsx = true;
-            if (std.mem.eql(u8, props, "null")) {
-                return std.fmt.allocPrint(self.alloc, "_jsx({s}, {{ children: {s} }})", .{ tag_expr, children.text }) catch "";
+    /// Scan from just after `{` to the matching `}`, respecting string literals,
+    /// template literals (with nested `${...}`), and JS comments.
+    fn jsxScanBraceExpr(src: []const u8, i: *usize) []const u8 {
+        const start = i.*;
+        var depth: u32 = 1;
+        while (i.* < src.len and depth > 0) {
+            const c = src[i.*];
+            if (c == '"' or c == '\'') {
+                const q = c;
+                i.* += 1;
+                while (i.* < src.len and src[i.*] != q) {
+                    if (src[i.*] == '\\' and i.* + 1 < src.len) i.* += 1;
+                    i.* += 1;
+                }
+                if (i.* < src.len) i.* += 1;
+                continue;
             }
-            return std.fmt.allocPrint(self.alloc, "_jsx({s}, {s}, children: {s} }})", .{ tag_expr, props[0 .. props.len - 1], children.text }) catch "";
+            if (c == '`') {
+                i.* += 1;
+                while (i.* < src.len and src[i.*] != '`') {
+                    if (src[i.*] == '\\' and i.* + 1 < src.len) {
+                        i.* += 2;
+                        continue;
+                    }
+                    if (src[i.*] == '$' and i.* + 1 < src.len and src[i.* + 1] == '{') {
+                        i.* += 2;
+                        _ = jsxScanBraceExpr(src, i);
+                        continue;
+                    }
+                    i.* += 1;
+                }
+                if (i.* < src.len) i.* += 1;
+                continue;
+            }
+            if (c == '/' and i.* + 1 < src.len) {
+                if (src[i.* + 1] == '/') {
+                    i.* += 2;
+                    while (i.* < src.len and src[i.*] != '\n') i.* += 1;
+                    continue;
+                }
+                if (src[i.* + 1] == '*') {
+                    i.* += 2;
+                    while (i.* + 1 < src.len and !(src[i.*] == '*' and src[i.* + 1] == '/')) i.* += 1;
+                    if (i.* + 1 < src.len) i.* += 2;
+                    continue;
+                }
+            }
+            if (c == '{') {
+                depth += 1;
+                i.* += 1;
+                continue;
+            }
+            if (c == '}') {
+                depth -= 1;
+                if (depth == 0) break;
+                i.* += 1;
+                continue;
+            }
+            i.* += 1;
         }
-        self.jsx_uses_jsxs = true;
-        if (std.mem.eql(u8, props, "null")) {
-            return std.fmt.allocPrint(self.alloc, "_jsxs({s}, {{ children: [{s}] }})", .{ tag_expr, children.text }) catch "";
-        }
-        return std.fmt.allocPrint(self.alloc, "_jsxs({s}, {s}, children: [{s}] }})", .{ tag_expr, props[0 .. props.len - 1], children.text }) catch "";
+        const expr_src = src[start..i.*];
+        if (i.* < src.len and src[i.*] == '}') i.* += 1;
+        return expr_src;
     }
 
-    fn jsxParseElement(self: *Parser, src: []const u8, i: *usize) []const u8 {
+    /// Parse a JSX expression container (`{expr}`) with a real sub-Parser
+    /// into `self.arena`, returning `null` for empty/comment-only containers
+    /// (`{/* comment */}`). Falls back to `raw_js` only on unrecoverable
+    /// syntax errors in broken error-recovery fixtures.
+    fn jsxParseEmbeddedExpr(self: *Parser, expr_src: []const u8, fallback_span: @import("ast").Span) anyerror!?@import("ast").NodeId {
+        var sub_diags = diagnostics.DiagnosticList{};
+        var sub = Parser.init(expr_src, self.filename, self.arena, self.alloc, &sub_diags, self.opts);
+        sub.expr_depth = self.expr_depth + 1;
+        sub.stmt_depth = self.stmt_depth + 1;
+        sub.await_ctx = self.await_ctx;
+        sub.gen_ctx = self.gen_ctx;
+        if (sub.cur.kind == .eof) return null;
+        const parsed = sub.parseExpr() catch {
+            return try self.arena.push(.{ .raw_js = .{ .code = expr_src, .span = fallback_span } });
+        };
+        if (sub.cur.kind != .eof or sub_diags.hasErrors()) {
+            return try self.arena.push(.{ .raw_js = .{ .code = expr_src, .span = fallback_span } });
+        }
+        self.jsx_uses_jsx = self.jsx_uses_jsx or sub.jsx_uses_jsx;
+        self.jsx_uses_jsxs = self.jsx_uses_jsxs or sub.jsx_uses_jsxs;
+        self.jsx_uses_fragment = self.jsx_uses_fragment or sub.jsx_uses_fragment;
+        self.saw_decorators = self.saw_decorators or sub.saw_decorators;
+        self.saw_imports = self.saw_imports or sub.saw_imports;
+        self.saw_module_specifier = self.saw_module_specifier or sub.saw_module_specifier;
+        return parsed;
+    }
+
+    fn jsxBuildCallNode(
+        self: *Parser,
+        tag_node: @import("ast").NodeId,
+        props_list: *std.ArrayListUnmanaged(@import("ast").ObjectProp),
+        children: []const @import("ast").NodeId,
+        span: @import("ast").Span,
+    ) anyerror!@import("ast").NodeId {
+        if (self.opts.jsx_automatic) {
+            const factory_name: []const u8 = if (children.len > 1) blk: {
+                self.jsx_uses_jsxs = true;
+                break :blk "_jsxs";
+            } else blk: {
+                self.jsx_uses_jsx = true;
+                break :blk "_jsx";
+            };
+            if (children.len == 1) {
+                const key = try self.arena.push(.{ .ident = .{ .name = "children", .span = span } });
+                try props_list.append(self.alloc, .{ .kv = .{ .key = key, .value = children[0], .computed = false, .span = span } });
+            } else if (children.len > 1) {
+                const elems = try self.alloc.alloc(?@import("ast").NodeId, children.len);
+                for (children, 0..) |c, idx| elems[idx] = c;
+                const arr = try self.arena.push(.{ .array_expr = .{ .elements = elems, .span = span } });
+                const key = try self.arena.push(.{ .ident = .{ .name = "children", .span = span } });
+                try props_list.append(self.alloc, .{ .kv = .{ .key = key, .value = arr, .computed = false, .span = span } });
+            }
+            const props_node = try self.arena.push(.{ .object_expr = .{
+                .props = try props_list.toOwnedSlice(self.alloc),
+                .span = span,
+            } });
+            const callee = try self.arena.push(.{ .ident = .{ .name = factory_name, .span = span } });
+            const args = try self.alloc.alloc(@import("ast").Argument, 2);
+            args[0] = .{ .expr = tag_node, .spread = false };
+            args[1] = .{ .expr = props_node, .spread = false };
+            return self.arena.push(.{ .call_expr = .{
+                .callee = callee,
+                .type_args = &.{},
+                .args = args,
+                .optional = false,
+                .span = span,
+            } });
+        }
+
+        const props_node = if (props_list.items.len == 0)
+            try self.arena.push(.{ .null_lit = .{ .span = span } })
+        else
+            try self.arena.push(.{ .object_expr = .{
+                .props = try props_list.toOwnedSlice(self.alloc),
+                .span = span,
+            } });
+        const callee = try self.jsxDottedExprToNode(self.jsxFactoryExpr(), span);
+        const args = try self.alloc.alloc(@import("ast").Argument, 2 + children.len);
+        args[0] = .{ .expr = tag_node, .spread = false };
+        args[1] = .{ .expr = props_node, .spread = false };
+        for (children, 0..) |c, idx| args[2 + idx] = .{ .expr = c, .spread = false };
+        return self.arena.push(.{ .call_expr = .{
+            .callee = callee,
+            .type_args = &.{},
+            .args = args,
+            .optional = false,
+            .span = span,
+        } });
+    }
+
+    fn jsxParseElementNode(self: *Parser, src: []const u8, i: *usize, span: @import("ast").Span) anyerror!@import("ast").NodeId {
         jsxSkipWs(src, i);
-        if (i.* >= src.len or src[i.*] != '<') return "";
+        if (i.* >= src.len or src[i.*] != '<') {
+            return self.arena.push(.{ .null_lit = .{ .span = span } });
+        }
         i.* += 1; // <
-        const factory = self.jsxFactoryExpr();
-        // fragment?
+        var props: std.ArrayListUnmanaged(@import("ast").ObjectProp) = .empty;
+        // Fragment `<>...</>`
         if (i.* < src.len and src[i.*] == '>') {
             i.* += 1; // >
-            const children = self.jsxParseChildren(src, i);
-            // consume closing </>
+            const children = try self.jsxParseChildrenNodes(src, i, span);
             if (i.* + 1 < src.len and src[i.*] == '<' and src[i.* + 1] == '/') {
                 i.* += 2;
                 while (i.* < src.len and src[i.*] != '>') i.* += 1;
                 if (i.* < src.len) i.* += 1;
             }
-            if (self.opts.jsx_automatic) {
+            const tag_node = if (self.opts.jsx_automatic) blk: {
                 self.jsx_uses_fragment = true;
-                return self.jsxAutomaticCall("_Fragment", "null", children);
-            }
-            const frag = self.jsxFragmentExpr();
-            if (children.count == 0) return std.fmt.allocPrint(self.alloc, "{s}({s}, null)", .{ factory, frag }) catch "";
-            return std.fmt.allocPrint(self.alloc, "{s}({s}, null, {s})", .{ factory, frag, children.text }) catch "";
+                break :blk try self.arena.push(.{ .ident = .{ .name = "_Fragment", .span = span } });
+            } else try self.jsxDottedExprToNode(self.jsxFragmentExpr(), span);
+            return self.jsxBuildCallNode(tag_node, &props, children, span);
         }
         const name = self.jsxReadName(src, i);
-        const name_expr = self.jsxNameToExpr(name);
-        // attrs
-        const props = self.jsxParseAttrs(src, i);
-        // self-closing?
+        const tag_node = try self.jsxNameToNode(name, span);
+        try self.jsxParseAttrsNodes(src, i, &props, span);
         jsxSkipWs(src, i);
         var self_closing = false;
         if (i.* + 1 < src.len and src[i.*] == '/' and src[i.* + 1] == '>') {
@@ -3532,304 +3699,125 @@ pub const Parser = struct {
             i.* += 1;
         }
         if (self_closing) {
-            if (self.opts.jsx_automatic) {
-                return self.jsxAutomaticCall(name_expr, props, .{ .text = "", .count = 0 });
-            }
-            if (std.mem.eql(u8, props, "null")) {
-                return std.fmt.allocPrint(self.alloc, "{s}({s}, null)", .{ factory, name_expr }) catch "";
-            }
-            return std.fmt.allocPrint(self.alloc, "{s}({s}, {s})", .{ factory, name_expr, props }) catch "";
+            return self.jsxBuildCallNode(tag_node, &props, &.{}, span);
         }
-        const children = self.jsxParseChildren(src, i);
-        // consume closing tag </name>
+        const children = try self.jsxParseChildrenNodes(src, i, span);
+        // Consume closing tag `</name>`
         jsxSkipWs(src, i);
         if (i.* < src.len and src[i.*] == '<') {
             i.* += 1;
             if (i.* < src.len and src[i.*] == '/') i.* += 1;
-            while (i.* < src.len and (std.ascii.isAlphanumeric(src[i.*]) or src[i.*] == '.' or src[i.*] == '_' or src[i.*] == '$' or src[i.*] == '-')) i.* += 1;
+            while (i.* < src.len and (std.ascii.isAlphanumeric(src[i.*]) or src[i.*] == '.' or src[i.*] == '_' or src[i.*] == '$' or src[i.*] == '-' or src[i.*] == ':')) i.* += 1;
             jsxSkipWs(src, i);
             if (i.* < src.len and src[i.*] == '>') i.* += 1;
         }
-        if (self.opts.jsx_automatic) {
-            return self.jsxAutomaticCall(name_expr, props, children);
-        }
-        if (children.count == 0) {
-            if (std.mem.eql(u8, props, "null")) {
-                return std.fmt.allocPrint(self.alloc, "{s}({s}, null)", .{ factory, name_expr }) catch "";
-            }
-            return std.fmt.allocPrint(self.alloc, "{s}({s}, {s})", .{ factory, name_expr, props }) catch "";
-        }
-        if (std.mem.eql(u8, props, "null")) {
-            return std.fmt.allocPrint(self.alloc, "{s}({s}, null, {s})", .{ factory, name_expr, children.text }) catch "";
-        }
-        return std.fmt.allocPrint(self.alloc, "{s}({s}, {s}, {s})", .{ factory, name_expr, props, children.text }) catch "";
+        return self.jsxBuildCallNode(tag_node, &props, children, span);
     }
 
-    fn jsxParseAttrs(self: *Parser, src: []const u8, i: *usize) []const u8 {
-        var first = true;
-        // build object literal
-        var has = false;
-        var obj: std.ArrayListUnmanaged(u8) = .empty;
-        obj.appendSlice(self.alloc, "{") catch {};
+    fn jsxParseAttrsNodes(
+        self: *Parser,
+        src: []const u8,
+        i: *usize,
+        props: *std.ArrayListUnmanaged(@import("ast").ObjectProp),
+        span: @import("ast").Span,
+    ) anyerror!void {
         while (true) {
             jsxSkipWs(src, i);
             if (i.* >= src.len) break;
             if (src[i.*] == '>' or src[i.*] == '/') break;
-            if (src[i.*] == '{' and i.* + 1 < src.len and src[i.* + 1] == '.') {
-                // spread {...expr}
+            if (src[i.*] == '{') {
                 i.* += 1; // {
-                // find matching }
-                const start = i.*;
-                var depth: u32 = 1;
-                i.* += 1; // .
-                // skip ...
-                // expect ...
-                // consume until matching }
-                while (i.* < src.len and depth > 0) {
-                    if (src[i.*] == '{') depth += 1;
-                    if (src[i.*] == '}') depth -= 1;
-                    if (depth > 0) i.* += 1;
+                const expr_src = jsxScanBraceExpr(src, i);
+                const trimmed = std.mem.trimStart(u8, expr_src, " \t\n\r");
+                if (std.mem.startsWith(u8, trimmed, "...")) {
+                    const spread_src = trimmed[3..];
+                    if (try self.jsxParseEmbeddedExpr(spread_src, span)) |spread_node| {
+                        try props.append(self.alloc, .{ .spread = spread_node });
+                    }
                 }
-                // now i at }
-                const expr_src = src[start..i.*];
-                // expr_src includes {...} ? start was after { ; includes ...expr
-                if (!first) obj.appendSlice(self.alloc, ", ") catch {};
-                first = false;
-                has = true;
-                obj.appendSlice(self.alloc, "...") catch {};
-                // expr_src currently "...expr"? we started after '{', so expr_src = "...expr"? Actually start after {, so includes "...expr". Need strip leading ...
-                // expr_src starts with "..." already? We did i.*+=1 for {, then start=i (at .). So expr_src = "...expr"? The source has {...expr}; after { is "...expr". So expr_src = "...expr". Good.
-                obj.appendSlice(self.alloc, self.jsxTransformNested(expr_src)) catch {};
-                if (i.* < src.len) i.* += 1; // }
                 continue;
             }
-            // named attr
             const name = self.jsxReadName(src, i);
             if (name.len == 0) {
                 i.* += 1;
                 continue;
             }
+            const key = if (jsxIsValidIdent(name))
+                try self.arena.push(.{ .ident = .{ .name = name, .span = span } })
+            else blk: {
+                const raw_key = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{name});
+                break :blk try self.arena.push(.{ .str_lit = .{ .raw = raw_key, .value = name, .span = span } });
+            };
             jsxSkipWs(src, i);
             if (i.* < src.len and src[i.*] == '=') {
                 i.* += 1;
                 jsxSkipWs(src, i);
-                var val: []const u8 = "";
-                if (i.* < src.len and src[i.*] == '"') {
-                    // string
+                var val_node: @import("ast").NodeId = undefined;
+                if (i.* < src.len and (src[i.*] == '"' or src[i.*] == '\'')) {
                     const q = src[i.*];
                     i.* += 1;
                     const vstart = i.*;
                     while (i.* < src.len and src[i.*] != q) i.* += 1;
                     const vraw = src[vstart..i.*];
-                    if (i.* < src.len) i.* += 1; // closing quote
-                    const escaped = self.jsxEscapeString(vraw) catch vraw;
-                    val = std.fmt.allocPrint(self.alloc, "\"{s}\"", .{escaped}) catch "";
+                    if (i.* < src.len) i.* += 1;
+                    const escaped = try self.jsxEscapeString(vraw);
+                    const raw_lit = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{escaped});
+                    val_node = try self.arena.push(.{ .str_lit = .{ .raw = raw_lit, .value = vraw, .span = span } });
                 } else if (i.* < src.len and src[i.*] == '{') {
                     i.* += 1;
-                    const vstart = i.*;
-                    var depth: u32 = 1;
-                    while (i.* < src.len and depth > 0) {
-                        if (src[i.*] == '{') depth += 1;
-                        if (src[i.*] == '}') depth -= 1;
-                        if (depth > 0) i.* += 1;
-                    }
-                    const expr_src = src[vstart..i.*];
-                    val = self.jsxTransformNested(expr_src);
-                    if (i.* < src.len) i.* += 1; // }
+                    const expr_src = jsxScanBraceExpr(src, i);
+                    val_node = (try self.jsxParseEmbeddedExpr(expr_src, span)) orelse
+                        try self.arena.push(.{ .bool_lit = .{ .value = true, .span = span } });
+                } else if (i.* < src.len and src[i.*] == '<') {
+                    val_node = try self.jsxParseElementNode(src, i, span);
                 } else {
-                    val = "true";
+                    val_node = try self.arena.push(.{ .bool_lit = .{ .value = true, .span = span } });
                 }
-                if (!first) obj.appendSlice(self.alloc, ", ") catch {};
-                first = false;
-                has = true;
-                // Hyphenated attributes (data-*, aria-*) must be quoted.
-                if (jsxIsValidIdent(name)) {
-                    obj.appendSlice(self.alloc, name) catch {};
-                } else {
-                    obj.appendSlice(self.alloc, "\"") catch {};
-                    obj.appendSlice(self.alloc, name) catch {};
-                    obj.appendSlice(self.alloc, "\"") catch {};
-                }
-                obj.appendSlice(self.alloc, ": ") catch {};
-                obj.appendSlice(self.alloc, val) catch {};
+                try props.append(self.alloc, .{ .kv = .{ .key = key, .value = val_node, .computed = false, .span = span } });
             } else {
-                // boolean attr (no value)
-                if (!first) obj.appendSlice(self.alloc, ", ") catch {};
-                first = false;
-                has = true;
-                obj.appendSlice(self.alloc, name) catch {};
-                obj.appendSlice(self.alloc, ": true") catch {};
+                const val_node = try self.arena.push(.{ .bool_lit = .{ .value = true, .span = span } });
+                try props.append(self.alloc, .{ .kv = .{ .key = key, .value = val_node, .computed = false, .span = span } });
             }
         }
-        obj.appendSlice(self.alloc, "}") catch {};
-        if (!has) return "null";
-        return obj.toOwnedSlice(self.alloc) catch "null";
     }
 
-    const JsxChildren = struct { text: []const u8, count: usize };
-
-    /// Transform JSX elements appearing inside a captured expression
-    /// (children container, attribute value, spread): `{items.map(x =>
-    /// <li/>)}` previously leaked the inner JSX into the output
-    /// verbatim. String literals are skipped so `"<div>"` stays text.
-    fn jsxTransformNested(self: *Parser, src: []const u8) []const u8 {
-        const cleaned = self.jsxCleanExpr(src);
-        var out = std.ArrayListUnmanaged(u8).empty;
-        var seg_start: usize = 0;
-        var j: usize = 0;
-        while (j < cleaned.len) {
-            const c = cleaned[j];
-            if (c == '"' or c == '\'' or c == '`') {
-                const q = c;
-                j += 1;
-                while (j < cleaned.len and cleaned[j] != q) {
-                    if (cleaned[j] == '\\' and j + 1 < cleaned.len) j += 1;
-                    j += 1;
-                }
-                if (j < cleaned.len) j += 1;
+    fn jsxParseChildrenNodes(self: *Parser, src: []const u8, i: *usize, span: @import("ast").Span) anyerror![]@import("ast").NodeId {
+        var children: std.ArrayListUnmanaged(@import("ast").NodeId) = .empty;
+        while (i.* < src.len) {
+            jsxSkipWs(src, i);
+            if (i.* >= src.len) break;
+            if (src[i.*] == '<' and i.* + 1 < src.len and src[i.* + 1] == '/') break;
+            if (src[i.*] == '<') {
+                const child = try self.jsxParseElementNode(src, i, span);
+                try children.append(self.alloc, child);
                 continue;
             }
-            if (c == '<' and j + 1 < cleaned.len and (std.ascii.isAlphabetic(cleaned[j + 1]) or cleaned[j + 1] == '>' or cleaned[j + 1] == '_')) {
-                var k = j;
-                const el = self.jsxParseElement(cleaned, &k);
-                if (el.len > 0 and k > j) {
-                    out.appendSlice(self.alloc, cleaned[seg_start..j]) catch {};
-                    out.appendSlice(self.alloc, el) catch {};
-                    seg_start = k;
-                    j = k;
-                    continue;
+            if (src[i.*] == '{') {
+                i.* += 1;
+                const expr_src = jsxScanBraceExpr(src, i);
+                if (try self.jsxParseEmbeddedExpr(expr_src, span)) |expr_node| {
+                    try children.append(self.alloc, expr_node);
+                }
+                continue;
+            }
+            const start = i.*;
+            while (i.* < src.len) {
+                const c = src[i.*];
+                if (c == '<' or c == '{') break;
+                i.* += 1;
+            }
+            if (i.* > start) {
+                const text = src[start..i.*];
+                const trimmed = std.mem.trim(u8, text, " \t\n\r");
+                if (trimmed.len > 0) {
+                    const escaped = try self.jsxEscapeString(trimmed);
+                    const raw_lit = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{escaped});
+                    const lit = try self.arena.push(.{ .str_lit = .{ .raw = raw_lit, .value = trimmed, .span = span } });
+                    try children.append(self.alloc, lit);
                 }
             }
-            j += 1;
         }
-        out.appendSlice(self.alloc, cleaned[seg_start..]) catch {};
-        return out.toOwnedSlice(self.alloc) catch cleaned;
-    }
-
-    /// Token-walk cleaner for captured JSX expressions (copied
-    /// verbatim into JS output): drops postfix non-null `!`, `as` /
-    /// `satisfies` casts with their type, and generic call type
-    /// arguments `foo<T>(...)`. Mirrors the parser's skipType boundary
-    /// rules on the raw token stream.
-    fn jsxCleanExpr(self: *Parser, src: []const u8) []const u8 {
-        var lx = lexer_mod.Lexer.init(src);
-        var out = std.ArrayListUnmanaged(u8).empty;
-        var seg_start: usize = 0;
-        var prev_ends = false;
-        var prev_kind: ?lexer_mod.TokenKind = null;
-        var paren_depth: u32 = 0;
-        while (true) {
-            const tok = lx.next();
-            if (tok.kind == .eof) break;
-            if (tok.kind == .lparen) paren_depth += 1;
-            if (tok.kind == .rparen and paren_depth > 0) paren_depth -= 1;
-            // Arrow parameter/return annotations: `(c: T) =>`,
-            // `(c?: T = d) =>`, `(c): R =>`. Drop `:` plus type when
-            // the enclosing group (or the type itself at depth 0) is
-            // followed by `=>` (optionally via a return-type colon).
-            if (tok.kind == .colon and jsxColonStartsArrowAnnotation(&lx, paren_depth, prev_kind)) {
-                out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
-                seg_start = jsxSkipTypeTokens(&lx, true);
-                prev_ends = false;
-                prev_kind = .colon;
-                continue;
-            }
-            // `as` / `satisfies` cast after an operand: drop keyword + type.
-            if ((tok.kind == .kw_as or tok.kind == .kw_satisfies) and prev_ends) {
-                out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
-                const end = jsxSkipTypeTokens(&lx, false);
-                seg_start = end;
-                prev_ends = true;
-                prev_kind = tok.kind;
-                continue;
-            }
-            // Postfix non-null assertion.
-            if (tok.kind == .bang and prev_ends) {
-                out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
-                seg_start = tok.span.end;
-                continue;
-            }
-            // Generic call/arrow type arguments after an operand
-            // (or after `async` in `async <T>(...)`).
-            if (tok.kind == .lt and (prev_ends or prev_kind == .kw_async)) {
-                if (jsxLtStartsGenericArgs(&lx)) {
-                    out.appendSlice(self.alloc, src[seg_start..tok.span.start]) catch {};
-                    seg_start = jsxSkipTypeArgsTokens(&lx);
-                    prev_ends = true;
-                    prev_kind = tok.kind;
-                    continue;
-                }
-            }
-            prev_ends = jsxTokenEndsOperand(tok.kind);
-            prev_kind = tok.kind;
-        }
-        out.appendSlice(self.alloc, src[seg_start..]) catch {};
-        return out.toOwnedSlice(self.alloc) catch src;
-    }
-
-    fn jsxTokenEndsOperand(k: lexer_mod.TokenKind) bool {
-        return switch (k) {
-            .ident, .private_name, .number, .string, .template_no_sub, .template_tail, .regex, .rparen, .rbracket, .rbrace, .kw_this, .kw_super, .kw_true, .kw_false, .kw_null, .plus2, .minus2 => true,
-            else => false,
-        };
-    }
-
-    /// Clone-lexer lookahead: true when tokens from just after the `<`
-    /// close at matching `>` immediately before `(`.
-    fn jsxLtStartsGenericArgs(lx: *lexer_mod.Lexer) bool {
-        var clone = lx.*;
-        var depth: u32 = 1;
-        var scanned: u32 = 0;
-        while (scanned < 4096) : (scanned += 1) {
-            switch (clone.next().kind) {
-                .lt => depth += 1,
-                .gt => {
-                    depth -= 1;
-                    if (depth == 0) return clone.next().kind == .lparen;
-                },
-                .gt2, .gt2_eq => {
-                    depth -= @min(depth, 2);
-                    if (depth == 0) return clone.next().kind == .lparen;
-                },
-                .gt3, .gt3_eq => {
-                    depth -= @min(depth, 3);
-                    if (depth == 0) return clone.next().kind == .lparen;
-                },
-                .eof => return false,
-                else => {},
-            }
-        }
-        return false;
-    }
-
-    /// Consume `<...>` type arguments (lexer is positioned just after
-    /// `<`); returns the offset just past the closing `>`.
-    fn jsxSkipTypeArgsTokens(lx: *lexer_mod.Lexer) usize {
-        var depth: u32 = 1;
-        var end: usize = 0;
-        var scanned: u32 = 0;
-        while (scanned < 8192) : (scanned += 1) {
-            const t = lx.next();
-            end = t.span.end;
-            switch (t.kind) {
-                .lt => depth += 1,
-                .gt => {
-                    depth -= 1;
-                    if (depth == 0) break;
-                },
-                .gt2, .gt2_eq => {
-                    depth -= @min(depth, 2);
-                    if (depth == 0) break;
-                },
-                .gt3, .gt3_eq => {
-                    depth -= @min(depth, 3);
-                    if (depth == 0) break;
-                },
-                .eof => break,
-                else => {},
-            }
-        }
-        return end;
+        return children.toOwnedSlice(self.alloc);
     }
 
     /// Consume a type on a raw token stream (mirrors skipType boundary
@@ -3973,36 +3961,6 @@ pub const Parser = struct {
         return false;
     }
 
-    /// Lookahead from just after a `:` in a JSX expression: true when
-    /// skipping the type lands before `=>` — directly (return type at
-    /// depth 0) or after the enclosing paren group closes (parameter
-    /// annotation). Clone-based; does not disturb the real lexer.
-    fn jsxColonStartsArrowAnnotation(lx: *lexer_mod.Lexer, paren_depth: u32, prev_kind: ?lexer_mod.TokenKind) bool {
-        var clone = lx.*;
-        _ = jsxSkipTypeTokens(&clone, true);
-        // Return-type colon: `(params): R => ...` — prev token is `)`.
-        if (prev_kind == .rparen or paren_depth == 0) {
-            return clone.next().kind == .arrow;
-        }
-        var rel: u32 = 0;
-        var scanned: u32 = 0;
-        while (scanned < 8192) : (scanned += 1) {
-            switch (clone.next().kind) {
-                .lparen => rel += 1,
-                .rparen => {
-                    if (rel == 0) {
-                        const n = clone.next().kind;
-                        return n == .arrow or n == .colon;
-                    }
-                    rel -= 1;
-                },
-                .eof => return false,
-                else => {},
-            }
-        }
-        return false;
-    }
-
     fn jsxBracketFollowedByColon(lx: *lexer_mod.Lexer) bool {
         var clone = lx.*;
         var depth: u32 = 1;
@@ -4019,60 +3977,6 @@ pub const Parser = struct {
             }
         }
         return false;
-    }
-
-    fn jsxParseChildren(self: *Parser, src: []const u8, i: *usize) JsxChildren {
-        var children: std.ArrayListUnmanaged([]const u8) = .empty;
-        while (i.* < src.len) {
-            jsxSkipWs(src, i);
-            if (i.* >= src.len) break;
-            // closing tag?
-            if (src[i.*] == '<' and i.* + 1 < src.len and src[i.* + 1] == '/') break;
-            // child
-            if (src[i.*] == '<') {
-                const child = self.jsxParseElement(src, i);
-                children.append(self.alloc, child) catch {};
-                continue;
-            }
-            if (src[i.*] == '{') {
-                i.* += 1;
-                const start = i.*;
-                var depth: u32 = 1;
-                while (i.* < src.len and depth > 0) {
-                    if (src[i.*] == '{') depth += 1;
-                    if (src[i.*] == '}') depth -= 1;
-                    if (depth > 0) i.* += 1;
-                }
-                const expr_src = src[start..i.*];
-                if (i.* < src.len) i.* += 1; // }
-                children.append(self.alloc, self.jsxTransformNested(expr_src)) catch {};
-                continue;
-            }
-            // text
-            const start = i.*;
-            while (i.* < src.len) {
-                const c = src[i.*];
-                if (c == '<' or c == '{') break;
-                i.* += 1;
-            }
-            if (i.* > start) {
-                const text = src[start..i.*];
-                // trim
-                const trimmed = std.mem.trim(u8, text, " \t\n\r");
-                if (trimmed.len > 0) {
-                    const escaped = self.jsxEscapeString(trimmed) catch trimmed;
-                    const lit = std.fmt.allocPrint(self.alloc, "\"{s}\"", .{escaped}) catch "";
-                    children.append(self.alloc, lit) catch {};
-                }
-            }
-        }
-        // join
-        var buf: std.ArrayListUnmanaged(u8) = .empty;
-        for (children.items, 0..) |c, idx| {
-            if (idx > 0) buf.appendSlice(self.alloc, ", ") catch {};
-            buf.appendSlice(self.alloc, c) catch {};
-        }
-        return .{ .text = buf.toOwnedSlice(self.alloc) catch "", .count = children.items.len };
     }
 
     fn jsxEscapeString(self: *Parser, s: []const u8) ![]const u8 {

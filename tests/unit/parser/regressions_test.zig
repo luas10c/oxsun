@@ -735,7 +735,7 @@ test "chained casts and arrow annotations in JSX expressions are cleaned" {
     defer alloc.free(out);
     try testing.expect(std.mem.indexOf(u8, out, "as unknown") == null);
     try testing.expect(std.mem.indexOf(u8, out, "as string") == null);
-    try testing.expect(std.mem.indexOf(u8, out, "(v  )") != null or std.mem.indexOf(u8, out, "(v)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "React.createElement(\"div\", null, v,") != null);
     try testing.expect(std.mem.indexOf(u8, out, ": string") == null);
     try testing.expect(std.mem.indexOf(u8, out, ": Item") == null);
 }
@@ -909,4 +909,48 @@ test "moderate nesting still parses cleanly" {
     const out = try renderTs(source.items, alloc);
     defer alloc.free(out);
     try testing.expect(std.mem.indexOf(u8, out, "const v = 1;") != null);
+}
+
+test "new with computed member access parses while legacy new Type[] is rejected" {
+    const alloc = testing.allocator;
+    const out = try renderTs("var e = new obj[key](1);\nconst y = 1;\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "new obj[key](1)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+
+    var bad = try util.parseTs("var a = new number[];", alloc);
+    defer bad.deinit();
+    try testing.expect(bad.diags.hasErrors());
+}
+
+test "malformed unicode escape and invalid implements do not hang" {
+    const alloc = testing.allocator;
+    var p1 = try util.parseTs("var arg\\u003", alloc);
+    defer p1.deinit();
+
+    var p2 = try util.parseTs("class Q implements x => void {}", alloc);
+    defer p2.deinit();
+    try testing.expect(p2.diags.hasErrors());
+}
+
+test "jsx expression containers use real AST parser for complex TS expressions" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse(
+        \\const el = <div title='hi' data-v={fn<Record<string, number>>((x: Foo): Bar => { const y: number = x.n as number; return y!; })} extra={new Map<string, number>()}>{/* comment */}{"brace } in string"}{((a as A) satisfies B)}</div>;
+    , alloc, .{ .typescript = true, .jsx = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "Record<") == null);
+    try testing.expect(std.mem.indexOf(u8, out, ": Foo") == null);
+    try testing.expect(std.mem.indexOf(u8, out, ": Bar") == null);
+    try testing.expect(std.mem.indexOf(u8, out, ": number") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "as number") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "Map<") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "as A") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "satisfies B") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "comment") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"brace } in string\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "new Map()") != null);
 }
