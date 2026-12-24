@@ -815,6 +815,14 @@ test "unicode escapes in identifiers parse" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "async identifier statements and computed method signatures parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("export default async<number>();\nasync(1);\nclass C {\n    [\"foo\"](): void\n    [\"bar\"](): void;\n    [\"foo\"]() {}\n}\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "export default async()") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

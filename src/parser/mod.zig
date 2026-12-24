@@ -491,6 +491,7 @@ pub const Parser = struct {
         }
         if (self.cur.kind == .kw_function) return self.parseFnDeclStmt(false);
         if (self.cur.kind == .kw_async) {
+            const saved_async_tok = self.cur;
             self.advance();
             if (self.cur.kind == .kw_function) {
                 self.advance();
@@ -541,8 +542,13 @@ pub const Parser = struct {
                     .span = sp2,
                 });
             }
-            // fallback: treat as expr stmt
-            self.cur = lexer_mod.Token{ .kind = .ident, .raw = "async", .span = self.cur.span };
+            // Not a declaration: restore the async token (pushing back
+            // the lookahead token) and let expression-statement
+            // handling below parse it (async calls, generic calls,
+            // async arrows all go through parsePrimary's kw_async).
+            const after_async = self.cur;
+            self.cur = saved_async_tok;
+            self.lx.peeked = after_async;
         }
         if (self.cur.kind == .kw_class) return self.parseClassDeclStmt();
         if (self.cur.kind == .kw_if) return self.parseIfStmt();
@@ -2205,6 +2211,7 @@ pub const Parser = struct {
                 // member's index signature, not an indexed-access type
                 // (a conditional `? T[K] : ...` has pending_conditional).
                 if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByColon()) break;
+                if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByMethodParams()) break;
                 if (!expecting_operand and k == .ident and !asserts_mode) break;
             }
             if (k == .template_head) {
@@ -2469,6 +2476,43 @@ pub const Parser = struct {
     /// True when the current `[` group is followed by a token that can
     /// only be a computed member-name continuation (method call,
     /// initializer, type annotation, terminator or body).
+    fn bracketGroupFollowedByMethodParams(self: *Parser) bool {
+        var lx = self.lx;
+        var depth: u32 = 1;
+        var scanned: u32 = 0;
+        while (scanned < 8192) : (scanned += 1) {
+            switch (lx.next().kind) {
+                .lbracket => depth += 1,
+                .rbracket => {
+                    depth -= 1;
+                    if (depth == 0) {
+                        if (lx.next().kind != .lparen) return false;
+                        var pdepth: u32 = 1;
+                        var scanned2: u32 = 0;
+                        while (scanned2 < 8192) : (scanned2 += 1) {
+                            switch (lx.next().kind) {
+                                .lparen => pdepth += 1,
+                                .rparen => {
+                                    pdepth -= 1;
+                                    if (pdepth == 0) {
+                                        const n = lx.next().kind;
+                                        return n == .colon or n == .lbrace;
+                                    }
+                                },
+                                .eof => return false,
+                                else => {},
+                            }
+                        }
+                        return false;
+                    }
+                },
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
+    }
+
     fn bracketGroupFollowedByColon(self: *Parser) bool {
         var lx = self.lx;
         var depth: u32 = 1;
