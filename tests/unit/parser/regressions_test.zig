@@ -951,6 +951,21 @@ test "jsx automatic runtime extracts key as third arg and quotes namespaced tags
     try testing.expect(std.mem.indexOf(u8, out, "...items") != null);
 }
 
+test "quoted enum member names with quotes are escaped and generic JSX tags strip type args" {
+    const alloc = testing.allocator;
+    const enum_out = try renderTs("enum E { 'fo\"o' }\n", alloc);
+    defer alloc.free(enum_out);
+    try testing.expect(std.mem.indexOf(u8, enum_out, "\"fo\\\"o\"") != null);
+
+    var jsx_parsed = try util.parse("const x = <MyComp<Prop> a={10} b=\"hi\" />;\n", alloc, .{ .typescript = true, .jsx = true });
+    defer jsx_parsed.deinit();
+    try testing.expect(!jsx_parsed.diags.hasErrors());
+    const jsx_out = try util.render(&jsx_parsed, alloc);
+    defer alloc.free(jsx_out);
+    try testing.expect(std.mem.indexOf(u8, jsx_out, "Prop") == null);
+    try testing.expect(std.mem.indexOf(u8, jsx_out, "React.createElement(MyComp,") != null);
+}
+
 test "jsx expression containers use real AST parser for complex TS expressions" {
     const alloc = testing.allocator;
     var parsed = try util.parse(

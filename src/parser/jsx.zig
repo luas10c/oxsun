@@ -595,6 +595,17 @@ pub fn jsxParseElementNode(self: *Parser, src: []const u8, i: *usize, span: @imp
     }
     const name = self.jsxReadName(src, i);
     const tag_node = try self.jsxNameToNode(name, span);
+    // Skip generic JSX type arguments: `<MyComp<Prop> a={1} />`.
+    skipWs(src, i);
+    if (self.opts.typescript and i.* < src.len and src[i.*] == '<') {
+        var depth: u32 = 1;
+        i.* += 1;
+        while (i.* < src.len and depth > 0) {
+            const c = src[i.*];
+            if (c == '<') depth += 1 else if (c == '>') depth -= 1;
+            i.* += 1;
+        }
+    }
     try self.jsxParseAttrsNodes(src, i, &props, span);
     skipWs(src, i);
     var self_closing = false;

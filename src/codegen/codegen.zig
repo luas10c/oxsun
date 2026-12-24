@@ -1683,6 +1683,21 @@ pub const Codegen = struct {
         try self.w("]");
     }
 
+    fn writeQuotedEnumKey(self: *Codegen, key: []const u8) !void {
+        try self.wb('"');
+        for (key) |ch| {
+            switch (ch) {
+                '"' => try self.w("\\\""),
+                '\\' => try self.w("\\\\"),
+                '\n' => try self.w("\\n"),
+                '\r' => try self.w("\\r"),
+                '\t' => try self.w("\\t"),
+                else => try self.wb(ch),
+            }
+        }
+        try self.wb('"');
+    }
+
     fn genEnum(self: *Codegen, e: ast.TsEnumDecl) !void {
         const name = self.arena.get(e.id).ident.name;
         if (self.scopeContainsName(name))
@@ -1700,25 +1715,39 @@ pub const Codegen = struct {
             if (m.init) |init_id| {
                 switch (self.arena.get(init_id).*) {
                     .str_lit => |s| {
-                        try self.wf("_E[\"{s}\"] = ", .{key});
+                        try self.w("_E[");
+                        try self.writeQuotedEnumKey(key);
+                        try self.w("] = ");
                         try self.w(s.raw);
                         try self.w(";");
                         next_auto_value = null;
                     },
                     .num_lit => |n| {
-                        try self.wf("_E[_E[\"{s}\"] = {s}] = \"{s}\";", .{ key, n.raw, key });
+                        try self.w("_E[_E[");
+                        try self.writeQuotedEnumKey(key);
+                        try self.wf("] = {s}] = ", .{n.raw});
+                        try self.writeQuotedEnumKey(key);
+                        try self.w(";");
                         next_auto_value = (std.fmt.parseInt(i64, n.raw, 10) catch 0) + 1;
                     },
                     else => {
-                        try self.wf("_E[_E[\"{s}\"] = ", .{key});
+                        try self.w("_E[_E[");
+                        try self.writeQuotedEnumKey(key);
+                        try self.w("] = ");
                         try self.gen(init_id);
-                        try self.wf("] = \"{s}\";", .{key});
+                        try self.w("] = ");
+                        try self.writeQuotedEnumKey(key);
+                        try self.w(";");
                         next_auto_value = null;
                     },
                 }
             } else {
                 const value = next_auto_value orelse 0;
-                try self.wf("_E[_E[\"{s}\"] = {d}] = \"{s}\";", .{ key, value, key });
+                try self.w("_E[_E[");
+                try self.writeQuotedEnumKey(key);
+                try self.wf("] = {d}] = ", .{value});
+                try self.writeQuotedEnumKey(key);
+                try self.w(";");
                 next_auto_value = value + 1;
             }
         }
