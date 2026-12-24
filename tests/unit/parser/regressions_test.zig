@@ -823,6 +823,14 @@ test "async identifier statements and computed method signatures parse" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "trailing comma after class heritage parses" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class D extends C, {}\nclass E extends C, implements I {}\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "class D extends C") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

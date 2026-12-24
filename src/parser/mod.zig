@@ -1528,6 +1528,7 @@ pub const Parser = struct {
                     self.advance();
                     super_class = try self.parseUnary();
                     if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
+                    if (self.cur.kind == .comma) self.advance();
                 }
                 if (self.opts.typescript and self.cur.kind == .kw_implements) {
                     self.advance();
@@ -2632,6 +2633,7 @@ pub const Parser = struct {
             self.advance();
             super_class = try self.parseUnary();
             if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
+            if (self.cur.kind == .comma) self.advance();
         }
         if (self.opts.typescript and self.cur.kind == .kw_implements) {
             self.advance();
