@@ -493,13 +493,16 @@ pub fn compile(
         .remove_comments = cfg.remove_comments,
         .comments = p.comments.items,
         .initial_buffer_capacity = source.len,
+        .buf_alloc = alloc,
     });
+    errdefer cg.buf.deinit(alloc);
     try cg.gen(program_id);
     const code = try cg.finish();
+    errdefer alloc.free(code);
     const map = try cg.finishSourceMap();
 
     return CompileResult{
-        .code = try alloc.dupe(u8, code),
+        .code = code,
         .map = if (map) |m| try alloc.dupe(u8, m) else null,
         .declarations = declaration_code,
         .diagnostics = try dupeDiags(&diags.items, alloc),

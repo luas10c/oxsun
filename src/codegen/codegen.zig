@@ -21,11 +21,13 @@ pub const CodegenOptions = struct {
     comments: []const Comment = &.{},
     cjs_output: bool = false,
     initial_buffer_capacity: usize = 0,
+    buf_alloc: ?std.mem.Allocator = null,
 };
 
 pub const Codegen = struct {
     arena: *const ast.Arena,
     buf: std.ArrayListUnmanaged(u8),
+    buf_alloc: std.mem.Allocator,
     alloc: std.mem.Allocator,
     merge_scopes: std.ArrayListUnmanaged(std.StringHashMapUnmanaged(void)),
     merge_decl_counts: std.ArrayListUnmanaged(std.StringHashMapUnmanaged(usize)),
@@ -41,9 +43,11 @@ pub const Codegen = struct {
     opts: CodegenOptions,
 
     pub fn init(arena: *const ast.Arena, alloc: std.mem.Allocator, opts: CodegenOptions) !Codegen {
+        const out_alloc = opts.buf_alloc orelse alloc;
         var cg = Codegen{
             .arena = arena,
             .buf = .empty,
+            .buf_alloc = out_alloc,
             .alloc = alloc,
             .merge_scopes = .empty,
             .merge_decl_counts = .empty,
@@ -66,7 +70,7 @@ pub const Codegen = struct {
         }
 
         if (opts.initial_buffer_capacity > 0) {
-            try cg.buf.ensureTotalCapacity(alloc, opts.initial_buffer_capacity);
+            try cg.buf.ensureTotalCapacity(out_alloc, opts.initial_buffer_capacity);
         }
 
         return cg;
@@ -89,7 +93,7 @@ pub const Codegen = struct {
     }
 
     pub fn finish(self: *Codegen) ![]const u8 {
-        return self.buf.toOwnedSlice(self.alloc);
+        return self.buf.toOwnedSlice(self.buf_alloc);
     }
 
     pub fn finishSourceMap(self: *Codegen) !?[]const u8 {
@@ -100,12 +104,12 @@ pub const Codegen = struct {
     }
 
     fn w(self: *Codegen, s: []const u8) !void {
-        try self.buf.appendSlice(self.alloc, s);
+        try self.buf.appendSlice(self.buf_alloc, s);
         if (self.source_map != null) self.advanceGenerated(s);
     }
 
     fn wb(self: *Codegen, b: u8) !void {
-        try self.buf.append(self.alloc, b);
+        try self.buf.append(self.buf_alloc, b);
         if (self.source_map != null) {
             const single = [1]u8{b};
             self.advanceGenerated(&single);

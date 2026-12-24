@@ -105,8 +105,30 @@ pub const Lexer = struct {
         if (self.pos < self.src.len) self.pos += 1;
     }
 
+    const IS_IDENT_CONT: [256]bool = blk: {
+        var t = [_]bool{false} ** 256;
+        for ('a'..('z' + 1)) |c| t[c] = true;
+        for ('A'..('Z' + 1)) |c| t[c] = true;
+        for ('0'..('9' + 1)) |c| t[c] = true;
+        t['_'] = true;
+        t['$'] = true;
+        break :blk t;
+    };
+
     fn skipWhitespace(self: *Lexer) void {
+        const Vec = @Vector(16, u8);
         while (self.pos < self.src.len) {
+            if (self.pos + 16 <= self.src.len) {
+                const chunk: Vec = self.src[self.pos..][0..16].*;
+                const sp: Vec = @splat(' ');
+                const tab: Vec = @splat('\t');
+                const cr: Vec = @splat('\r');
+                const is_ws = (chunk == sp) | (chunk == tab) | (chunk == cr);
+                if (@reduce(.And, is_ws)) {
+                    self.pos += 16;
+                    continue;
+                }
+            }
             if (self.matchInvisibleWhitespace()) continue;
             switch (self.src[self.pos]) {
                 ' ', '\t', '\r' => self.pos += 1,
@@ -183,10 +205,18 @@ pub const Lexer = struct {
         const sc = self.col();
         self.advance();
         var closed = false;
-        // Segment scan with memchr: jump to the next special character
-        // instead of stepping byte-by-byte. Searches for backslash/newline
-        // are bounded by the closing quote — unbounded searches for absent
-        // characters would scan to EOF on every string (O(n^2) total).
+        // SIMD fast path scans quote/backslash/newline/CR simultaneously.
+        const Vec = @Vector(16, u8);
+        const v_quote: Vec = @splat(quote);
+        const v_bs: Vec = @splat('\\');
+        const v_nl: Vec = @splat('\n');
+        const v_cr: Vec = @splat('\r');
+        while (self.pos + 16 <= self.src.len) {
+            const chunk: Vec = self.src[self.pos..][0..16].*;
+            const hit = (chunk == v_quote) | (chunk == v_bs) | (chunk == v_nl) | (chunk == v_cr);
+            if (@reduce(.Or, hit)) break;
+            self.pos += 16;
+        }
         while (self.pos < self.src.len) {
             const rest = self.src[self.pos..];
             const quote_idx = std.mem.indexOfScalarPos(u8, rest, 0, quote) orelse break;
@@ -413,9 +443,22 @@ pub const Lexer = struct {
         const start = self.pos;
         const sl = self.line;
         const sc = self.col();
+        const Vec = @Vector(16, u8);
+        while (self.pos + 16 <= self.src.len) {
+            const chunk: Vec = self.src[self.pos..][0..16].*;
+            const is_lower = (chunk >= @as(Vec, @splat('a'))) & (chunk <= @as(Vec, @splat('z')));
+            const is_upper = (chunk >= @as(Vec, @splat('A'))) & (chunk <= @as(Vec, @splat('Z')));
+            const is_digit = (chunk >= @as(Vec, @splat('0'))) & (chunk <= @as(Vec, @splat('9')));
+            const is_extra = (chunk == @as(Vec, @splat('_'))) | (chunk == @as(Vec, @splat('$')));
+            if (@reduce(.And, is_lower | is_upper | is_digit | is_extra)) {
+                self.pos += 16;
+                continue;
+            }
+            break;
+        }
         while (self.pos < self.src.len) {
             const c = self.src[self.pos];
-            if (std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c > 127) {
+            if (IS_IDENT_CONT[c] or c > 127) {
                 self.pos += 1;
             } else if (c == '\\' and self.scanUnicodeEscape()) {
                 continue;
