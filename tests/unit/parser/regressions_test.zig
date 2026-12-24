@@ -873,6 +873,14 @@ test "template literal property names become string or computed keys" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "accessibility modifiers on arrow parameters are consumed" {
+    const alloc = testing.allocator;
+    const out = try renderTs("var f7 = (private x: string, public y: number) => { };\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "(x, y) =>") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

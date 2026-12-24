@@ -1716,6 +1716,12 @@ pub const Parser = struct {
         return false;
     }
 
+    fn isArrowParamModifier(self: *Parser) bool {
+        const is_mod = self.cur.kind == .kw_readonly or self.cur.kind == .kw_override or
+            (self.cur.kind == .ident and (std.mem.eql(u8, self.cur.raw, "public") or std.mem.eql(u8, self.cur.raw, "private") or std.mem.eql(u8, self.cur.raw, "protected")));
+        return is_mod and isParamNameStartKind(self.lx.peek().kind);
+    }
+
     fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").Span) anyerror!@import("ast").NodeId {
         try self.expect(.lparen);
         var items = std.ArrayListUnmanaged(@import("ast").NodeId).empty;
@@ -1742,6 +1748,7 @@ pub const Parser = struct {
                 continue;
             }
 
+            while (self.isArrowParamModifier()) self.advance();
             var item = try self.parseAssign();
             // `x!:` / `x!?` / `x! = default`: the bang was the definite
             // assignment marker, not a non-null assertion.
