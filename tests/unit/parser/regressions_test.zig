@@ -889,6 +889,14 @@ test "literal member names after a field type are not swallowed" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "parameter named static and optional index signature parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class test { constructor(static) { } }\nclass C { [idx?: number]: any }\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "constructor(static)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

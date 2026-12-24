@@ -2638,7 +2638,9 @@ pub const Parser = struct {
     fn peekIsIndexSignature(self: *Parser) bool {
         var lx = self.lx;
         if (lx.next().kind != .ident) return false;
-        return lx.next().kind == .colon;
+        var t = lx.next().kind;
+        if (t == .question) t = lx.next().kind;
+        return t == .colon;
     }
 
     /// True when the current `<` opens type arguments that end (at
@@ -2742,7 +2744,12 @@ pub const Parser = struct {
                             param_readonly = true;
                             self.advance();
                         },
-                        .kw_override, .kw_abstract, .kw_declare, .kw_static => self.advance(),
+                        .kw_override, .kw_abstract, .kw_declare, .kw_static => {
+                            // A param actually named e.g. `static` is not
+                            // a modifier when no parameter name follows.
+                            if (!isParamNameStartKind(self.lx.peek().kind)) break;
+                            self.advance();
+                        },
                         .ident => {
                             const maybe_access = accessibilityFromName(self.cur.raw);
                             if (maybe_access == null or !isParamNameStartKind(self.lx.peek().kind)) break;
@@ -2970,6 +2977,7 @@ pub const Parser = struct {
             if (self.opts.typescript and self.cur.kind == .lbracket and self.peekIsIndexSignature()) {
                 self.advance(); // [
                 self.advance(); // parameter name
+                if (self.cur.kind == .question) self.advance();
                 self.advance(); // :
                 self.skipType();
                 try self.expect(.rbracket);
