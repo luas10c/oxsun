@@ -600,7 +600,7 @@ pub const Codegen = struct {
         try self.gen(f.body);
     }
 
-    fn genClassDecl(self: *Codegen, c: ast.ClassDecl) !void {
+    fn genClassDecl(self: *Codegen, c: *const ast.ClassDecl) !void {
         // Legacy decorators are lowered before codegen. Any decorators still
         // present here belong to the Stage 3 preserve path and must not be
         // silently dropped.
@@ -632,7 +632,7 @@ pub const Codegen = struct {
         try self.w("}");
     }
 
-    fn genClassExpr(self: *Codegen, c: ast.ClassExpr) !void {
+    fn genClassExpr(self: *Codegen, c: *const ast.ClassExpr) !void {
         for (c.decorators) |decorator| {
             try self.w("@");
             try self.gen(decorator);

@@ -117,6 +117,16 @@ pub const Parser = struct {
         p.* = v;
         return self.arena.push(.{ .arrow_fn = p });
     }
+    fn pushClassDecl(self: *Parser, v: @import("ast").ClassDecl) !@import("ast").NodeId {
+        const p = try self.alloc.create(@import("ast").ClassDecl);
+        p.* = v;
+        return self.arena.push(.{ .class_decl = p });
+    }
+    fn pushClassExpr(self: *Parser, v: @import("ast").ClassExpr) !@import("ast").NodeId {
+        const p = try self.alloc.create(@import("ast").ClassExpr);
+        p.* = v;
+        return self.arena.push(.{ .class_expr = p });
+    }
     /// Mirror of awaitIsOperator for `yield`: operator when the next
     /// token can start its operand (or `*` delegates inside a
     /// generator); an identifier reference otherwise, so `yield()` and
@@ -335,7 +345,7 @@ pub const Parser = struct {
             switch (node.*) {
                 .var_decl => |*v| v.is_declare = true,
                 .fn_decl => |f| f.is_declare = true,
-                .class_decl => |*c| c.is_declare = true,
+                .class_decl => |c| c.is_declare = true,
                 else => {
                     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
                     return try self.arena.push(.{ .empty_stmt = .{ .span = sp } });
@@ -1515,14 +1525,14 @@ pub const Parser = struct {
                     }
                 }
                 const body = try self.parseClassBody();
-                return try self.arena.push(.{ .class_expr = .{
+                return try self.pushClassExpr(.{
                     .id = id,
                     .type_params = &.{},
                     .super_class = super_class,
                     .body = body,
                     .decorators = pending_decorators,
                     .span = sp0,
-                } });
+                });
             },
             .kw_new => {
                 self.advance();
@@ -2554,7 +2564,7 @@ pub const Parser = struct {
         }
         const body = try self.parseClassBody();
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-        return try self.arena.push(.{ .class_decl = .{ .id = id, .type_params = &.{}, .super_class = super_class, .body = body, .decorators = decorators, .span = sp } });
+        return try self.pushClassDecl(.{ .id = id, .type_params = &.{}, .super_class = super_class, .body = body, .decorators = decorators, .span = sp });
     }
 
     const FnParams = struct {

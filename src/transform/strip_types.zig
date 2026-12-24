@@ -76,7 +76,7 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                     node.* = .{ .empty_stmt = .{ .span = f.span } };
                 }
             },
-            .class_decl => |*c| {
+            .class_decl => |c| {
                 if (c.is_declare) {
                     node.* = .{ .empty_stmt = .{ .span = c.span } };
                     continue;
@@ -468,7 +468,7 @@ pub fn lowerUsingDecls(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
     while (i < arena.nodes.items.len) : (i += 1) {
         const node = arena.getMut(i);
         switch (node.*) {
-            .class_decl => |*c| {
+            .class_decl => |c| {
                 var changed = false;
                 for (c.body) |m| {
                     if (m.kind == .auto_accessor) changed = true;

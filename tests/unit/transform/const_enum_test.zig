@@ -112,14 +112,16 @@ test "lowerUsingDecls also rewrites auto_accessor members to plain fields" {
         .span = zero,
     };
     const name = try arena.push(.{ .ident = .{ .name = "C", .span = zero } });
-    const class_id = try arena.push(.{ .class_decl = .{
+    const class_p = try a.create(ast.ClassDecl);
+    class_p.* = .{
         .id = name,
         .type_params = &.{},
         .super_class = null,
         .body = members,
         .decorators = &.{},
         .span = zero,
-    } });
+    };
+    const class_id = try arena.push(.{ .class_decl = class_p });
 
     try strip_types.lowerUsingDecls(&arena, a);
     try testing.expect(arena.get(class_id).class_decl.body[0].kind == .field);

@@ -307,7 +307,7 @@ pub const DeclarationGen = struct {
         try self.w(";");
     }
 
-    fn genClassDecl(self: *DeclarationGen, c: ast.ClassDecl, with_declare: bool) !void {
+    fn genClassDecl(self: *DeclarationGen, c: *const ast.ClassDecl, with_declare: bool) !void {
         try self.w(if (with_declare) "declare class" else "class");
         if (c.id) |id| {
             try self.wb(' ');
