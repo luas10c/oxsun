@@ -39,7 +39,20 @@ function loadCompilers() {
 
   const addonPath = join(root, 'zig-out/transform.node')
   if (existsSync(addonPath)) {
-    const { transformSync, transformBatch } = require(addonPath)
+    const { transform, transformSync } = require(addonPath)
+    list.push({
+      name: 'transform (zig, Promise.all)',
+      async run(files) {
+        const results = await Promise.all(
+          files.map((f) => transform(f.path, f.code).catch(() => null)),
+        )
+        let outBytes = 0
+        for (const r of results) {
+          if (r && r.code) outBytes += r.code.length
+        }
+        return outBytes
+      },
+    })
     list.push({
       name: 'transformSync (zig)',
       async run(files) {
@@ -55,20 +68,6 @@ function loadCompilers() {
         return outBytes
       },
     })
-    if (typeof transformBatch === 'function') {
-      list.push({
-        name: 'transformBatch (zig)',
-        async run(files) {
-          const items = files.map((f) => ({ filename: f.path, source: f.code }))
-          const results = await transformBatch(items)
-          let outBytes = 0
-          for (const r of results) {
-            if (r && r.code) outBytes += r.code.length
-          }
-          return outBytes
-        },
-      })
-    }
   } else {
     console.warn(`[warn] ${addonPath} not found — run: zig build -Doptimize=ReleaseFast`)
   }
