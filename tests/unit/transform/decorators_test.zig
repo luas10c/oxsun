@@ -196,3 +196,34 @@ test "stage 3 leaves undecorated classes untouched" {
     try testing.expect(std.mem.indexOf(u8, out, "_metadata_") == null);
     try testing.expect(std.mem.indexOf(u8, out, "class Plain") != null);
 }
+
+test "stage 3 private decorated method, getter, setter, field and auto-accessor lower via __esDecorate" {
+    const alloc = testing.allocator;
+    const out = try stage3AndRender(
+        \\class Secret {
+        \\    @Dec #x = 1;
+        \\    @Dec static #sx = 2;
+        \\    @Dec #m(a) { return a + this.#x; }
+        \\    @Dec get #g() { return this.#x; }
+        \\    @Dec set #s(v) { this.#x = v; }
+        \\    @Dec accessor #acc = 5;
+        \\}
+    , alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "@Dec") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "accessor ") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "__esDecorate") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"private\": true") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"name\": \"#x\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"name\": \"#sx\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"name\": \"#m\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"name\": \"#g\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"name\": \"#s\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"name\": \"#acc\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_privAccess_Secret_") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_privDesc_Secret_") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_privInit_Secret_") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "#x in target") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "target.#x") != null);
+}
