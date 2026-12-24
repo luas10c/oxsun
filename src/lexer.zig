@@ -131,7 +131,7 @@ pub const Lexer = struct {
             }
             if (self.matchInvisibleWhitespace()) continue;
             switch (self.src[self.pos]) {
-                ' ', '\t', '\r' => self.pos += 1,
+                ' ', '\t', '\r', 0x0B, 0x0C => self.pos += 1,
                 '\n' => {
                     self.pos += 1;
                     self.line += 1;
@@ -377,23 +377,23 @@ pub const Lexer = struct {
         const sc = self.col();
         if (self.cur() == '0' and (self.peek1() == 'x' or self.peek1() == 'X')) {
             self.pos += 2;
-            while (self.pos < self.src.len and std.ascii.isHex(self.src[self.pos])) self.pos += 1;
+            while (self.pos < self.src.len and (std.ascii.isHex(self.src[self.pos]) or self.src[self.pos] == '_')) self.pos += 1;
         } else if (self.cur() == '0' and (self.peek1() == 'b' or self.peek1() == 'B')) {
             self.pos += 2;
-            while (self.pos < self.src.len and (self.src[self.pos] == '0' or self.src[self.pos] == '1')) self.pos += 1;
+            while (self.pos < self.src.len and (self.src[self.pos] == '0' or self.src[self.pos] == '1' or self.src[self.pos] == '_')) self.pos += 1;
         } else if (self.cur() == '0' and (self.peek1() == 'o' or self.peek1() == 'O')) {
             self.pos += 2;
-            while (self.pos < self.src.len and self.src[self.pos] >= '0' and self.src[self.pos] <= '7') self.pos += 1;
+            while (self.pos < self.src.len and ((self.src[self.pos] >= '0' and self.src[self.pos] <= '7') or self.src[self.pos] == '_')) self.pos += 1;
         } else {
             while (self.pos < self.src.len and (std.ascii.isDigit(self.src[self.pos]) or self.src[self.pos] == '_')) self.pos += 1;
             if (self.pos < self.src.len and self.src[self.pos] == '.') {
                 self.pos += 1;
-                while (self.pos < self.src.len and std.ascii.isDigit(self.src[self.pos])) self.pos += 1;
+                while (self.pos < self.src.len and (std.ascii.isDigit(self.src[self.pos]) or self.src[self.pos] == '_')) self.pos += 1;
             }
             if (self.pos < self.src.len and (self.src[self.pos] == 'e' or self.src[self.pos] == 'E')) {
                 self.pos += 1;
                 if (self.pos < self.src.len and (self.src[self.pos] == '+' or self.src[self.pos] == '-')) self.pos += 1;
-                while (self.pos < self.src.len and std.ascii.isDigit(self.src[self.pos])) self.pos += 1;
+                while (self.pos < self.src.len and (std.ascii.isDigit(self.src[self.pos]) or self.src[self.pos] == '_')) self.pos += 1;
             }
         }
         if (self.pos < self.src.len and self.src[self.pos] == 'n') self.pos += 1;

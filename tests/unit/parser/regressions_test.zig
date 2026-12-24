@@ -992,6 +992,16 @@ test "private identifiers starting with $ or unicode parse cleanly" {
     try testing.expect(std.mem.indexOf(u8, out, "#π()") != null);
 }
 
+test "numeric separators, form-feed whitespace, and dynamic import trailing comma parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("const a = 0x1_F;\x0cconst b = 0b1_0;\x0bconst c = .1_01e1_0;\nimport('./x.js', {},);\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "0x1_F") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "0b1_0") != null);
+    try testing.expect(std.mem.indexOf(u8, out, ".1_01e1_0") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "import('./x.js')") != null);
+}
+
 test "jsx expression containers use real AST parser for complex TS expressions" {
     const alloc = testing.allocator;
     var parsed = try util.parse(

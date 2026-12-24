@@ -330,6 +330,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 const source = try self.parseAssign();
                 if (self.eat(.comma) and self.cur.kind != .rparen) {
                     _ = try self.parseAssign();
+                    _ = self.eat(.comma);
                 }
                 try self.expect(.rparen);
                 return try self.arena.push(.{ .import_call = .{
