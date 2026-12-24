@@ -358,12 +358,18 @@ pub const Codegen = struct {
             return;
         }
 
+        const name_idx: ?u32 = switch (node.*) {
+            .ident => |id| if (id.name.len > 0) try self.source_map.?.addName(id.name) else null,
+            else => null,
+        };
+
         try self.source_map.?.addMapping(.{
             .gen_line = self.gen_line,
             .gen_col = self.gen_col,
             .src_line = sp.line - 1,
             .src_col = sp.col - 1,
             .source_idx = self.source_idx,
+            .name_idx = name_idx,
         });
         self.last_mapping_line = self.gen_line;
         self.last_mapping_col = self.gen_col;

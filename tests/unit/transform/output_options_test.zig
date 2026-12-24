@@ -61,6 +61,8 @@ test "source map JSON has version, sources and mappings" {
     try testing.expect(std.mem.indexOf(u8, map, "\"version\":3") != null);
     try testing.expect(std.mem.indexOf(u8, map, "\"sources\":[\"sample.ts\"]") != null);
     try testing.expect(std.mem.indexOf(u8, map, "\"sourcesContent\":[") != null);
+    try testing.expect(std.mem.indexOf(u8, map, "\"names\":[]") == null);
+    try testing.expect(std.mem.indexOf(u8, map, "\"names\":[") != null);
     try testing.expect(std.mem.indexOf(u8, map, "\"mappings\":\"") != null);
 }
 

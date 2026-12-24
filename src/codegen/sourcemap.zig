@@ -6,6 +6,8 @@ pub const SourceMap = struct {
     mappings: std.ArrayListUnmanaged(Mapping),
     sources: std.ArrayListUnmanaged([]const u8),
     sources_content: std.ArrayListUnmanaged(?[]const u8),
+    names: std.ArrayListUnmanaged([]const u8),
+    name_map: std.StringHashMapUnmanaged(u32),
     source_root: ?[]const u8 = null,
     alloc: std.mem.Allocator,
 
@@ -15,6 +17,7 @@ pub const SourceMap = struct {
         src_line: u32,
         src_col: u32,
         source_idx: u32,
+        name_idx: ?u32 = null,
     };
 
     pub fn init(alloc: std.mem.Allocator) SourceMap {
@@ -22,6 +25,8 @@ pub const SourceMap = struct {
             .mappings = .empty,
             .sources = .empty,
             .sources_content = .empty,
+            .names = .empty,
+            .name_map = .empty,
             .alloc = alloc,
         };
     }
@@ -30,6 +35,16 @@ pub const SourceMap = struct {
         self.mappings.deinit(self.alloc);
         self.sources.deinit(self.alloc);
         self.sources_content.deinit(self.alloc);
+        self.names.deinit(self.alloc);
+        self.name_map.deinit(self.alloc);
+    }
+
+    pub fn addName(self: *SourceMap, name: []const u8) !u32 {
+        if (self.name_map.get(name)) |idx| return idx;
+        const idx: u32 = @intCast(self.names.items.len);
+        try self.names.append(self.alloc, name);
+        try self.name_map.put(self.alloc, name, idx);
+        return idx;
     }
 
     pub fn addSource(self: *SourceMap, source: []const u8, content: ?[]const u8) !u32 {
@@ -52,6 +67,9 @@ pub const SourceMap = struct {
         const mappings_json = try encodeMappingsAlloc(self);
         defer self.alloc.free(mappings_json);
 
+        const names_json = try encodeStringListAlloc(self.alloc, self.names.items);
+        defer self.alloc.free(names_json);
+
         var has_content = false;
         for (self.sources_content.items) |c| {
             if (c != null) {
@@ -67,40 +85,44 @@ pub const SourceMap = struct {
             if (content_json) |c| {
                 return std.fmt.allocPrint(
                     self.alloc,
-                    "{{\"version\":3,\"sourceRoot\":\"{s}\",\"sources\":[{s}],\"sourcesContent\":[{s}],\"names\":[],\"mappings\":\"{s}\"}}",
-                    .{ root, sources_json, c, mappings_json },
+                    "{{\"version\":3,\"sourceRoot\":\"{s}\",\"sources\":[{s}],\"sourcesContent\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
+                    .{ root, sources_json, c, names_json, mappings_json },
                 );
             }
             return std.fmt.allocPrint(
                 self.alloc,
-                "{{\"version\":3,\"sourceRoot\":\"{s}\",\"sources\":[{s}],\"names\":[],\"mappings\":\"{s}\"}}",
-                .{ root, sources_json, mappings_json },
+                "{{\"version\":3,\"sourceRoot\":\"{s}\",\"sources\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
+                .{ root, sources_json, names_json, mappings_json },
             );
         }
         if (content_json) |c| {
             return std.fmt.allocPrint(
                 self.alloc,
-                "{{\"version\":3,\"sources\":[{s}],\"sourcesContent\":[{s}],\"names\":[],\"mappings\":\"{s}\"}}",
-                .{ sources_json, c, mappings_json },
+                "{{\"version\":3,\"sources\":[{s}],\"sourcesContent\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
+                .{ sources_json, c, names_json, mappings_json },
             );
         }
         return std.fmt.allocPrint(
             self.alloc,
-            "{{\"version\":3,\"sources\":[{s}],\"names\":[],\"mappings\":\"{s}\"}}",
-            .{ sources_json, mappings_json },
+            "{{\"version\":3,\"sources\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
+            .{ sources_json, names_json, mappings_json },
         );
     }
 };
 
 fn encodeSourcesAlloc(sm: *const SourceMap) ![]const u8 {
+    return encodeStringListAlloc(sm.alloc, sm.sources.items);
+}
+
+fn encodeStringListAlloc(alloc: std.mem.Allocator, items: []const []const u8) ![]const u8 {
     var out = std.ArrayListUnmanaged(u8).empty;
-    for (sm.sources.items, 0..) |source, i| {
-        if (i > 0) try out.append(sm.alloc, ',');
-        try out.append(sm.alloc, '"');
-        try appendJsonEscaped(&out, sm.alloc, source);
-        try out.append(sm.alloc, '"');
+    for (items, 0..) |item, i| {
+        if (i > 0) try out.append(alloc, ',');
+        try out.append(alloc, '"');
+        try appendJsonEscaped(&out, alloc, item);
+        try out.append(alloc, '"');
     }
-    return out.toOwnedSlice(sm.alloc);
+    return out.toOwnedSlice(alloc);
 }
 
 fn encodeSourcesContentAlloc(sm: *const SourceMap) ![]const u8 {
@@ -131,6 +153,7 @@ fn encodeMappingsAlloc(sm: *const SourceMap) ![]const u8 {
     var prev_src_idx: i64 = 0;
     var prev_src_line: i64 = 0;
     var prev_src_col: i64 = 0;
+    var prev_name_idx: i64 = 0;
 
     for (mappings) |mapping| {
         while (current_line < mapping.gen_line) : (current_line += 1) {
@@ -146,6 +169,10 @@ fn encodeMappingsAlloc(sm: *const SourceMap) ![]const u8 {
         try appendVlq(&out, sm.alloc, @as(i64, mapping.source_idx) - prev_src_idx);
         try appendVlq(&out, sm.alloc, @as(i64, mapping.src_line) - prev_src_line);
         try appendVlq(&out, sm.alloc, @as(i64, mapping.src_col) - prev_src_col);
+        if (mapping.name_idx) |nidx| {
+            try appendVlq(&out, sm.alloc, @as(i64, nidx) - prev_name_idx);
+            prev_name_idx = nidx;
+        }
 
         prev_gen_col = mapping.gen_col;
         prev_src_idx = mapping.source_idx;
