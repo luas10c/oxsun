@@ -495,7 +495,7 @@ pub fn compileWithArena(
         .pretty = !cfg.minify,
         // ESM-only: CommonJS output is not supported.
         .cjs_output = false,
-        .source_map = cfg.source_maps,
+        .source_map = cfg.source_maps or cfg.inline_source_map,
         .source_name = filename,
         .source_root = source_root,
         .source_content = if (cfg.inline_sources) source else null,
@@ -511,13 +511,31 @@ pub fn compileWithArena(
     });
     errdefer cg.buf.deinit(alloc);
     try cg.gen(program_id);
-    const code = try cg.finish();
-    errdefer alloc.free(code);
-    const map = try cg.finishSourceMap();
+    const code_raw = try cg.finish();
+    errdefer alloc.free(code_raw);
+    const map_raw = try cg.finishSourceMap();
+
+    if (cfg.inline_source_map) {
+        if (map_raw) |m| {
+            const prefix = "\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,";
+            const enc_len = std.base64.standard.Encoder.calcSize(m.len);
+            const combined = try alloc.alloc(u8, code_raw.len + prefix.len + enc_len);
+            @memcpy(combined[0..code_raw.len], code_raw);
+            @memcpy(combined[code_raw.len..][0..prefix.len], prefix);
+            _ = std.base64.standard.Encoder.encode(combined[code_raw.len + prefix.len ..], m);
+            alloc.free(code_raw);
+            return CompileResult{
+                .code = combined,
+                .map = null,
+                .declarations = declaration_code,
+                .diagnostics = try dupeDiags(&diags.items, alloc),
+            };
+        }
+    }
 
     return CompileResult{
-        .code = code,
-        .map = if (map) |m| try alloc.dupe(u8, m) else null,
+        .code = code_raw,
+        .map = if (map_raw) |m| try alloc.dupe(u8, m) else null,
         .declarations = declaration_code,
         .diagnostics = try dupeDiags(&diags.items, alloc),
     };

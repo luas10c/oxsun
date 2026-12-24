@@ -933,6 +933,24 @@ test "malformed unicode escape and invalid implements do not hang" {
     try testing.expect(p2.diags.hasErrors());
 }
 
+test "jsx automatic runtime extracts key as third arg and quotes namespaced tags" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse(
+        "const a = <li key={id} className=\"x\">hi</li>;\nconst b = <svg:path d=\"M0\" />;\nconst c = <Foo>{...items}</Foo>;\n",
+        alloc,
+        .{ .typescript = true, .jsx = true, .jsx_automatic = true },
+    );
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "_jsx(\"li\",") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "key:") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "}, id)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\"svg:path\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "...items") != null);
+}
+
 test "jsx expression containers use real AST parser for complex TS expressions" {
     const alloc = testing.allocator;
     var parsed = try util.parse(

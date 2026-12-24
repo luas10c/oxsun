@@ -450,7 +450,9 @@ pub fn jsxNameToNode(self: *Parser, name: []const u8, span: @import("ast").Span)
     if (name.len == 0) {
         return self.arena.push(.{ .str_lit = .{ .raw = "\"\"", .value = "", .span = span } });
     }
-    if (name[0] >= 'a' and name[0] <= 'z' and std.mem.indexOfScalar(u8, name, '.') == null) {
+    const has_colon = std.mem.indexOfScalar(u8, name, ':') != null;
+    const is_intrinsic = name[0] >= 'a' and name[0] <= 'z' and std.mem.indexOfScalar(u8, name, '.') == null;
+    if (is_intrinsic or has_colon) {
         const raw = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{name});
         return self.arena.push(.{ .str_lit = .{ .raw = raw, .value = name, .span = span } });
     }
@@ -497,6 +499,22 @@ pub fn jsxBuildCallNode(
     span: @import("ast").Span,
 ) anyerror!@import("ast").NodeId {
     if (self.opts.jsx_automatic) {
+        // React 17+ automatic runtime passes `key` as the 3rd argument, not in props.
+        var key_node: ?@import("ast").NodeId = null;
+        var filtered_props: std.ArrayListUnmanaged(@import("ast").ObjectProp) = .empty;
+        for (props_list.items) |prop| {
+            switch (prop) {
+                .kv => |kv| {
+                    const kn = self.arena.get(kv.key);
+                    if (!kv.computed and kn.* == .ident and std.mem.eql(u8, kn.ident.name, "key")) {
+                        key_node = kv.value;
+                        continue;
+                    }
+                },
+                else => {},
+            }
+            try filtered_props.append(self.alloc, prop);
+        }
         const factory_name: []const u8 = if (children.len > 1) blk: {
             self.jsx_uses_jsxs = true;
             break :blk "_jsxs";
@@ -506,22 +524,24 @@ pub fn jsxBuildCallNode(
         };
         if (children.len == 1) {
             const key = try self.arena.push(.{ .ident = .{ .name = "children", .span = span } });
-            try props_list.append(self.alloc, .{ .kv = .{ .key = key, .value = children[0], .computed = false, .span = span } });
+            try filtered_props.append(self.alloc, .{ .kv = .{ .key = key, .value = children[0], .computed = false, .span = span } });
         } else if (children.len > 1) {
             const elems = try self.alloc.alloc(?@import("ast").NodeId, children.len);
             for (children, 0..) |c, idx| elems[idx] = c;
             const arr = try self.arena.push(.{ .array_expr = .{ .elements = elems, .span = span } });
             const key = try self.arena.push(.{ .ident = .{ .name = "children", .span = span } });
-            try props_list.append(self.alloc, .{ .kv = .{ .key = key, .value = arr, .computed = false, .span = span } });
+            try filtered_props.append(self.alloc, .{ .kv = .{ .key = key, .value = arr, .computed = false, .span = span } });
         }
         const props_node = try self.arena.push(.{ .object_expr = .{
-            .props = try props_list.toOwnedSlice(self.alloc),
+            .props = try filtered_props.toOwnedSlice(self.alloc),
             .span = span,
         } });
         const callee = try self.arena.push(.{ .ident = .{ .name = factory_name, .span = span } });
-        const args = try self.alloc.alloc(@import("ast").Argument, 2);
+        const arg_count: usize = if (key_node != null) 3 else 2;
+        const args = try self.alloc.alloc(@import("ast").Argument, arg_count);
         args[0] = .{ .expr = tag_node, .spread = false };
         args[1] = .{ .expr = props_node, .spread = false };
+        if (key_node) |k| args[2] = .{ .expr = k, .spread = false };
         return self.arena.push(.{ .call_expr = .{
             .callee = callee,
             .type_args = &.{},
@@ -680,7 +700,12 @@ pub fn jsxParseChildrenNodes(self: *Parser, src: []const u8, i: *usize, span: @i
         if (src[i.*] == '{') {
             i.* += 1;
             const expr_src = scanBraceExpr(src, i);
-            if (try self.jsxParseEmbeddedExpr(expr_src, span)) |expr_node| {
+            const trimmed = std.mem.trimStart(u8, expr_src, " \t\n\r");
+            if (std.mem.startsWith(u8, trimmed, "...")) {
+                if (try self.jsxParseEmbeddedExpr(trimmed[3..], span)) |spread_node| {
+                    try children.append(self.alloc, try self.arena.push(.{ .spread_elem = .{ .argument = spread_node, .span = span } }));
+                }
+            } else if (try self.jsxParseEmbeddedExpr(expr_src, span)) |expr_node| {
                 try children.append(self.alloc, expr_node);
             }
             continue;
