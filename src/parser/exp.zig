@@ -865,17 +865,18 @@ pub fn parsePropKey(self: *Parser) anyerror!@import("ast").NodeId {
         return try self.arena.push(.{ .str_lit = .{ .raw = qraw, .value = try self.stringValue(qraw), .span = sp } });
     }
     if (self.cur.kind == .template_head) {
+        const e = try self.parseTemplateLiteral();
         self.last_prop_key_computed = true;
-        return self.parseTemplateLiteral();
+        return e;
     }
     if (self.cur.kind == .lbracket) {
-        self.last_prop_key_computed = true;
         self.advance();
         const saved_no_in = self.no_in_operator;
         self.no_in_operator = false;
         defer self.no_in_operator = saved_no_in;
         const e = try self.parseExpr();
         try self.expect(.rbracket);
+        self.last_prop_key_computed = true;
         return e;
     }
     return self.parseIdentExpr();

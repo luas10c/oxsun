@@ -694,6 +694,7 @@ pub const Codegen = struct {
             .unary_expr,
             .binary_expr,
             => true,
+            .ident => |id| std.mem.eql(u8, id.name, "yield") or std.mem.eql(u8, id.name, "await"),
             else => false,
         };
     }

@@ -262,7 +262,15 @@ pub fn peekNextIsJsxTag(self: *Parser) bool {
     const t = self.lx.peek();
     if (t.kind == .gt) return true; // <>
     if (t.kind == .slash) return true; // </
-    if (t.kind == .ident or ops.keywordName(t.kind).len > 0) return true;
+    if (t.kind == .ident or ops.keywordName(t.kind).len > 0) {
+        if (self.opts.typescript) {
+            var lk = self.lx;
+            _ = lk.next();
+            const t2 = lk.next().kind;
+            if (t2 == .kw_extends or t2 == .comma) return false;
+        }
+        return true;
+    }
     return false;
 }
 pub fn consumeJsxRaw(self: *Parser) []const u8 {
