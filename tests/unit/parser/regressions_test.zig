@@ -831,6 +831,23 @@ test "trailing comma after class heritage parses" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "JSX tags starting with keywords parse" {
+    const alloc = testing.allocator;
+    var parsed = try util.parse("const x = <this._tagName>Hello</this._tagName>;\n", alloc, .{ .typescript = true, .jsx = true });
+    defer parsed.deinit();
+    try testing.expect(!parsed.diags.hasErrors());
+    const out = try util.render(&parsed, alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "this._tagName") != null);
+}
+
+test "non-string import attribute values are tolerated" {
+    const alloc = testing.allocator;
+    const out = try renderTs("import a from \"./a\" with { field: 0, other: \"x\" };\nconsole.log(a);\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;

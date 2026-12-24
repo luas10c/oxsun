@@ -955,15 +955,20 @@ pub const Parser = struct {
             var key: []const u8 = "";
             if (self.cur.kind == .string) {
                 key = try self.stringValue(self.cur.raw);
-            } else if (self.cur.kind == .ident or self.cur.kind == .kw_type) {
+            } else if (self.cur.kind == .ident or keywordName(self.cur.kind).len > 0) {
                 key = self.cur.raw;
             } else {
                 return error.ParseError;
             }
             self.advance();
             try self.expect(.colon);
-            if (self.cur.kind != .string) return error.ParseError;
-            const value = try self.stringValue(self.cur.raw);
+            // Attribute values must be strings in valid code; accept
+            // number/template literals leniently (error-recovery input).
+            const value: []const u8 = switch (self.cur.kind) {
+                .string => try self.stringValue(self.cur.raw),
+                .number, .template_no_sub => self.cur.raw,
+                else => return error.ParseError,
+            };
             self.advance();
             try attributes.append(self.alloc, .{ .key = key, .value = value });
             if (!self.eat(.comma)) break;
@@ -3110,8 +3115,8 @@ pub const Parser = struct {
         const t = self.lx.peek();
         if (t.kind == .gt) return true; // <>
         if (t.kind == .slash) return true; // </
-        // ident or {
-        if (t.kind == .ident) return true;
+        // ident or keyword-named tag (`<this.x>`, `<type>`) or {
+        if (t.kind == .ident or keywordName(t.kind).len > 0) return true;
         return false;
     }
     fn consumeJsxRaw(self: *Parser) []const u8 {
