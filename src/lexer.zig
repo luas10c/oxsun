@@ -385,6 +385,28 @@ pub const Lexer = struct {
         };
     }
 
+    /// Consume a `\uXXXX` or `\u{...}` escape at the current position
+    /// (identifier escapes like `C\u0032`). Returns false without
+    /// consuming when the escape is malformed.
+    fn scanUnicodeEscape(self: *Lexer) bool {
+        if (self.pos + 1 >= self.src.len or self.src[self.pos] != '\\' or self.src[self.pos + 1] != 'u') return false;
+        var i = self.pos + 2;
+        if (i < self.src.len and self.src[i] == '{') {
+            i += 1;
+            const start = i;
+            while (i < self.src.len and std.ascii.isHex(self.src[i])) i += 1;
+            if (i == start or i >= self.src.len or self.src[i] != '}') return false;
+            self.pos = i + 1;
+            return true;
+        }
+        if (i + 4 > self.src.len) return false;
+        for (self.src[i .. i + 4]) |h| {
+            if (!std.ascii.isHex(h)) return false;
+        }
+        self.pos = i + 4;
+        return true;
+    }
+
     fn readPrivateName(self: *Lexer) Token {
         const start = self.pos;
         const sl = self.line;
@@ -394,6 +416,8 @@ pub const Lexer = struct {
             const ch = self.src[self.pos];
             if (std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$') {
                 self.pos += 1;
+            } else if (ch == '\\' and self.scanUnicodeEscape()) {
+                continue;
             } else break;
         }
         return .{ .kind = .private_name, .span = self.spanFrom(start, sl, sc), .raw = self.src[start..self.pos] };
@@ -407,6 +431,8 @@ pub const Lexer = struct {
             const c = self.src[self.pos];
             if (std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c > 127) {
                 self.pos += 1;
+            } else if (c == '\\' and self.scanUnicodeEscape()) {
+                continue;
             } else break;
         }
         const raw = self.src[start..self.pos];
@@ -584,11 +610,11 @@ pub const Lexer = struct {
             return self.readNumber();
         }
 
-        if (std.ascii.isAlphabetic(c) or c == '_' or c == '$' or c > 127) {
+        if (std.ascii.isAlphabetic(c) or c == '_' or c == '$' or c > 127 or (c == '\\' and self.peek1() == 'u')) {
             return self.readIdent();
         }
 
-        if (c == '#' and self.pos + 1 < self.src.len and (std.ascii.isAlphabetic(self.src[self.pos + 1]) or self.src[self.pos + 1] == '_')) {
+        if (c == '#' and self.pos + 1 < self.src.len and (std.ascii.isAlphabetic(self.src[self.pos + 1]) or self.src[self.pos + 1] == '_' or self.src[self.pos + 1] == '\\')) {
             return self.readPrivateName();
         }
 

@@ -807,6 +807,14 @@ test "enum members may be keyword identifiers" {
     try testing.expect(std.mem.indexOf(u8, out, "E.implements") != null);
 }
 
+test "unicode escapes in identifiers parse" {
+    const alloc = testing.allocator;
+    const out = try renderTs("class C\\u0032 {}\nconst \\u0061bc = 1;\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "C\\u0032") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
