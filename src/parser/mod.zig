@@ -963,13 +963,32 @@ pub const Parser = struct {
             self.advance();
             try self.expect(.colon);
             // Attribute values must be strings in valid code; accept
-            // number/template literals leniently (error-recovery input).
-            const value: []const u8 = switch (self.cur.kind) {
-                .string => try self.stringValue(self.cur.raw),
-                .number, .template_no_sub => self.cur.raw,
-                else => return error.ParseError,
+            // any literal/expression token run leniently (error-recovery
+            // input), capturing raw source text as the value.
+            const value: []const u8 = if (self.cur.kind == .string) blk: {
+                const v = try self.stringValue(self.cur.raw);
+                self.advance();
+                break :blk v;
+            } else blk: {
+                const vstart = self.cur.span.start;
+                var vend = self.cur.span.end;
+                var depth: u32 = 0;
+                while (self.cur.kind != .eof) {
+                    switch (self.cur.kind) {
+                        .lparen, .lbracket, .lbrace, .lt => depth += 1,
+                        .rparen, .rbracket, .rbrace, .gt => {
+                            if (depth == 0) break;
+                            depth -= 1;
+                        },
+                        .comma => if (depth == 0) break,
+                        else => {},
+                    }
+                    vend = self.cur.span.end;
+                    self.advance();
+                    if (depth == 0 and (self.cur.kind == .comma or self.cur.kind == .rbrace)) break;
+                }
+                break :blk self.src[vstart..vend];
             };
-            self.advance();
             try attributes.append(self.alloc, .{ .key = key, .value = value });
             if (!self.eat(.comma)) break;
         }

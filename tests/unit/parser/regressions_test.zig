@@ -848,6 +848,13 @@ test "non-string import attribute values are tolerated" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
+test "varied import attribute values are tolerated" {
+    const alloc = testing.allocator;
+    const out = try renderTs("import a from \"./a\" with { f1: 0, f2: `a`, f3: /a/g, f4: [\"a\"], f5: { a: 0 } };\nconsole.log(a);\nconst y = 1\n", alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
+}
+
 test "moderate nesting still parses cleanly" {
     const alloc = testing.allocator;
     var source = std.ArrayListUnmanaged(u8).empty;
