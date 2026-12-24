@@ -57,14 +57,26 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         return self.parseEnumDeclStmt(true);
     }
 
-    if (self.opts.typescript and self.cur.kind == .kw_using) {
+    if (self.opts.typescript and self.cur.kind == .kw_using and self.cur.span.line == self.lx.peek().span.line) {
         return self.parseVarDeclCore(.using, false);
     }
-    if (self.opts.typescript and self.cur.kind == .kw_await and self.lx.peek().kind == .kw_using) {
-        self.advance();
-        return self.parseVarDeclCore(.using, true);
+    if (self.opts.typescript and self.cur.kind == .kw_await and
+        self.lx.peek().kind == .kw_using and
+        self.cur.span.line == self.lx.peek().span.line)
+    {
+        var lk = self.lx;
+        const using_tok = lk.next();
+        const after_using = lk.next();
+        if (using_tok.span.line == after_using.span.line) {
+            self.advance();
+            return self.parseVarDeclCore(.using, true);
+        }
     }
-    if (self.cur.kind == .kw_var or self.cur.kind == .kw_let or self.cur.kind == .kw_const) {
+    const is_let_stmt = self.cur.kind == .kw_let and switch (self.lx.peek().kind) {
+        .semicolon, .eq, .comma, .rparen, .rbrace, .dot, .lparen, .question_dot, .plus, .minus, .plus2, .minus2 => false,
+        else => true,
+    };
+    if (self.cur.kind == .kw_var or is_let_stmt or self.cur.kind == .kw_const) {
         return self.parseVarDecl();
     }
     if (self.opts.typescript and self.cur.kind == .kw_enum) return self.parseEnumDeclStmt(false);
@@ -228,49 +240,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         const saved_async_tok = self.cur;
         self.advance();
         if (self.cur.kind == .kw_function) {
-            self.advance();
-            var is_gen = false;
-            if (self.cur.kind == .star) {
-                is_gen = true;
-                self.advance();
-            }
-            var id2: ?@import("ast").NodeId = null;
-            if (ops.isBindingNameKind(self.cur.kind)) id2 = try self.parseIdentExpr();
-            if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
-            try self.expect(.lparen);
-            const params2 = try self.parseFnParams();
-            try self.expect(.rparen);
-            var rt2: ?@import("ast").NodeId = null;
-            if (self.opts.typescript and self.cur.kind == .colon) {
-                self.advance();
-                rt2 = try self.parseTsType();
-            }
-            var is_ambient2 = false;
-            const body2: @import("ast").NodeId = blk: {
-                if (self.opts.typescript and self.cur.kind != .lbrace) {
-                    if (self.cur.kind == .semicolon) self.advance();
-                    is_ambient2 = true;
-                    break :blk try self.arena.push(.{ .block = .{ .body = &.{}, .span = self.cur.span } });
-                }
-                break :blk try self.parseBlock();
-            };
-            const sp2 = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
-            return try self.pushFnDecl(.{
-                .id = id2,
-                .type_params = &.{},
-                .params = params2.ids,
-                .param_decorators = params2.decorators,
-                .param_types = params2.types,
-                .param_defaults = params2.defaults,
-                .param_access = params2.access,
-                .param_readonly = params2.readonly,
-                .body = body2,
-                .return_type = rt2,
-                .is_async = true,
-                .is_generator = is_gen,
-                .is_declare = is_ambient2,
-                .span = sp2,
-            });
+            return self.parseFnDeclStmt(true);
         }
         const after_async = self.cur;
         self.cur = saved_async_tok;
@@ -787,9 +757,13 @@ pub fn parseForStmt(self: *Parser) anyerror!@import("ast").NodeId {
         const saved_no_in = self.no_in_operator;
         self.no_in_operator = true;
         defer self.no_in_operator = saved_no_in;
-        if (self.cur.kind == .kw_var or self.cur.kind == .kw_let or self.cur.kind == .kw_const or
-            self.cur.kind == .kw_using or
-            (self.cur.kind == .kw_await and self.lx.peek().kind == .kw_using))
+        const is_let_decl = self.cur.kind == .kw_let and switch (self.lx.peek().kind) {
+            .semicolon, .eq, .comma, .kw_in, .kw_of, .rparen, .dot, .lparen => false,
+            else => true,
+        };
+        if (self.cur.kind == .kw_var or is_let_decl or self.cur.kind == .kw_const or
+            (self.cur.kind == .kw_using and self.cur.span.line == self.lx.peek().span.line) or
+            (self.cur.kind == .kw_await and self.lx.peek().kind == .kw_using and self.cur.span.line == self.lx.peek().span.line))
         {
             const vkind: @import("ast").VarKind = switch (self.cur.kind) {
                 .kw_var => .@"var",

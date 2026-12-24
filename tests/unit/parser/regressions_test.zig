@@ -1023,3 +1023,22 @@ test "jsx expression containers use real AST parser for complex TS expressions" 
     try testing.expect(std.mem.indexOf(u8, out, "\"brace } in string\"") != null);
     try testing.expect(std.mem.indexOf(u8, out, "new Map()") != null);
 }
+
+test "test262 edge cases: yield spread, for-of in, async of arrow, let, using newline, @await/@yield" {
+    const alloc = testing.allocator;
+    const out = try renderTs(
+        \\async function *gen() { yield [...yield]; yield [...yield yield]; }
+        \\for ({ prop = 'x' in {} } of [{}]) {}
+        \\for (async of => {}; false;) {}
+        \\var let = 1; let = 2; for (let; false;) break; for (let in {}) break;
+        \\{ using
+        \\let = "ok"; }
+        \\{ await using
+        \\let = "ok"; }
+        \\@await @yield class C {}
+    , alloc);
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "yield [...yield];") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "async (of) =>") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "for (let in {})") != null);
+}

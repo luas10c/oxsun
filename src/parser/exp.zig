@@ -135,7 +135,7 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
             self.advance();
         }
         var arg: ?@import("ast").NodeId = null;
-        if (self.cur.kind != .semicolon and self.cur.kind != .comma and self.cur.kind != .rparen and self.cur.kind != .rbrace and self.cur.kind != .eof) {
+        if (self.cur.kind != .semicolon and self.cur.kind != .comma and self.cur.kind != .rparen and self.cur.kind != .rbrace and self.cur.kind != .rbracket and self.cur.kind != .eof) {
             arg = try self.parseAssign();
         }
         const sp = if (arg) |a| expr_span(self.arena, a) else self.cur.span;
@@ -476,7 +476,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             if (self.cur.kind == .lparen and self.parenFollowedByArrow()) {
                 return self.parseParenExprOrArrow(true, sp0);
             }
-            if (self.cur.kind == .ident and self.lx.peek().kind == .arrow) {
+            if ((self.cur.kind == .ident or self.cur.kind == .kw_of) and self.lx.peek().kind == .arrow) {
                 const param = try self.parseIdentExpr();
                 self.advance(); // =>
                 const saved_await_ctx = self.enterFunctionCtx(true, false);
@@ -697,6 +697,9 @@ pub fn parseIdentExpr(self: *Parser) anyerror!@import("ast").NodeId {
 pub fn parseObjectExpr(self: *Parser) anyerror!@import("ast").NodeId {
     const sp0 = self.cur.span;
     try self.expect(.lbrace);
+    const saved_no_in = self.no_in_operator;
+    self.no_in_operator = false;
+    defer self.no_in_operator = saved_no_in;
     var props: std.ArrayListUnmanaged(@import("ast").ObjectProp) = .empty;
     while (self.cur.kind != .rbrace and self.cur.kind != .eof) {
         if (self.eat(.dotdotdot)) {

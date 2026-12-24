@@ -186,7 +186,11 @@ pub fn parseDecoratorList(self: *Parser) anyerror![]@import("ast").NodeId {
     var decorators = std.ArrayListUnmanaged(@import("ast").NodeId).empty;
     while (self.cur.kind == .at) {
         self.advance();
-        try decorators.append(self.alloc, try self.parseUnary());
+        const dec = if (self.cur.kind == .kw_await or self.cur.kind == .kw_yield)
+            try self.parsePostfix()
+        else
+            try self.parseUnary();
+        try decorators.append(self.alloc, dec);
         if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
     }
     return decorators.toOwnedSlice(self.alloc);
