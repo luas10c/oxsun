@@ -35,6 +35,7 @@ pub const Codegen = struct {
     gen_line: u32,
     gen_col: u32,
     source_map: ?sourcemap.SourceMap,
+    line_index: ?@import("lexer").token.LineIndex = null,
     source_idx: u32,
     last_mapping_line: ?u32,
     last_mapping_col: ?u32,
@@ -67,6 +68,9 @@ pub const Codegen = struct {
             sm.source_root = opts.source_root;
             cg.source_idx = try sm.addSource(opts.source_name, opts.source_content);
             cg.source_map = sm;
+            if (opts.source_content) |content| {
+                cg.line_index = try @import("lexer").token.LineIndex.build(alloc, content);
+            }
         }
 
         if (opts.initial_buffer_capacity > 0) {
@@ -89,6 +93,9 @@ pub const Codegen = struct {
 
         if (self.source_map) |*sm| {
             sm.deinit();
+        }
+        if (self.line_index) |*li| {
+            li.deinit(self.alloc);
         }
     }
 
@@ -351,7 +358,8 @@ pub const Codegen = struct {
 
         const sp = node.span();
         if (sp.start == sp.end) return;
-        if (sp.line == 0 or sp.col == 0) return;
+        const li = self.line_index orelse return;
+        const lc = li.lookup(sp.start);
 
         if (self.last_mapping_line != null and self.last_mapping_col != null and
             self.last_mapping_line.? == self.gen_line and self.last_mapping_col.? == self.gen_col)
@@ -367,8 +375,8 @@ pub const Codegen = struct {
         try self.source_map.?.addMapping(.{
             .gen_line = self.gen_line,
             .gen_col = self.gen_col,
-            .src_line = sp.line - 1,
-            .src_col = sp.col - 1,
+            .src_line = lc.line - 1,
+            .src_col = lc.col - 1,
             .source_idx = self.source_idx,
             .name_idx = name_idx,
         });

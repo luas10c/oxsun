@@ -378,7 +378,7 @@ pub fn consumeJsxRaw(self: *Parser) []const u8 {
 
 
 pub fn makeJsxRuntimeImport(self: *Parser) anyerror!@import("ast").NodeId {
-    const zero_sp = @import("ast").Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
+    const zero_sp = @import("ast").Span{ .start = 0, .end = 0};
     const base: []const u8 = if (self.opts.jsx_import_source.len > 0) self.opts.jsx_import_source else "react";
     const suffix: []const u8 = if (self.opts.jsx_dev) "/jsx-dev-runtime" else "/jsx-runtime";
     const source_text = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ base, suffix });
@@ -541,9 +541,10 @@ pub fn jsxBuildCallNode(
             const fn_escaped = try escapeString(self.alloc, self.filename);
             const fn_raw = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{fn_escaped});
             const fn_val = try self.arena.push(.{ .str_lit = .{ .raw = fn_raw, .value = self.filename, .span = span } });
-            const line_raw = try std.fmt.allocPrint(self.alloc, "{d}", .{span.line});
+            const lc = lexer_mod.token.lineColAt(self.lx.src, span.start);
+            const line_raw = try std.fmt.allocPrint(self.alloc, "{d}", .{lc.line});
             const line_val = try self.arena.push(.{ .num_lit = .{ .raw = line_raw, .span = span } });
-            const col_raw = try std.fmt.allocPrint(self.alloc, "{d}", .{span.col});
+            const col_raw = try std.fmt.allocPrint(self.alloc, "{d}", .{lc.col});
             const col_val = try self.arena.push(.{ .num_lit = .{ .raw = col_raw, .span = span } });
             const loc_props = try self.alloc.alloc(@import("ast").ObjectProp, 3);
             loc_props[0] = .{ .kv = .{ .key = try self.arena.push(.{ .ident = .{ .name = "fileName", .span = span } }), .value = fn_val, .computed = false, .span = span } };

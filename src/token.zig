@@ -3,11 +3,89 @@ const std = @import("std");
 pub const Span = struct {
     start: u32,
     end: u32,
-    line: u32,
-    col: u32,
 
     pub fn len(self: Span) u32 {
         return self.end - self.start;
+    }
+};
+
+pub const LineCol = struct {
+    line: u32,
+    col: u32,
+};
+
+pub fn hasNewlineBetween(src: []const u8, start: u32, end: u32) bool {
+    const s = @min(@as(usize, start), src.len);
+    const e = @min(@as(usize, end), src.len);
+    if (s >= e) return false;
+    var i = s;
+    while (i < e) : (i += 1) {
+        const c = src[i];
+        if (c == '\n' or c == '\r') return true;
+        if (c == 0xE2 and i + 2 < e and src[i + 1] == 0x80 and (src[i + 2] == 0xA8 or src[i + 2] == 0xA9)) return true;
+    }
+    return false;
+}
+
+pub fn lineColAt(src: []const u8, offset: u32) LineCol {
+    const limit = @min(@as(usize, offset), src.len);
+    var line: u32 = 1;
+    var line_start: usize = 0;
+    var i: usize = 0;
+    while (i < limit) : (i += 1) {
+        const c = src[i];
+        if (c == '\n') {
+            line += 1;
+            line_start = i + 1;
+        } else if (c == '\r') {
+            line += 1;
+            if (i + 1 < limit and src[i + 1] == '\n') i += 1;
+            line_start = i + 1;
+        }
+    }
+    return .{ .line = line, .col = @intCast(limit - line_start + 1) };
+}
+
+pub const LineIndex = struct {
+    starts: []u32,
+
+    pub fn build(alloc: std.mem.Allocator, src: []const u8) !LineIndex {
+        var starts = std.ArrayListUnmanaged(u32).empty;
+        errdefer starts.deinit(alloc);
+        try starts.append(alloc, 0);
+        var i: usize = 0;
+        while (i < src.len) : (i += 1) {
+            const c = src[i];
+            if (c == '\n') {
+                try starts.append(alloc, @intCast(i + 1));
+            } else if (c == '\r') {
+                if (i + 1 < src.len and src[i + 1] == '\n') i += 1;
+                try starts.append(alloc, @intCast(i + 1));
+            }
+        }
+        return .{ .starts = try starts.toOwnedSlice(alloc) };
+    }
+
+    pub fn deinit(self: *LineIndex, alloc: std.mem.Allocator) void {
+        alloc.free(self.starts);
+    }
+
+    pub fn lookup(self: *const LineIndex, offset: u32) LineCol {
+        var lo: usize = 0;
+        var hi: usize = self.starts.len;
+        while (lo + 1 < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (self.starts[mid] <= offset) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        const line_start = self.starts[lo];
+        return .{
+            .line = @intCast(lo + 1),
+            .col = if (offset >= line_start) offset - line_start + 1 else 1,
+        };
     }
 };
 

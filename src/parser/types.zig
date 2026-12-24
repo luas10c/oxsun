@@ -147,7 +147,7 @@ pub fn skipTypeParams(self: *Parser) void {
 pub fn parseTsType(self: *Parser) anyerror!@import("ast").NodeId {
     const start = self.cur.span;
     self.skipType();
-    const sp = @import("ast").Span{ .start = start.start, .end = self.cur.span.start, .line = start.line, .col = start.col };
+    const sp = @import("ast").Span{ .start = start.start, .end = self.cur.span.start};
     return try self.arena.push(.{ .ts_keyword = .{ .keyword = .any, .span = sp } });
 }
 

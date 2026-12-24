@@ -13,7 +13,7 @@ const ast = @import("ast");
 const codegen = @import("codegen").codegen;
 const util = @import("../../util.zig");
 
-const ZERO = ast.Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
+const ZERO = ast.Span{ .start = 0, .end = 0};
 
 fn buildSimpleElement(arena: *ast.Arena, tag: []const u8) !ast.NodeId {
     const name = try arena.push(.{ .jsx_name = .{ .name = tag, .span = ZERO } });

@@ -3,7 +3,7 @@ const ast = @import("ast");
 const analyze = @import("./analyze.zig");
 
 const NodeId = ast.NodeId;
-const ZERO_SPAN = ast.Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
+const ZERO_SPAN = ast.Span{ .start = 0, .end = 0};
 
 const CacheCtx = struct {
     arena: *ast.Arena,

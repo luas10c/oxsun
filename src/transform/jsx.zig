@@ -326,7 +326,7 @@ fn injectJsxRuntimeImport(
     needs_fragment: bool,
     names: JsxNames,
 ) !void {
-    const span = lexer.token.Span{ .start = 0, .end = 0, .line = 0, .col = 0 };
+    const span = lexer.token.Span{ .start = 0, .end = 0};
 
     var specifiers = std.ArrayListUnmanaged(ast.ImportSpecifier).empty;
 

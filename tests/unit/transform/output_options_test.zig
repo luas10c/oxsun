@@ -87,7 +87,7 @@ test "remove_comments drops comment raw_js nodes but keeps real code" {
     const a = backing.allocator();
 
     var arena = ast.Arena.init(a);
-    const zero = ast.Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
+    const zero = ast.Span{ .start = 0, .end = 0};
     const comment = try arena.push(.{ .raw_js = .{ .code = "// leading comment", .span = zero } });
     const num = try arena.push(.{ .num_lit = .{ .raw = "1", .span = zero } });
     const stmt = try arena.push(.{ .expr_stmt = .{ .expr = num, .span = zero } });

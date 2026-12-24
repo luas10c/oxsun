@@ -95,7 +95,7 @@ test "lowerUsingDecls also rewrites auto_accessor members to plain fields" {
 
     const ast = @import("ast");
     var arena = ast.Arena.init(a);
-    const zero = ast.Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
+    const zero = ast.Span{ .start = 0, .end = 0};
     const key = try arena.push(.{ .ident = .{ .name = "x", .span = zero } });
     const members = try a.alloc(ast.ClassMember, 1);
     members[0] = .{

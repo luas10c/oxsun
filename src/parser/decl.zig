@@ -14,8 +14,6 @@ fn left_span(arena: *ast.Arena, id: ast.NodeId) ast.Span {
 }
 pub fn parseFnDeclStmt(self: *Parser, is_async: bool) anyerror!@import("ast").NodeId {
     const start_pos = self.cur.span.start;
-    const start_line = self.cur.span.line;
-    const start_col = self.cur.span.col;
     if (self.cur.kind == .kw_function) self.advance();
     var is_generator = false;
     if (self.cur.kind == .star) {
@@ -44,7 +42,7 @@ pub fn parseFnDeclStmt(self: *Parser, is_async: bool) anyerror!@import("ast").No
         }
         break :blk try self.parseBlock();
     };
-    const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
+    const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
     return try self.pushFnDecl(.{
         .id = id,
         .type_params = &.{},
@@ -247,8 +245,6 @@ pub fn ltStartsTypeArgsCall(self: *Parser) bool {
 
 pub fn parseClassDeclStmtWithDecorators(self: *Parser, decorators: []@import("ast").NodeId) anyerror!@import("ast").NodeId {
     const start_pos = self.cur.span.start;
-    const start_line = self.cur.span.line;
-    const start_col = self.cur.span.col;
     self.advance(); // class
     var id: ?@import("ast").NodeId = null;
     if (ops.isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
@@ -273,7 +269,7 @@ pub fn parseClassDeclStmtWithDecorators(self: *Parser, decorators: []@import("as
         }
     }
     const body = try self.parseClassBody();
-    const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
+    const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
     return try self.pushClassDecl(.{ .id = id, .type_params = &.{}, .super_class = super_class, .body = body, .decorators = decorators, .span = sp });
 }
 
@@ -638,8 +634,6 @@ pub fn nextCanStartMemberName(self: *Parser) bool {
 
 pub fn parseEnumDeclStmt(self: *Parser, is_const: bool) anyerror!@import("ast").NodeId {
     const start_pos = self.cur.span.start;
-    const start_line = self.cur.span.line;
-    const start_col = self.cur.span.col;
     self.advance(); // enum
     var id: @import("ast").NodeId = 0;
     if (ops.isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
@@ -672,21 +666,19 @@ pub fn parseEnumDeclStmt(self: *Parser, is_const: bool) anyerror!@import("ast").
                 self.advance();
                 initv = try self.parseCond(1);
             }
-            const msp = @import("ast").Span{ .start = 0, .end = 0, .line = 1, .col = 1 };
+            const msp = @import("ast").Span{ .start = 0, .end = 0};
             try members.append(self.alloc, .{ .id = mid, .init = initv, .span = msp });
             if (!self.eat(.comma) and self.cur.kind != .rbrace) return error.ParseError;
         }
         try self.expect(.rbrace);
-        const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
+        const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
         return try self.arena.push(.{ .ts_enum = .{ .id = id, .members = try members.toOwnedSlice(self.alloc), .is_const = is_const, .span = sp } });
     }
-    const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
+    const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
     return try self.arena.push(.{ .ts_enum = .{ .id = id, .members = &.{}, .is_const = is_const, .span = sp } });
 }
 pub fn parseNamespaceDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
     const start_pos = self.cur.span.start;
-    const start_line = self.cur.span.line;
-    const start_col = self.cur.span.col;
     self.advance(); // namespace/module
     var id: ?@import("ast").NodeId = null;
     var dotted: std.ArrayListUnmanaged(@import("ast").NodeId) = .empty;
@@ -715,7 +707,7 @@ pub fn parseNamespaceDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
         try self.expect(.rbrace);
         body = try stmts.toOwnedSlice(self.alloc);
     }
-    const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start, .line = start_line, .col = start_col };
+    const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
     if (dotted.items.len > 1) {
         var current_body = body;
         var idx = dotted.items.len;

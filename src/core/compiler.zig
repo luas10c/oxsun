@@ -206,42 +206,23 @@ fn validateImportAttributeSyntax(
     };
 
     if (msg) |m| {
-        var line_start: usize = 0;
-        var line: u32 = 1;
-        for (source, 0..) |c, i| {
-            if (line == span.line) {
-                line_start = i;
-                break;
-            }
-            if (c == '\n') line += 1;
-        }
-        const line_end = std.mem.indexOfScalarPos(u8, source, line_start, '\n') orelse source.len;
-
+        const lc = @import("lexer").token.lineColAt(source, span.start);
         try diags.add(alloc, .{
             .severity = .err,
             .message = m,
             .filename = filename,
-            .line = span.line,
-            .col = span.col,
-            .source_line = source[line_start..line_end],
+            .line = lc.line,
+            .col = lc.col,
+            .source_line = sourceLineForSpan(source, span),
             .len = span.len(),
         });
     }
 }
 
 fn sourceLineForSpan(source: []const u8, span: ast.Span) ?[]const u8 {
-    var line_start: usize = 0;
-    var line: u32 = 1;
-
-    for (source, 0..) |c, i| {
-        if (line == span.line) {
-            line_start = i;
-            break;
-        }
-        if (c == '\n') line += 1;
-    }
-
-    if (line != span.line) return null;
+    if (span.start > source.len) return null;
+    const start_idx = @as(usize, span.start);
+    const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..start_idx], '\n')) |nl| nl + 1 else 0;
     const line_end = std.mem.indexOfScalarPos(u8, source, line_start, '\n') orelse source.len;
     return source[line_start..line_end];
 }
@@ -255,13 +236,14 @@ fn addDuplicateIdentifierDiagnostic(
     diags: *DiagnosticList,
 ) !void {
     const msg = try std.fmt.allocPrint(alloc, "Duplicate identifier '{s}'", .{name});
+    const lc = @import("lexer").token.lineColAt(source, span.start);
 
     try diags.add(alloc, .{
         .severity = .err,
         .message = msg,
         .filename = filename,
-        .line = span.line,
-        .col = span.col,
+        .line = lc.line,
+        .col = lc.col,
         .source_line = sourceLineForSpan(source, span),
         .len = span.len(),
     });

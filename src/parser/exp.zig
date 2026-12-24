@@ -153,7 +153,7 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
         const start = self.cur.span.start;
         self.advance();
         const arg = try self.parseUnary();
-        const sp = @import("ast").Span{ .start = start, .end = self.cur.span.start, .line = 1, .col = 1 };
+        const sp = @import("ast").Span{ .start = start, .end = self.cur.span.start};
         return try self.arena.push(.{ .unary_expr = .{ .op = ops.toUnaryOp(op), .prefix = true, .argument = arg, .span = sp } });
     }
     if (self.cur.kind == .kw_typeof) {

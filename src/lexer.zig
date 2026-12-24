@@ -83,12 +83,9 @@ pub const Lexer = struct {
     }
 
     fn spanFrom(self: *const Lexer, start: u32, start_line: u32, start_col: u32) Span {
-        return .{
-            .start = start,
-            .end = self.pos,
-            .line = start_line,
-            .col = start_col,
-        };
+        _ = start_line;
+        _ = start_col;
+        return .{ .start = start, .end = self.pos };
     }
 
     fn cur(self: *const Lexer) u8 {
@@ -598,7 +595,7 @@ pub const Lexer = struct {
     fn nextInner(self: *Lexer) Token {
         if (self.mode == .jsx) {
             if (self.pos >= self.src.len) {
-                return .{ .kind = .eof, .span = .{ .start = self.pos, .end = self.pos, .line = self.line, .col = self.col() }, .raw = "" };
+                return .{ .kind = .eof, .span = .{ .start = self.pos, .end = self.pos}, .raw = "" };
             }
             const c = self.src[self.pos];
             if (c != '<' and c != '{') {
@@ -631,7 +628,7 @@ pub const Lexer = struct {
             if (self.pos >= self.src.len) {
                 return .{
                     .kind = .eof,
-                    .span = .{ .start = self.pos, .end = self.pos, .line = self.line, .col = self.col() },
+                    .span = .{ .start = self.pos, .end = self.pos},
                     .raw = "",
                 };
             }

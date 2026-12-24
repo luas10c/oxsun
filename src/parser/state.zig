@@ -165,12 +165,13 @@ pub const Parser = struct {
     pub fn depthError(self: *Parser) void {
         if (self.depth_error_reported) return;
         self.depth_error_reported = true;
+        const lc = lexer_mod.token.lineColAt(self.src, self.cur.span.start);
         self.diags.add(self.alloc, .{
             .severity = .err,
             .message = "maximum nesting depth exceeded",
             .filename = self.filename,
-            .line = self.cur.span.line,
-            .col = self.cur.span.col,
+            .line = lc.line,
+            .col = lc.col,
             .source_line = null,
             .len = 1,
         }) catch {};
@@ -180,12 +181,13 @@ pub const Parser = struct {
         self.step_budget_exceeded = true;
         if (self.budget_error_reported) return;
         self.budget_error_reported = true;
+        const lc = lexer_mod.token.lineColAt(self.src, self.cur.span.start);
         self.diags.add(self.alloc, .{
             .severity = .err,
             .message = "parser step budget exceeded",
             .filename = self.filename,
-            .line = self.cur.span.line,
-            .col = self.cur.span.col,
+            .line = lc.line,
+            .col = lc.col,
             .source_line = null,
             .len = 1,
         }) catch {};
@@ -231,12 +233,13 @@ pub const Parser = struct {
                 // can fail instead of emitting truncated output.
                 if (self.parse_error_count < 50) {
                     self.parse_error_count += 1;
+                    const lc = lexer_mod.token.lineColAt(self.src, self.cur.span.start);
                     self.diags.add(self.alloc, .{
                         .severity = .err,
                         .message = "parse error",
                         .filename = self.filename,
-                        .line = self.cur.span.line,
-                        .col = self.cur.span.col,
+                        .line = lc.line,
+                        .col = lc.col,
                         .source_line = null,
                         .len = @max(self.cur.span.len(), 1),
                     }) catch {};
@@ -251,7 +254,7 @@ pub const Parser = struct {
             const import_id = try self.makeJsxRuntimeImport();
             try body.insert(self.alloc, 0, import_id);
         }
-        const span = @import("ast").Span{ .start = 0, .end = @intCast(self.src.len), .line = 1, .col = 1 };
+        const span = @import("ast").Span{ .start = 0, .end = @intCast(self.src.len) };
         return try self.arena.push(.{ .program = .{ .body = try body.toOwnedSlice(self.alloc), .source_type = self.opts.source_type, .span = span } });
     }
 
