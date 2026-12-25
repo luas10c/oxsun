@@ -55,8 +55,11 @@ pub fn infixPrec(kind: lexer_mod.TokenKind) u8 {
     };
 }
 
-pub fn isAssignOp(k: lexer_mod.TokenKind) bool {
-    return k == .eq or k == .plus_eq or k == .minus_eq or k == .star_eq or k == .slash_eq or k == .percent_eq or k == .amp_eq or k == .pipe_eq or k == .caret_eq or k == .lt2_eq or k == .gt2_eq or k == .gt3_eq or k == .star2_eq or k == .question2_eq or k == .amp2_eq or k == .pipe2_eq;
+pub inline fn isAssignOp(k: lexer_mod.TokenKind) bool {
+    return switch (k) {
+        .eq, .plus_eq, .minus_eq, .star_eq, .slash_eq, .percent_eq, .amp_eq, .pipe_eq, .caret_eq, .lt2_eq, .gt2_eq, .gt3_eq, .star2_eq, .question2_eq, .amp2_eq, .pipe2_eq => true,
+        else => false,
+    };
 }
 
 pub fn toAssignOp(k: lexer_mod.TokenKind) ast.AssignOp {

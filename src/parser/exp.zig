@@ -57,8 +57,6 @@ pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
     return left;
 }
 pub fn parseCond(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
-    try self.enterExpr();
-    defer self.leaveExpr();
     return self.parseCondInner(min_prec);
 }
 
@@ -84,8 +82,6 @@ pub fn parseCondInner(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeI
     return test_expr;
 }
 pub fn parseBinary(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
-    try self.enterExpr();
-    defer self.leaveExpr();
     return self.parseBinaryInner(min_prec);
 }
 
@@ -113,8 +109,6 @@ pub fn parseBinaryInner(self: *Parser, min_prec: u8) anyerror!@import("ast").Nod
     return left;
 }
 pub fn parseUnary(self: *Parser) anyerror!@import("ast").NodeId {
-    try self.enterExpr();
-    defer self.leaveExpr();
     return self.parseUnaryInner();
 }
 
