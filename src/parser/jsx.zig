@@ -428,6 +428,7 @@ pub fn transformJsxToAst(self: *Parser, src: []const u8, span: @import("ast").Sp
 
 
 pub fn jsxReadName(self: *Parser, src: []const u8, i: *usize) []const u8 {
+    _ = self;
     const start = i.*;
     while (i.* < src.len) {
         const c = src[i.*];
@@ -436,7 +437,7 @@ pub fn jsxReadName(self: *Parser, src: []const u8, i: *usize) []const u8 {
         } else break;
     }
     if (i.* == start) return "";
-    return self.alloc.dupe(u8, src[start..i.*]) catch "";
+    return src[start..i.*];
 }
 
 pub fn jsxDottedExprToNode(self: *Parser, name: []const u8, span: @import("ast").Span) anyerror!@import("ast").NodeId {

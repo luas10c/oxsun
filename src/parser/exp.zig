@@ -509,8 +509,13 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             if (self.cur.kind == .lt and self.peekNextIsJsxTag() and
                 (self.jsxEnabled() or self.lx.peek().kind == .gt))
             {
-                const raw = self.consumeJsxRaw();
-                return try self.transformJsxToAst(raw, sp0);
+                var i: usize = self.cur.span.start;
+                const node = try self.jsxParseElementNode(self.src, &i, sp0);
+                self.lx.pos = @intCast(i);
+                self.lx.peeked = null;
+                self.lx.last_kind = .gt;
+                self.advance();
+                return node;
             }
             if (self.opts.typescript and self.cur.kind == .lt) {
                 self.skipTypeParams();
