@@ -26,10 +26,10 @@ jobs:
           node-version: 24.x
           cache: "npm"
 
-      - name: Setup Zig 0.16.0
+      - name: Setup Zig 0.17.1
         uses: vercel-labs/setup-zig@v1
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install dependencies
         run: npm ci --omit=optional
@@ -64,10 +64,10 @@ jobs:
             target: x86_64-macos
     steps:
       - uses: actions/checkout@v7
-      - name: Setup Zig 0.16.0
+      - name: Setup Zig 0.17.1
         uses: vercel-labs/setup-zig@v1
         with:
-          version: 0.16.0
+          version: 0.17.1
       - name: Cross-compile transform.node and parser.node
         run: zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }}
       - name: Upload artifacts

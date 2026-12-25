@@ -40,10 +40,10 @@ jobs:
       - name: Download Windows Node.js import libraries
         shell: bash
         run: |
-          mkdir -p /tmp/node-libs
-          curl -fsSL https://nodejs.org/dist/v24.11.0/win-x64/node.lib -o /tmp/node-libs/x64.lib
-          curl -fsSL https://nodejs.org/dist/v24.11.0/win-arm64/node.lib -o /tmp/node-libs/arm64.lib
-          curl -fsSL https://nodejs.org/dist/v20.18.0/win-x86/node.lib -o /tmp/node-libs/x86.lib
+          mkdir -p /tmp/node-libs/win-x64 /tmp/node-libs/win-arm64 /tmp/node-libs/win-x86
+          curl -fsSL https://nodejs.org/dist/v24.11.0/win-x64/node.lib -o /tmp/node-libs/win-x64/node.lib
+          curl -fsSL https://nodejs.org/dist/v24.11.0/win-arm64/node.lib -o /tmp/node-libs/win-arm64/node.lib
+          curl -fsSL https://nodejs.org/dist/v20.18.0/win-x86/node.lib -o /tmp/node-libs/win-x86/node.lib
 
       - name: Build and publish target native packages
         shell: bash
@@ -77,9 +77,9 @@ jobs:
               linux-s390x-gnu)     ZIG_TARGET=s390x-linux-gnu ;;
               darwin-arm64)        ZIG_TARGET=aarch64-macos ;;
               darwin-x64)          ZIG_TARGET=x86_64-macos ;;
-              win32-arm64-msvc)    ZIG_TARGET=aarch64-windows-gnu; NODE_LIB=/tmp/node-libs/arm64.lib ;;
-              win32-ia32-msvc)     ZIG_TARGET=x86-windows-gnu; NODE_LIB=/tmp/node-libs/x86.lib ;;
-              win32-x64-msvc)      ZIG_TARGET=x86_64-windows-gnu; NODE_LIB=/tmp/node-libs/x64.lib ;;
+              win32-arm64-msvc)    ZIG_TARGET=aarch64-windows-gnu; NODE_LIB=/tmp/node-libs/win-arm64 ;;
+              win32-ia32-msvc)     ZIG_TARGET=x86-windows-gnu; NODE_LIB=/tmp/node-libs/win-x86 ;;
+              win32-x64-msvc)      ZIG_TARGET=x86_64-windows-gnu; NODE_LIB=/tmp/node-libs/win-x64 ;;
               *) echo "Unknown target: $t"; exit 1 ;;
             esac
 
@@ -102,25 +102,28 @@ jobs:
             rm -rf zig-out
 
             if [ -n "$NODE_LIB" ]; then
-              zig build -Dtarget="$ZIG_TARGET" -Dtarget_name="$t" -Dnode_lib="$NODE_LIB" --release=fast || exit 1
+              zig build -Dtarget="$ZIG_TARGET" -Dnode_lib="$NODE_LIB" -Dparser_node_lib="$NODE_LIB" --release=fast || exit 1
             else
-              zig build -Dtarget="$ZIG_TARGET" -Dtarget_name="$t" --release=fast || exit 1
+              zig build -Dtarget="$ZIG_TARGET" --release=fast || exit 1
             fi
 
-            FILE="zig-out/neostaged-$t.node"
+            FILE="zig-out/transform.node"
 
             if [ ! -f "$FILE" ]; then
               echo "Error: $FILE not found"
               exit 1
             fi
 
-            cp -f "$FILE" "$DIR/neostaged-$t.node"
+            cp -f "$FILE" "$DIR/transform-$t.node"
+            if [ -f "zig-out/parser.node" ]; then
+              cp -f "zig-out/parser.node" "$DIR/parser-$t.node"
+            fi
 
             echo "Publishing $PACKAGE@$VERSION from $DIR..."
             npm publish "$DIR" --provenance --access public
           done
 
-      - name: Build and publish CLI package (neostaged)
+      - name: Build and publish CLI package (transform)
         shell: bash
         run: |
           DIR="./packages/cli"
@@ -137,12 +140,12 @@ jobs:
           # Sync optionalDependencies pins to the native version being released,
           # so the published CLI always points at existing platform packages
           # even when the manifest on main still references older versions.
-          if [ -f "./packages/neostaged-linux-x64-gnu/package.json" ]; then
-            NATIVE_VERSION=$(npm --prefix ./packages/neostaged-linux-x64-gnu pkg get version | tr -d '"')
+          if [ -f "./packages/transform-linux-x64-gnu/package.json" ]; then
+            NATIVE_VERSION=$(npm --prefix ./packages/transform-linux-x64-gnu pkg get version | tr -d '"')
             echo "Syncing optionalDependencies pins to native version $NATIVE_VERSION..."
 
             for dep in darwin-arm64 darwin-x64 linux-arm-gnueabihf linux-arm64-gnu linux-arm64-musl linux-ppc64-gnu linux-s390x-gnu linux-x64-gnu linux-x64-musl win32-arm64-msvc win32-ia32-msvc win32-x64-msvc; do
-              npm pkg set "optionalDependencies.@neostaged/neostaged-$dep=$NATIVE_VERSION" --prefix "$DIR"
+              npm pkg set "optionalDependencies.@transform/transform-$dep=$NATIVE_VERSION" --prefix "$DIR"
             done
           else
             echo "No native package dirs found, keeping manifest pins."

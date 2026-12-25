@@ -9,6 +9,7 @@
   },
   "workspaces": [
     "packages/transform",
+    "packages/parser",
     "packages/cli"
   ],
   "devDependencies": {
