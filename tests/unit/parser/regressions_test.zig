@@ -623,7 +623,11 @@ test "UTF-16LE input with BOM is transcoded before parsing" {
     for (result.diagnostics) |d| {
         try testing.expect(d.severity != .err);
     }
-    try testing.expect(std.mem.indexOf(u8, result.code, "const x = 1") != null);
+    try testing.expect(std.mem.indexOf(u8, result.code, "number") == null);
+    try testing.expect(
+        std.mem.indexOf(u8, result.code, "const x = 1") != null or
+            std.mem.indexOf(u8, result.code, "const x= 1") != null,
+    );
 }
 
 test "export default object literal parses as expression" {

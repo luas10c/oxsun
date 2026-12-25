@@ -14,8 +14,8 @@ pub const ParserSyntax = enum { typescript, ecmascript };
 
 pub const ParserConfig = struct {
     syntax: ParserSyntax = .typescript,
-    jsx: bool = true,
-    decorators: bool = true,
+    jsx: bool = false,
+    decorators: bool = false,
 };
 
 pub const ReactCompilerTarget = enum { @"17", @"18", @"19" };
@@ -35,8 +35,8 @@ pub const ReactTransformConfig = struct {
 };
 
 pub const TransformConfig = struct {
-    decorator_metadata: bool = true,
-    legacy_decorator: bool = true,
+    decorator_metadata: bool = false,
+    legacy_decorator: bool = false,
     treat_const_enum_as_enum: bool = false,
     react: ReactTransformConfig = .{},
 };
@@ -44,9 +44,9 @@ pub const TransformConfig = struct {
 pub const ModuleConfig = struct {
     strict: bool = true,
     target: modules.ModuleTarget = .esm,
-    es_module_interop: bool = true,
+    es_module_interop: bool = false,
     import_interop: modules.ImportInterop = .node,
-    resolve_full_paths: bool = true,
+    resolve_full_paths: bool = false,
 };
 
 pub const Config = struct {
@@ -58,9 +58,9 @@ pub const Config = struct {
     declaration: bool = false,
     target: Target = .es2024,
     transform: TransformConfig = .{},
-    keep_class_names: bool = true,
-    keep_import_attributes: bool = true,
-    remove_comments: bool = true,
+    keep_class_names: bool = false,
+    keep_import_attributes: bool = false,
+    remove_comments: bool = false,
     minify: bool = false,
     inline_source_map: bool = false,
     inline_sources: bool = false,
