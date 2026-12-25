@@ -9,6 +9,7 @@ const modules = @import("transform").modules;
 const codegen = @import("codegen");
 const diagnostics = @import("diagnostics");
 const declarations = @import("codegen").declarations;
+const fast_strip = @import("./fast_strip.zig");
 
 const Diagnostic = diagnostics.Diagnostic;
 const DiagnosticList = diagnostics.DiagnosticList;
@@ -360,6 +361,25 @@ pub fn compileWithArena(
     }
 
     const typescript = cfg.parser.syntax == .typescript;
+
+    if (!cfg.source_maps and !cfg.inline_source_map and !cfg.declaration and !cfg.minify and
+        !cfg.parser.jsx and !cfg.check and !cfg.transform.react.refresh and
+        (cfg.transform.react.compiler == null or !cfg.transform.react.compiler.?.enabled) and
+        cfg.paths.len == 0 and cfg.base_url == null)
+    {
+        const fast_code = if (typescript)
+            try fast_strip.tryFastTsStrip(source, alloc)
+        else
+            try fast_strip.tryFastJs(source, alloc);
+        if (fast_code) |code| {
+            return CompileResult{
+                .code = code,
+                .map = null,
+                .declarations = null,
+                .diagnostics = &.{},
+            };
+        }
+    }
 
     const parse_opts = parser.ParseOptions{
         .typescript = typescript,
