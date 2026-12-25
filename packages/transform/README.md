@@ -1,4 +1,4 @@
-# @dyndot/transform
+# @twenty/transform
 
 Ultra-fast TypeScript & JavaScript compiler written in Zig.
 
@@ -10,13 +10,13 @@ Ultra-fast TypeScript & JavaScript compiler written in Zig.
 ## Install
 
 ```bash
-npm install @dyndot/transform
+npm install @twenty/transform
 ```
 
 ## Usage
 
 ```ts
-import { transform } from '@dyndot/transform'
+import { transform } from '@twenty/transform'
 
 const result = transform('input.ts', 'const x: number = 1')
 // result.code, result.map, result.declaration, result.filename

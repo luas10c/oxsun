@@ -95,7 +95,7 @@ function platformPackage(): string | null {
         return null
     }
   })()
-  return triple == null ? null : `@dyndot/${triple}`
+  return triple == null ? null : `@twenty/${triple}`
 }
 
 function loadBinding(): NativeBinding {

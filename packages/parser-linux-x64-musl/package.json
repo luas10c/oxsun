@@ -1,5 +1,5 @@
 {
-  "name": "@dyndot/parser-linux-x64-musl",
+  "name": "@twenty/parser-linux-x64-musl",
   "version": "0.1.0",
   "os": [
     "linux"

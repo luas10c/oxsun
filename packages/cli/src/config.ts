@@ -1,7 +1,7 @@
 import { access } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { TransformOptions } from '@dyndot/transform'
+import type { TransformOptions } from '@twenty/transform'
 
 export interface Config extends TransformOptions {
   outDir?: string

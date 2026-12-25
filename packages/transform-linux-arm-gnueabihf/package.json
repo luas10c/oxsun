@@ -1,5 +1,5 @@
 {
-  "name": "@dyndot/transform-linux-arm-gnueabihf",
+  "name": "@twenty/transform-linux-arm-gnueabihf",
   "version": "0.1.0",
   "os": [
     "linux"

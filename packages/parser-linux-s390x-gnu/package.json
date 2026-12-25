@@ -1,5 +1,5 @@
 {
-  "name": "@dyndot/parser-linux-s390x-gnu",
+  "name": "@twenty/parser-linux-s390x-gnu",
   "version": "0.1.0",
   "os": [
     "linux"

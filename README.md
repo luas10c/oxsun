@@ -1,4 +1,4 @@
-# @dyndot/transform
+# @twenty/transform
 
 Ultra-fast TypeScript, TSX, JavaScript & JSX compiler and parser written in **Zig** with native Node.js (N-API) bindings.
 
@@ -13,9 +13,9 @@ Ultra-fast TypeScript, TSX, JavaScript & JSX compiler and parser written in **Zi
 
 | Package | Description |
 | --- | --- |
-| `@dyndot/transform` | Native TS/TSX/JS/JSX transformer (`transform`, `transformSync`) |
-| `@dyndot/parser` | Native TS/TSX/JS/JSX parser (`parse`, `parseSync`) |
-| `@dyndot/cli` | CLI tool (`dyndot <input>`) |
+| `@twenty/transform` | Native TS/TSX/JS/JSX transformer (`transform`, `transformSync`) |
+| `@twenty/parser` | Native TS/TSX/JS/JSX parser (`parse`, `parseSync`) |
+| `@twenty/cli` | CLI tool (`dyndot <input>`) |
 
 Prebuilt native binaries are distributed per platform (`linux-x64-gnu`, `linux-x64-musl`, `linux-arm64-gnu`, `linux-arm64-musl`, `linux-arm-gnueabihf`, `linux-ppc64-gnu`, `linux-s390x-gnu`, `darwin-x64`, `darwin-arm64`, `win32-x64-msvc`, `win32-arm64-msvc`, `win32-ia32-msvc`).
 
@@ -26,7 +26,7 @@ Prebuilt native binaries are distributed per platform (`linux-x64-gnu`, `linux-x
 ### Transform
 
 ```js
-import { transform, transformSync } from '@dyndot/transform'
+import { transform, transformSync } from '@twenty/transform'
 
 // Sync
 const result = transformSync('index.tsx', source, {
@@ -58,7 +58,7 @@ const asyncResult = await transform('index.tsx', source, {
 ### Parser
 
 ```js
-import { parse, parseSync } from '@dyndot/parser'
+import { parse, parseSync } from '@twenty/parser'
 
 const res = parseSync('index.ts', source, {
   typescript: true,
@@ -87,7 +87,7 @@ Reproducible benchmarks running against fixed fixture files in `benchmarks/{smal
 - **Targets:** ES2022, automatic JSX runtime, no sourcemaps, ESM
 - **Competitors:** `oxc-transform@0.164.0`, `oxc-parser@0.164.0`, `@swc/core@1.16.32`
 
-### Summary (`@dyndot` Speedup)
+### Summary (`@twenty` Speedup)
 
 | Suite | Mode | Wins vs `oxc` | Avg vs `oxc` | Range vs `oxc` | Avg vs `swc` | Range vs `swc` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -107,7 +107,7 @@ Reproducible benchmarks running against fixed fixture files in `benchmarks/{smal
 
 ### Transform — Single File
 
-| Profile | Files | Total Size | `@dyndot` (sync) | `@dyndot` (async) | `oxc` (sync) | `oxc` (async) | `swc` (sync) | `swc` (async) | vs `oxc` (sync) | vs `swc` (sync) |
+| Profile | Files | Total Size | `@twenty` (sync) | `@twenty` (async) | `oxc` (sync) | `oxc` (async) | `swc` (sync) | `swc` (async) | vs `oxc` (sync) | vs `swc` (sync) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `ts/small` | 1 | 1.0 KB | **0.01 ms (89 MB/s)** | 0.02 ms (51 MB/s) | 0.02 ms (40 MB/s) | 0.03 ms (29 MB/s) | 0.12 ms (9 MB/s) | 0.14 ms (7 MB/s) | **2.20×** | **10.38×** |
 | `ts/medium` | 1 | 15.4 KB | **0.10 ms (145 MB/s)** | 0.12 ms (127 MB/s) | 0.19 ms (78 MB/s) | 0.20 ms (74 MB/s) | 0.70 ms (21 MB/s) | 0.89 ms (17 MB/s) | **1.86×** | **6.76×** |
@@ -128,7 +128,7 @@ Reproducible benchmarks running against fixed fixture files in `benchmarks/{smal
 
 ### Transform — Batch
 
-| Profile | Files | Total Size | `@dyndot` (sync) | `@dyndot` (async) | `oxc` (sync) | `oxc` (async) | `swc` (sync) | `swc` (async) | vs `oxc` (async) | vs `swc` (async) |
+| Profile | Files | Total Size | `@twenty` (sync) | `@twenty` (async) | `oxc` (sync) | `oxc` (async) | `swc` (sync) | `swc` (async) | vs `oxc` (async) | vs `swc` (async) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `ts/small` | 200 | 204.7 KB | 2.24 ms (89 MB/s) | **1.29 ms (155 MB/s)** | 5.23 ms (38 MB/s) | 1.72 ms (116 MB/s) | 21.80 ms (9 MB/s) | 7.92 ms (25 MB/s) | **1.33×** | **6.13×** |
 | `ts/medium` | 50 | 770.7 KB | 8.39 ms (90 MB/s) | **2.30 ms (327 MB/s)** | 10.16 ms (74 MB/s) | 3.15 ms (239 MB/s) | 34.86 ms (22 MB/s) | 13.64 ms (55 MB/s) | **1.37×** | **5.92×** |
@@ -149,7 +149,7 @@ Reproducible benchmarks running against fixed fixture files in `benchmarks/{smal
 
 ### Parser — Single File (`ast: false`)
 
-| Profile | Files | Total Size | `@dyndot` (sync) | `@dyndot` (async) | `oxc` (sync) | `oxc` (async) | `swc` (sync) | `swc` (async) | vs `oxc` (sync) | vs `swc` (sync) |
+| Profile | Files | Total Size | `@twenty` (sync) | `@twenty` (async) | `oxc` (sync) | `oxc` (async) | `swc` (sync) | `swc` (async) | vs `oxc` (sync) | vs `swc` (sync) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `ts/small` | 1 | 1.0 KB | **0.02 ms (60 MB/s)** | 0.03 ms (33 MB/s) | 0.03 ms (29 MB/s) | 0.07 ms (14 MB/s) | 0.47 ms (2 MB/s) | 0.39 ms (3 MB/s) | **2.06×** | **28.57×** |
 | `ts/medium` | 1 | 15.4 KB | **0.21 ms (73 MB/s)** | 0.40 ms (38 MB/s) | 0.42 ms (36 MB/s) | 0.79 ms (19 MB/s) | 3.25 ms (5 MB/s) | 3.94 ms (4 MB/s) | **2.06×** | **15.83×** |
@@ -170,7 +170,7 @@ Reproducible benchmarks running against fixed fixture files in `benchmarks/{smal
 
 ### Parser — Batch (`ast: false`)
 
-| Profile | Files | Total Size | `@dyndot` (sync) | `@dyndot` (async) | `oxc` (sync) | `oxc` (async) | `swc` (sync) | `swc` (async) | vs `oxc` (async) | vs `swc` (async) |
+| Profile | Files | Total Size | `@twenty` (sync) | `@twenty` (async) | `oxc` (sync) | `oxc` (async) | `swc` (sync) | `swc` (async) | vs `oxc` (async) | vs `swc` (async) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `ts/small` | 200 | 204.7 KB | 3.76 ms (53 MB/s) | **1.52 ms (132 MB/s)** | 7.53 ms (27 MB/s) | 4.94 ms (40 MB/s) | 44.40 ms (5 MB/s) | 30.52 ms (7 MB/s) | **3.25×** | **20.09×** |
 | `ts/medium` | 50 | 770.7 KB | 10.91 ms (69 MB/s) | **5.01 ms (150 MB/s)** | 27.79 ms (27 MB/s) | 17.66 ms (43 MB/s) | 145.54 ms (5 MB/s) | 100.63 ms (7 MB/s) | **3.53×** | **20.09×** |
