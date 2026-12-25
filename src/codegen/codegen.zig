@@ -123,17 +123,10 @@ pub const Codegen = struct {
         }
     }
 
-    fn wf(self: *Codegen, comptime fmt: []const u8, args: anytype) !void {
-        var stack_buf: [256]u8 = undefined;
-        if (std.fmt.bufPrint(&stack_buf, fmt, args)) |s| {
-            try self.w(s);
-        } else |err| switch (err) {
-            error.NoSpaceLeft => {
-                const rendered = try std.fmt.allocPrint(self.alloc, fmt, args);
-                defer self.alloc.free(rendered);
-                try self.w(rendered);
-            },
-        }
+    fn wi64(self: *Codegen, v: i64) !void {
+        var stack_buf: [24]u8 = undefined;
+        const s = std.fmt.bufPrint(&stack_buf, "{d}", .{v}) catch unreachable;
+        try self.w(s);
     }
 
     fn nl(self: *Codegen) !void {
@@ -313,7 +306,10 @@ pub const Codegen = struct {
                     try self.w(", { with: { ");
                     for (node.import_call.attributes, 0..) |a, i| {
                         if (i > 0) try self.w(", ");
-                        try self.wf("{s}: \"{s}\"", .{ a.key, a.value });
+                        try self.w(a.key);
+                        try self.w(": \"");
+                        try self.w(a.value);
+                        try self.wb('"');
                     }
                     try self.w(" } }");
                 }
@@ -757,7 +753,11 @@ pub const Codegen = struct {
                             else => continue,
                         };
                         try self.nl();
-                        try self.wf("this.{s} = {s};", .{ name, name });
+                        try self.w("this.");
+                        try self.w(name);
+                        try self.w(" = ");
+                        try self.w(name);
+                        try self.wb(';');
                     }
                     for (body.body[body_start..]) |stmt| {
                         try self.nl();
@@ -974,7 +974,10 @@ pub const Codegen = struct {
         }
         for (attrs, 0..) |a, i| {
             if (i > 0) try self.w(", ");
-            try self.wf("{s}: \"{s}\"", .{ a.key, a.value });
+            try self.w(a.key);
+            try self.w(": \"");
+            try self.w(a.value);
+            try self.wb('"');
         }
         try self.w(" }");
     }
@@ -1170,7 +1173,9 @@ pub const Codegen = struct {
                     const name = self.arena.get(ns.id).ident.name;
                     try self.genNamespaceDecl(ns);
                     try self.nl();
-                    try self.wf("export {{ {s} }};", .{name});
+                    try self.w("export { ");
+                    try self.w(name);
+                    try self.w(" };");
                 } else {
                     try self.w("export ");
                     try self.gen(d);
@@ -1706,12 +1711,14 @@ pub const Codegen = struct {
 
     fn genEnum(self: *Codegen, e: ast.TsEnumDecl) !void {
         const name = self.arena.get(e.id).ident.name;
-        if (self.scopeContainsName(name))
-            try self.wf("{s} = (function(_E) {{", .{name})
-        else if (self.shouldUseVarForMergeDecl(name))
-            try self.wf("var {s} = (function(_E) {{", .{name})
-        else
-            try self.wf("var {s} = (function(_E) {{", .{name});
+        if (self.scopeContainsName(name)) {
+            try self.w(name);
+            try self.w(" = (function(_E) {");
+        } else {
+            try self.w("var ");
+            try self.w(name);
+            try self.w(" = (function(_E) {");
+        }
         self.indent();
 
         var next_auto_value: ?i64 = 0;
@@ -1731,7 +1738,9 @@ pub const Codegen = struct {
                     .num_lit => |n| {
                         try self.w("_E[_E[");
                         try self.writeQuotedEnumKey(key);
-                        try self.wf("] = {s}] = ", .{n.raw});
+                        try self.w("] = ");
+                        try self.w(n.raw);
+                        try self.w("] = ");
                         try self.writeQuotedEnumKey(key);
                         try self.w(";");
                         next_auto_value = (std.fmt.parseInt(i64, n.raw, 10) catch 0) + 1;
@@ -1751,7 +1760,9 @@ pub const Codegen = struct {
                 const value = next_auto_value orelse 0;
                 try self.w("_E[_E[");
                 try self.writeQuotedEnumKey(key);
-                try self.wf("] = {d}] = ", .{value});
+                try self.w("] = ");
+                try self.wi64(value);
+                try self.w("] = ");
                 try self.writeQuotedEnumKey(key);
                 try self.w(";");
                 next_auto_value = value + 1;
@@ -1761,17 +1772,21 @@ pub const Codegen = struct {
         try self.w("return _E;");
         self.dedent();
         try self.nl();
-        try self.wf("}})({s} || {{}});", .{name});
+        try self.w("})(");
+        try self.w(name);
+        try self.w(" || {});");
     }
 
     fn genNamespaceDecl(self: *Codegen, ns: ast.TsNamespaceDecl) !void {
         const name = self.arena.get(ns.id).ident.name;
-        if (self.scopeContainsName(name))
-            try self.wf("{s} = (function(_N) {{", .{name})
-        else if (self.shouldUseVarForMergeDecl(name))
-            try self.wf("var {s} = (function(_N) {{", .{name})
-        else
-            try self.wf("var {s} = (function(_N) {{", .{name});
+        if (self.scopeContainsName(name)) {
+            try self.w(name);
+            try self.w(" = (function(_N) {");
+        } else {
+            try self.w("var ");
+            try self.w(name);
+            try self.w(" = (function(_N) {");
+        }
         self.indent();
         try self.pushMergeScope(ns.body);
         defer self.popMergeScope();
@@ -1790,7 +1805,9 @@ pub const Codegen = struct {
         try self.w("return _N;");
         self.dedent();
         try self.nl();
-        try self.wf("}})({s} || {{}});", .{name});
+        try self.w("})(");
+        try self.w(name);
+        try self.w(" || {});");
     }
 
     fn genNamespaceBodyStmt(self: *Codegen, stmt_id: NodeId, ns_name: []const u8) !void {
@@ -1803,7 +1820,8 @@ pub const Codegen = struct {
                 .named => |n| if (n.source == null) {
                     for (n.specifiers) |s| {
                         try self.nl();
-                        try self.wf("{s}.", .{ns_name});
+                        try self.w(ns_name);
+                        try self.wb('.');
                         try self.gen(s.exported);
                         try self.w(" = ");
                         try self.gen(s.local);
@@ -1811,14 +1829,16 @@ pub const Codegen = struct {
                     }
                 },
                 .default_expr => |expr_id| {
-                    try self.wf("{s}.default = ", .{ns_name});
+                    try self.w(ns_name);
+                    try self.w(".default = ");
                     try self.gen(expr_id);
                     try self.w(";");
                 },
                 .default_decl => |decl_id| {
                     try self.gen(decl_id);
                     try self.nl();
-                    try self.wf("{s}.default = ", .{ns_name});
+                    try self.w(ns_name);
+                    try self.w(".default = ");
                     try self.genNamespaceDeclName(decl_id);
                     try self.w(";");
                 },
@@ -1828,7 +1848,12 @@ pub const Codegen = struct {
                 try self.gen(stmt_id);
                 const inner_name = self.arena.get(n.id).ident.name;
                 try self.nl();
-                try self.wf("{s}.{s} = {s};", .{ ns_name, inner_name, inner_name });
+                try self.w(ns_name);
+                try self.wb('.');
+                try self.w(inner_name);
+                try self.w(" = ");
+                try self.w(inner_name);
+                try self.wb(';');
             },
             else => try self.gen(stmt_id),
         }
@@ -1841,7 +1866,12 @@ pub const Codegen = struct {
                     switch (self.arena.get(d.id).*) {
                         .ident => |id| {
                             try self.nl();
-                            try self.wf("{s}.{s} = {s};", .{ ns_name, id.name, id.name });
+                            try self.w(ns_name);
+                            try self.wb('.');
+                            try self.w(id.name);
+                            try self.w(" = ");
+                            try self.w(id.name);
+                            try self.wb(';');
                         },
                         else => {},
                     }
@@ -1850,22 +1880,42 @@ pub const Codegen = struct {
             .fn_decl => |f| if (f.id) |id| {
                 const name = self.arena.get(id).ident.name;
                 try self.nl();
-                try self.wf("{s}.{s} = {s};", .{ ns_name, name, name });
+                try self.w(ns_name);
+                try self.wb('.');
+                try self.w(name);
+                try self.w(" = ");
+                try self.w(name);
+                try self.wb(';');
             },
             .class_decl => |c| if (c.id) |id| {
                 const name = self.arena.get(id).ident.name;
                 try self.nl();
-                try self.wf("{s}.{s} = {s};", .{ ns_name, name, name });
+                try self.w(ns_name);
+                try self.wb('.');
+                try self.w(name);
+                try self.w(" = ");
+                try self.w(name);
+                try self.wb(';');
             },
             .ts_enum => |e| {
                 const name = self.arena.get(e.id).ident.name;
                 try self.nl();
-                try self.wf("{s}.{s} = {s};", .{ ns_name, name, name });
+                try self.w(ns_name);
+                try self.wb('.');
+                try self.w(name);
+                try self.w(" = ");
+                try self.w(name);
+                try self.wb(';');
             },
             .ts_namespace => |n| {
                 const name = self.arena.get(n.id).ident.name;
                 try self.nl();
-                try self.wf("{s}.{s} = {s};", .{ ns_name, name, name });
+                try self.w(ns_name);
+                try self.wb('.');
+                try self.w(name);
+                try self.w(" = ");
+                try self.w(name);
+                try self.wb(';');
             },
             else => {},
         }
