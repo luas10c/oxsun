@@ -33,5 +33,3 @@ Thumbs.db
 
 .cache/
 *.cache
-
-packages/parser

@@ -1,7 +1,7 @@
 {
   "name": "@oxsun/cli",
   "description": "Ultra-fast TypeScript & JavaScript compiler CLI (powered by Zig)",
-  "version": "0.0.5",
+  "version": "0.0.1",
   "bin": {
     "oxsun": "./dist/cli.js"
   },
@@ -25,7 +25,7 @@
     "package.json"
   ],
   "dependencies": {
-    "@oxsun/transform": "0.0.4"
+    "@oxsun/transform": "0.0.1"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

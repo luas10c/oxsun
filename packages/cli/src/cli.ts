@@ -75,7 +75,7 @@ if (values.help) {
 }
 
 if (values.version) {
-  console.log('oxsun 0.0.5')
+  console.log('oxsun 0.0.1')
   process.exit(0)
 }
 

@@ -11,8 +11,6 @@
     "module": "esnext",
     "moduleResolution": "bundler",
 
-    "esModuleInterop": true,
-
     "types": ["node"],
 
     "paths": {

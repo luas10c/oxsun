@@ -1,6 +1,6 @@
 {
   "name": "@oxsun/transform",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "Ultra-fast TypeScript & JavaScript compiler (ESM-only, ES2020+ -> ES2020)",
   "type": "module",
   "main": "./dist/main.js",
@@ -42,18 +42,18 @@
     "prepack": "npm run build"
   },
   "optionalDependencies": {
-    "@oxsun/transform-darwin-arm64": "0.1.0",
-    "@oxsun/transform-darwin-x64": "0.1.0",
-    "@oxsun/transform-linux-arm-gnueabihf": "0.1.0",
-    "@oxsun/transform-linux-arm64-gnu": "0.1.0",
-    "@oxsun/transform-linux-arm64-musl": "0.1.0",
-    "@oxsun/transform-linux-ppc64-gnu": "0.1.0",
-    "@oxsun/transform-linux-s390x-gnu": "0.1.0",
-    "@oxsun/transform-linux-x64-gnu": "0.1.0",
-    "@oxsun/transform-linux-x64-musl": "0.1.0",
-    "@oxsun/transform-win32-arm64-msvc": "0.1.0",
-    "@oxsun/transform-win32-ia32-msvc": "0.1.0",
-    "@oxsun/transform-win32-x64-msvc": "0.1.0"
+    "@oxsun/transform-darwin-arm64": "0.0.1",
+    "@oxsun/transform-darwin-x64": "0.0.1",
+    "@oxsun/transform-linux-arm-gnueabihf": "0.0.1",
+    "@oxsun/transform-linux-arm64-gnu": "0.0.1",
+    "@oxsun/transform-linux-arm64-musl": "0.0.1",
+    "@oxsun/transform-linux-ppc64-gnu": "0.0.1",
+    "@oxsun/transform-linux-s390x-gnu": "0.0.1",
+    "@oxsun/transform-linux-x64-gnu": "0.0.1",
+    "@oxsun/transform-linux-x64-musl": "0.0.1",
+    "@oxsun/transform-win32-arm64-msvc": "0.0.1",
+    "@oxsun/transform-win32-ia32-msvc": "0.0.1",
+    "@oxsun/transform-win32-x64-msvc": "0.0.1"
   },
   "devDependencies": {
     "@types/node": "^26.4.0",

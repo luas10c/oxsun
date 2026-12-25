@@ -12,6 +12,10 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -45,7 +49,7 @@ jobs:
           curl -fsSL https://nodejs.org/dist/v24.11.0/win-arm64/node.lib -o /tmp/node-libs/win-arm64/node.lib
           curl -fsSL https://nodejs.org/dist/v20.18.0/win-x86/node.lib -o /tmp/node-libs/win-x86/node.lib
 
-      - name: Build and publish target native packages
+      - name: Build and publish target native packages (transform & parser)
         shell: bash
         run: |
           TARGETS="
@@ -83,19 +87,25 @@ jobs:
               *) echo "Unknown target: $t"; exit 1 ;;
             esac
 
-            DIR="./packages/transform-$t"
-            if [ ! -d "$DIR" ]; then
-              echo "Directory $DIR does not exist, skipping."
-              continue
+            T_DIR="./packages/transform-$t"
+            P_DIR="./packages/parser-$t"
+
+            T_PKG=$(npm --prefix "$T_DIR" pkg get name | tr -d '"')
+            T_VER=$(npm --prefix "$T_DIR" pkg get version | tr -d '"')
+            P_PKG=$(npm --prefix "$P_DIR" pkg get name | tr -d '"')
+            P_VER=$(npm --prefix "$P_DIR" pkg get version | tr -d '"')
+
+            NEED_T=0
+            NEED_P=0
+            if [ -d "$T_DIR" ] && ! npm view "$T_PKG@$T_VER" version >/dev/null 2>&1; then
+              NEED_T=1
+            fi
+            if [ -d "$P_DIR" ] && ! npm view "$P_PKG@$P_VER" version >/dev/null 2>&1; then
+              NEED_P=1
             fi
 
-            PACKAGE=$(npm --prefix "$DIR" pkg get name | tr -d '"')
-            VERSION=$(npm --prefix "$DIR" pkg get version | tr -d '"')
-
-            echo "Checking npm package $PACKAGE@$VERSION"
-
-            if npm view "$PACKAGE@$VERSION" version >/dev/null 2>&1; then
-              echo "$PACKAGE@$VERSION already exists on npm, skipping."
+            if [ "$NEED_T" -eq 0 ] && [ "$NEED_P" -eq 0 ]; then
+              echo "Both $T_PKG@$T_VER and $P_PKG@$P_VER already exist on npm, skipping."
               continue
             fi
 
@@ -107,23 +117,63 @@ jobs:
               zig build -Dtarget="$ZIG_TARGET" --release=fast || exit 1
             fi
 
-            FILE="zig-out/transform.node"
-
-            if [ ! -f "$FILE" ]; then
-              echo "Error: $FILE not found"
-              exit 1
+            if [ "$NEED_T" -eq 1 ]; then
+              if [ ! -f "zig-out/transform.node" ]; then
+                echo "Error: zig-out/transform.node not found"
+                exit 1
+              fi
+              cp -f "zig-out/transform.node" "$T_DIR/transform-$t.node"
+              echo "Publishing $T_PKG@$T_VER from $T_DIR..."
+              npm publish "$T_DIR" --provenance --access public
             fi
 
-            cp -f "$FILE" "$DIR/transform-$t.node"
-            if [ -f "zig-out/parser.node" ]; then
-              cp -f "zig-out/parser.node" "$DIR/parser-$t.node"
+            if [ "$NEED_P" -eq 1 ]; then
+              if [ ! -f "zig-out/parser.node" ]; then
+                echo "Error: zig-out/parser.node not found"
+                exit 1
+              fi
+              cp -f "zig-out/parser.node" "$P_DIR/parser-$t.node"
+              echo "Publishing $P_PKG@$P_VER from $P_DIR..."
+              npm publish "$P_DIR" --provenance --access public
             fi
-
-            echo "Publishing $PACKAGE@$VERSION from $DIR..."
-            npm publish "$DIR" --provenance --access public
           done
 
-      - name: Build and publish CLI package (transform)
+      - name: Build and publish @oxsun/transform
+        shell: bash
+        run: |
+          DIR="./packages/transform"
+          PACKAGE=$(npm --prefix "$DIR" pkg get name | tr -d '"')
+          VERSION=$(npm --prefix "$DIR" pkg get version | tr -d '"')
+
+          echo "Checking npm package $PACKAGE@$VERSION"
+          if npm view "$PACKAGE@$VERSION" version >/dev/null 2>&1; then
+            echo "$PACKAGE@$VERSION already exists on npm, skipping."
+            exit 0
+          fi
+
+          npm run --prefix "$DIR" build
+          cp -f README.md "$DIR/README.md"
+          echo "Publishing $PACKAGE@$VERSION..."
+          npm publish "$DIR" --provenance --access public
+
+      - name: Build and publish @oxsun/parser
+        shell: bash
+        run: |
+          DIR="./packages/parser"
+          PACKAGE=$(npm --prefix "$DIR" pkg get name | tr -d '"')
+          VERSION=$(npm --prefix "$DIR" pkg get version | tr -d '"')
+
+          echo "Checking npm package $PACKAGE@$VERSION"
+          if npm view "$PACKAGE@$VERSION" version >/dev/null 2>&1; then
+            echo "$PACKAGE@$VERSION already exists on npm, skipping."
+            exit 0
+          fi
+
+          npm run --prefix "$DIR" build
+          echo "Publishing $PACKAGE@$VERSION..."
+          npm publish "$DIR" --provenance --access public
+
+      - name: Build and publish @oxsun/cli
         shell: bash
         run: |
           DIR="./packages/cli"
@@ -131,29 +181,12 @@ jobs:
           VERSION=$(npm --prefix "$DIR" pkg get version | tr -d '"')
 
           echo "Checking npm package $PACKAGE@$VERSION"
-
           if npm view "$PACKAGE@$VERSION" version >/dev/null 2>&1; then
-            echo "$PACKAGE@$VERSION already exists on npm, skipping CLI publish."
+            echo "$PACKAGE@$VERSION already exists on npm, skipping."
             exit 0
           fi
 
-          # Sync optionalDependencies pins to the native version being released,
-          # so the published CLI always points at existing platform packages
-          # even when the manifest on main still references older versions.
-          if [ -f "./packages/transform-linux-x64-gnu/package.json" ]; then
-            NATIVE_VERSION=$(npm --prefix ./packages/transform-linux-x64-gnu pkg get version | tr -d '"')
-            echo "Syncing optionalDependencies pins to native version $NATIVE_VERSION..."
-
-            for dep in darwin-arm64 darwin-x64 linux-arm-gnueabihf linux-arm64-gnu linux-arm64-musl linux-ppc64-gnu linux-s390x-gnu linux-x64-gnu linux-x64-musl win32-arm64-msvc win32-ia32-msvc win32-x64-msvc; do
-              npm pkg set "optionalDependencies.@oxsun/transform-$dep=$NATIVE_VERSION" --prefix "$DIR"
-            done
-          else
-            echo "No native package dirs found, keeping manifest pins."
-          fi
-
-          echo "Building CLI package $PACKAGE@$VERSION..."
-          npm run --prefix packages/cli build
+          npm run --prefix "$DIR" build
           cp -f README.md "$DIR/README.md"
-
-          echo "Publishing CLI package $PACKAGE@$VERSION..."
+          echo "Publishing $PACKAGE@$VERSION..."
           npm publish "$DIR" --provenance --access public
