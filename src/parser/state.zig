@@ -209,7 +209,7 @@ pub const Parser = struct {
         }) catch {};
     }
 
-    pub fn consumeStep(self: *Parser) !void {
+    pub inline fn consumeStep(self: *Parser) !void {
         if (self.step_budget == 0) {
             self.budgetError();
             return error.ParseError;
@@ -217,7 +217,7 @@ pub const Parser = struct {
         self.step_budget -= 1;
     }
 
-    pub fn enterExpr(self: *Parser) !void {
+    pub inline fn enterExpr(self: *Parser) !void {
         try self.consumeStep();
         if (self.expr_depth >= MAX_EXPR_DEPTH) {
             self.depthError();
@@ -225,10 +225,10 @@ pub const Parser = struct {
         }
         self.expr_depth += 1;
     }
-    pub fn leaveExpr(self: *Parser) void {
+    pub inline fn leaveExpr(self: *Parser) void {
         self.expr_depth -= 1;
     }
-    pub fn enterStmt(self: *Parser) !void {
+    pub inline fn enterStmt(self: *Parser) !void {
         try self.consumeStep();
         if (self.stmt_depth >= MAX_STMT_DEPTH) {
             self.depthError();
@@ -236,7 +236,7 @@ pub const Parser = struct {
         }
         self.stmt_depth += 1;
     }
-    pub fn leaveStmt(self: *Parser) void {
+    pub inline fn leaveStmt(self: *Parser) void {
         self.stmt_depth -= 1;
     }
 

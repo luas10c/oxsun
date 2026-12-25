@@ -859,7 +859,7 @@ pub const Arena = struct {
         self.nodes.deinit(self.alloc);
     }
 
-    pub fn push(self: *Arena, node: Node) !NodeId {
+    pub inline fn push(self: *Arena, node: Node) !NodeId {
         const id: NodeId = @intCast(self.nodes.items.len);
         try self.nodes.append(self.alloc, node);
         return id;

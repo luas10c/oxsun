@@ -123,8 +123,12 @@ pub const Lexer = struct {
                     continue;
                 }
             }
-            if (self.matchInvisibleWhitespace()) continue;
-            switch (self.src[self.pos]) {
+            const c = self.src[self.pos];
+            if (c >= 0x80) {
+                if (self.matchInvisibleWhitespace()) continue;
+                break;
+            }
+            switch (c) {
                 ' ', '\t', '\r', 0x0B, 0x0C => self.pos += 1,
                 '\n' => {
                     self.pos += 1;
