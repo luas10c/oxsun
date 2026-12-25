@@ -158,7 +158,7 @@ while IFS='|' read -r triple ztarget libdir; do
     fi
 
     echo "🔨 $triple ($ztarget)..."
-    args=(--release=small "-Dtarget=$ztarget" "-Dnode_include=$HEADERS" --prefix "$pkgdir")
+    args=(--release=fast "-Dtarget=$ztarget" "-Dnode_include=$HEADERS" --prefix "$pkgdir")
     if [ -n "$libdir" ]; then
         args+=("-Dnode_lib=$libdir")
     fi

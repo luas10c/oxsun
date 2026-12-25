@@ -16,6 +16,7 @@ fn loadModule(
         .root_source_file = b.path(path),
         .target = target,
         .optimize = optimize,
+        .strip = optimize != .Debug,
     });
 }
 
