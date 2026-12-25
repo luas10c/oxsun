@@ -145,12 +145,12 @@ fn buildJsxCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, el:
         if (extractKeyAttr(arena, el.opening.attrs)) |key_node| {
             try args.append(alloc, .{ .expr = key_node, .spread = false });
         }
-        return arena.push(.{ .call_expr = .{
+        return arena.pushCallExpr(.{
             .callee = callee,
             .args = try args.toOwnedSlice(alloc),
             .optional = false,
             .span = el.span,
-        } });
+        });
     }
 
     var args = std.ArrayListUnmanaged(ast.Argument).empty;
@@ -161,12 +161,12 @@ fn buildJsxCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, el:
     }
 
     const callee = try arena.push(.{ .ident = .{ .name = cfg.factory, .span = el.span } });
-    return arena.push(.{ .call_expr = .{
+    return arena.pushCallExpr(.{
         .callee = callee,
         .args = try args.toOwnedSlice(alloc),
         .optional = false,
         .span = el.span,
-    } });
+    });
 }
 
 fn isValidJsIdent(name: []const u8) bool {
@@ -298,12 +298,12 @@ fn buildFragmentCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig
         var args = std.ArrayListUnmanaged(ast.Argument).empty;
         try args.append(alloc, .{ .expr = frag_ref, .spread = false });
         try args.append(alloc, .{ .expr = props_node, .spread = false });
-        return arena.push(.{ .call_expr = .{
+        return arena.pushCallExpr(.{
             .callee = callee,
             .args = try args.toOwnedSlice(alloc),
             .optional = false,
             .span = frag.span,
-        } });
+        });
     }
 
     const callee = try arena.push(.{ .ident = .{ .name = cfg.factory, .span = frag.span } });
@@ -315,12 +315,12 @@ fn buildFragmentCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig
     try args.append(alloc, .{ .expr = null_props, .spread = false });
     for (frag.children) |c| try args.append(alloc, .{ .expr = c, .spread = false });
 
-    return arena.push(.{ .call_expr = .{
+    return arena.pushCallExpr(.{
         .callee = callee,
         .args = try args.toOwnedSlice(alloc),
         .optional = false,
         .span = frag.span,
-    } });
+    });
 }
 
 fn injectJsxRuntimeImport(
@@ -383,7 +383,7 @@ fn injectJsxRuntimeImport(
         .span = span,
     });
 
-    const prog = &arena.getMut(program_id).program;
+    const prog = arena.getMut(program_id).program;
     var insert_at: usize = 0;
     for (prog.body) |stmt_id| {
         switch (arena.get(stmt_id).*) {

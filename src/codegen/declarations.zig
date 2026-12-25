@@ -91,7 +91,7 @@ pub const DeclarationGen = struct {
                 if (already_exported) {
                     try self.w("export ");
                 }
-                try self.genTypeAlias(t);
+                try self.genTypeAlias(t.*);
             },
             .ts_enum => |e| {
                 if (already_exported) {
@@ -99,7 +99,7 @@ pub const DeclarationGen = struct {
                 } else {
                     try self.w("declare ");
                 }
-                try self.genEnum(e);
+                try self.genEnum(e.*);
             },
             .ts_namespace => |n| {
                 if (already_exported) {
@@ -107,7 +107,7 @@ pub const DeclarationGen = struct {
                 } else {
                     try self.w("declare ");
                 }
-                try self.genNamespace(n);
+                try self.genNamespace(n.*);
             },
             .fn_decl => |f| if (f.id) |_| {
                 if (already_exported) {
@@ -129,7 +129,7 @@ pub const DeclarationGen = struct {
                 } else {
                     try self.w("declare ");
                 }
-                try self.genVarDecl(v);
+                try self.genVarDecl(v.*);
             },
             .raw_decl => |r| {
                 const text = self.sourceSlice(r.span);

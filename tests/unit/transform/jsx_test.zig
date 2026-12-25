@@ -47,7 +47,7 @@ test "transformJsx classic emits React.createElement for a host element" {
     // wrap in a program
     var body = std.ArrayListUnmanaged(ast.NodeId).empty;
     try body.append(alloc, el);
-    const prog = try arena.push(.{ .program = .{ .body = try body.toOwnedSlice(alloc), .source_type = .module, .span = ZERO } });
+    const prog = try arena.pushProgram(.{ .body = try body.toOwnedSlice(alloc), .source_type = .module, .span = ZERO });
 
     try jsx.transformJsx(&arena, alloc, .{ .runtime = .classic }, prog);
 
@@ -66,7 +66,7 @@ test "transformJsx automatic emits _jsx and injects runtime import" {
     const el = try buildSimpleElement(&arena, "div");
     var body = std.ArrayListUnmanaged(ast.NodeId).empty;
     try body.append(alloc, el);
-    const prog = try arena.push(.{ .program = .{ .body = try body.toOwnedSlice(alloc), .source_type = .module, .span = ZERO } });
+    const prog = try arena.pushProgram(.{ .body = try body.toOwnedSlice(alloc), .source_type = .module, .span = ZERO });
 
     try jsx.transformJsx(&arena, alloc, .{ .runtime = .automatic }, prog);
 

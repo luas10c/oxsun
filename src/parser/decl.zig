@@ -702,10 +702,10 @@ pub fn parseEnumDeclStmt(self: *Parser, is_const: bool) anyerror!@import("ast").
         }
         try self.expect(.rbrace);
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
-        return try self.arena.push(.{ .ts_enum = .{ .id = id, .members = try members.toOwnedSlice(self.alloc), .is_const = is_const, .span = sp } });
+        return try self.arena.pushTsEnum(.{ .id = id, .members = try members.toOwnedSlice(self.alloc), .is_const = is_const, .span = sp });
     }
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
-    return try self.arena.push(.{ .ts_enum = .{ .id = id, .members = &.{}, .is_const = is_const, .span = sp } });
+    return try self.arena.pushTsEnum(.{ .id = id, .members = &.{}, .is_const = is_const, .span = sp });
 }
 pub fn parseNamespaceDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
     const start_pos = self.cur.span.start;
@@ -744,12 +744,12 @@ pub fn parseNamespaceDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
         var result: @import("ast").NodeId = 0;
         while (idx > 0) {
             idx -= 1;
-            result = try self.arena.push(.{ .ts_namespace = .{ .id = dotted.items[idx], .body = current_body, .span = sp } });
+            result = try self.arena.pushTsNamespace(.{ .id = dotted.items[idx], .body = current_body, .span = sp });
             current_body = try self.alloc.dupe(@import("ast").NodeId, &.{result});
         }
         return result;
     }
     const idnode = if (id) |i| i else try self.arena.push(.{ .ident = .{ .name = "ns", .span = sp } });
-    return try self.arena.push(.{ .ts_namespace = .{ .id = idnode, .body = body, .span = sp } });
+    return try self.arena.pushTsNamespace(.{ .id = idnode, .body = body, .span = sp });
 }
 

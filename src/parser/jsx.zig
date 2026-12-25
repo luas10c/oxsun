@@ -582,12 +582,12 @@ pub fn jsxBuildCallNode(
             args[3] = .{ .expr = static_arg, .spread = false };
             args[4] = .{ .expr = loc_obj, .spread = false };
             args[5] = .{ .expr = this_arg, .spread = false };
-            return self.arena.push(.{ .call_expr = .{
+            return self.arena.pushCallExpr(.{
                 .callee = callee,
                 .args = args,
                 .optional = false,
                 .span = span,
-            } });
+            });
         }
         const factory_name: []const u8 = if (is_static_children) blk: {
             self.jsx_uses_jsxs = true;
@@ -602,12 +602,12 @@ pub fn jsxBuildCallNode(
         args[0] = .{ .expr = tag_node, .spread = false };
         args[1] = .{ .expr = props_node, .spread = false };
         if (key_node) |k| args[2] = .{ .expr = k, .spread = false };
-        return self.arena.push(.{ .call_expr = .{
+        return self.arena.pushCallExpr(.{
             .callee = callee,
             .args = args,
             .optional = false,
             .span = span,
-        } });
+        });
     }
 
     const props_node = if (props_list.items.len == 0)
@@ -622,12 +622,12 @@ pub fn jsxBuildCallNode(
     args[0] = .{ .expr = tag_node, .spread = false };
     args[1] = .{ .expr = props_node, .spread = false };
     for (children, 0..) |c, idx| args[2 + idx] = .{ .expr = c, .spread = false };
-    return self.arena.push(.{ .call_expr = .{
+    return self.arena.pushCallExpr(.{
         .callee = callee,
         .args = args,
         .optional = false,
         .span = span,
-    } });
+    });
 }
 
 pub fn jsxParseElementNode(self: *Parser, src: []const u8, i: *usize, span: @import("ast").Span) anyerror!@import("ast").NodeId {

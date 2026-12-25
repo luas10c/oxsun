@@ -98,7 +98,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         const inner = try self.parseStatement();
         const node = self.arena.getMut(inner);
         switch (node.*) {
-            .var_decl => |*v| {
+            .var_decl => |v| {
                 v.is_declare = true;
                 for (v.declarators) |d| {
                     if (d.init != null) {
@@ -336,12 +336,12 @@ pub fn parseVarDeclCore(self: *Parser, forced_kind: ?@import("ast").VarKind, is_
     }
     _ = self.eat(.semicolon);
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
-    return try self.arena.push(.{ .var_decl = .{
+    return try self.arena.pushVarDecl(.{
         .kind = vkind,
         .declarators = try declarators.toOwnedSlice(self.alloc),
         .is_await = is_await,
         .span = sp,
-    } });
+    });
 }
 
 pub fn parseBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
@@ -399,11 +399,11 @@ pub fn parseObjectBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
         if (!self.eat(.comma)) break;
     }
     try self.expect(.rbrace);
-    return try self.arena.push(.{ .object_pat = .{
+    return try self.arena.pushObjectPat(.{
         .props = try props.toOwnedSlice(self.alloc),
         .rest = rest,
         .span = sp0,
-    } });
+    });
 }
 
 pub fn parseArrayBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
@@ -435,11 +435,11 @@ pub fn parseArrayBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
         if (!self.eat(.comma)) break;
     }
     try self.expect(.rbracket);
-    return try self.arena.push(.{ .array_pat = .{
+    return try self.arena.pushArrayPat(.{
         .elements = try elements.toOwnedSlice(self.alloc),
         .rest = rest,
         .span = sp0,
-    } });
+    });
 }
 
 pub fn expressionToBindingPattern(self: *Parser, node_id: @import("ast").NodeId) anyerror!@import("ast").NodeId {
@@ -473,11 +473,11 @@ pub fn expressionToBindingPattern(self: *Parser, node_id: @import("ast").NodeId)
                 .spread => |value| rest = value,
                 .method => return error.ParseError,
             };
-            break :blk try self.arena.push(.{ .object_pat = .{
+            break :blk try self.arena.pushObjectPat(.{
                 .props = try props.toOwnedSlice(self.alloc),
                 .rest = rest,
                 .span = object.span,
-            } });
+            });
         },
         .array_expr => |array| blk: {
             var elements = std.ArrayListUnmanaged(?@import("ast").NodeId).empty;
@@ -493,11 +493,11 @@ pub fn expressionToBindingPattern(self: *Parser, node_id: @import("ast").NodeId)
                     try elements.append(self.alloc, null);
                 }
             }
-            break :blk try self.arena.push(.{ .array_pat = .{
+            break :blk try self.arena.pushArrayPat(.{
                 .elements = try elements.toOwnedSlice(self.alloc),
                 .rest = rest,
                 .span = array.span,
-            } });
+            });
         },
         else => error.ParseError,
     };
@@ -644,7 +644,7 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
         const declarator = @import("ast").VarDeclarator{ .id = local, .init = init_expr, .type_ann = null, .span = sp2 };
         const declarators = try self.alloc.alloc(@import("ast").VarDeclarator, 1);
         declarators[0] = declarator;
-        return try self.arena.push(.{ .var_decl = .{ .kind = .@"const", .declarators = declarators, .is_await = false, .span = sp2 } });
+        return try self.arena.pushVarDecl(.{ .kind = .@"const", .declarators = declarators, .is_await = false, .span = sp2 });
     }
 
     if (self.cur.kind == .kw_from) self.advance();
@@ -801,7 +801,7 @@ pub fn parseForStmt(self: *Parser) anyerror!@import("ast").NodeId {
                 self.advance();
             }
             const sp = @import("ast").Span{ .start = 0, .end = 0};
-            init_node = try self.arena.push(.{ .var_decl = .{ .kind = vkind, .declarators = try declarators.toOwnedSlice(self.alloc), .is_await = decl_is_await, .span = sp } });
+            init_node = try self.arena.pushVarDecl(.{ .kind = vkind, .declarators = try declarators.toOwnedSlice(self.alloc), .is_await = decl_is_await, .span = sp });
         } else {
             init_node = try self.parseExpr();
         }
@@ -917,6 +917,6 @@ pub fn parseSwitchStmt(self: *Parser) anyerror!@import("ast").NodeId {
     }
     try self.expect(.rbrace);
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
-    return try self.arena.push(.{ .switch_stmt = .{ .disc = disc, .cases = try cases.toOwnedSlice(self.alloc), .span = sp } });
+    return try self.arena.pushSwitchStmt(.{ .disc = disc, .cases = try cases.toOwnedSlice(self.alloc), .span = sp });
 }
 

@@ -269,7 +269,7 @@ pub const Parser = struct {
             try body.insert(self.alloc, 0, import_id);
         }
         const span = @import("ast").Span{ .start = 0, .end = @intCast(self.src.len) };
-        return try self.arena.push(.{ .program = .{ .body = try body.toOwnedSlice(self.alloc), .source_type = self.opts.source_type, .span = span } });
+        return try self.arena.pushProgram(.{ .body = try body.toOwnedSlice(self.alloc), .source_type = self.opts.source_type, .span = span });
     }
 
     pub fn recover(self: *Parser) void {

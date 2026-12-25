@@ -145,15 +145,15 @@ fn collectHooksInExpr(arena: *const ast.Arena, alloc: std.mem.Allocator, id: Nod
 fn buildRefreshSigDecl(arena: *ast.Arena, alloc: std.mem.Allocator) !NodeId {
     const id = try arena.push(.{ .ident = .{ .name = "_s", .span = ZERO_SPAN } });
     const callee = try arena.push(.{ .ident = .{ .name = "$RefreshSig$", .span = ZERO_SPAN } });
-    const call = try arena.push(.{ .call_expr = .{ .callee = callee, .args = &.{}, .optional = false, .span = ZERO_SPAN } });
+    const call = try arena.pushCallExpr(.{ .callee = callee, .args = &.{}, .optional = false, .span = ZERO_SPAN });
     const decls = try alloc.alloc(ast.VarDeclarator, 1);
     decls[0] = .{ .id = id, .init = call, .span = ZERO_SPAN };
-    return arena.push(.{ .var_decl = .{ .kind = .@"var", .declarators = decls, .span = ZERO_SPAN } });
+    return arena.pushVarDecl(.{ .kind = .@"var", .declarators = decls, .span = ZERO_SPAN });
 }
 
 fn prependSigCall(arena: *ast.Arena, alloc: std.mem.Allocator, block_id: NodeId) !void {
     const callee = try arena.push(.{ .ident = .{ .name = "_s", .span = ZERO_SPAN } });
-    const call = try arena.push(.{ .call_expr = .{ .callee = callee, .args = &.{}, .optional = false, .span = ZERO_SPAN } });
+    const call = try arena.pushCallExpr(.{ .callee = callee, .args = &.{}, .optional = false, .span = ZERO_SPAN });
     const stmt = try arena.push(.{ .expr_stmt = .{ .expr = call, .span = ZERO_SPAN } });
     const old_body = arena.get(block_id).block.body;
     const new_body = try alloc.alloc(NodeId, old_body.len + 1);
@@ -170,7 +170,7 @@ fn buildSigRegisterStmt(arena: *ast.Arena, alloc: std.mem.Allocator, comp_name: 
     const args = try alloc.alloc(ast.Argument, 2);
     args[0] = .{ .expr = comp_id, .spread = false };
     args[1] = .{ .expr = sig_lit, .spread = false };
-    const call = try arena.push(.{ .call_expr = .{ .callee = callee, .args = args, .optional = false, .span = ZERO_SPAN } });
+    const call = try arena.pushCallExpr(.{ .callee = callee, .args = args, .optional = false, .span = ZERO_SPAN });
     return arena.push(.{ .expr_stmt = .{ .expr = call, .span = ZERO_SPAN } });
 }
 
@@ -186,6 +186,6 @@ fn buildRegStmt(arena: *ast.Arena, alloc: std.mem.Allocator, comp_name: []const 
     const args = try alloc.alloc(ast.Argument, 2);
     args[0] = .{ .expr = comp_id, .spread = false };
     args[1] = .{ .expr = label_lit, .spread = false };
-    const call = try arena.push(.{ .call_expr = .{ .callee = callee, .args = args, .optional = false, .span = ZERO_SPAN } });
+    const call = try arena.pushCallExpr(.{ .callee = callee, .args = args, .optional = false, .span = ZERO_SPAN });
     return arena.push(.{ .expr_stmt = .{ .expr = call, .span = ZERO_SPAN } });
 }

@@ -477,7 +477,7 @@ fn makeVarDecl(arena: *ast.Arena, alloc: std.mem.Allocator, name: []const u8, in
     const id = try makeIdent(arena, name);
     const declarator = try alloc.alloc(ast.VarDeclarator, 1);
     declarator[0] = .{ .id = id, .init = init, .type_ann = null, .span = ZERO_SPAN };
-    return arena.push(.{ .var_decl = .{ .kind = .@"var", .declarators = declarator, .span = ZERO_SPAN } });
+    return arena.pushVarDecl(.{ .kind = .@"var", .declarators = declarator, .span = ZERO_SPAN });
 }
 
 
@@ -500,7 +500,7 @@ fn s3Null(arena: *ast.Arena) !NodeId {
 fn s3Call(arena: *ast.Arena, alloc: std.mem.Allocator, callee: NodeId, args: []const NodeId) !NodeId {
     const argobjs = try alloc.alloc(ast.Argument, args.len);
     for (args, 0..) |a, i| argobjs[i] = .{ .expr = a, .spread = false };
-    return arena.push(.{ .call_expr = .{ .callee = callee, .args = argobjs, .optional = false, .span = ZERO_SPAN } });
+    return arena.pushCallExpr(.{ .callee = callee, .args = argobjs, .optional = false, .span = ZERO_SPAN });
 }
 
 fn s3Member(arena: *ast.Arena, obj: NodeId, prop: NodeId, computed: bool) !NodeId {
@@ -652,7 +652,7 @@ fn s3InjectCtor(arena: *ast.Arena, alloc: std.mem.Allocator, body_owner: *[]ast.
         const super_id = try makeIdent(arena, "super");
         const spread_arg = try alloc.alloc(ast.Argument, 1);
         spread_arg[0] = .{ .expr = args_id, .spread = true };
-        const super_call = try arena.push(.{ .call_expr = .{ .callee = super_id, .args = spread_arg, .optional = false, .span = ZERO_SPAN } });
+        const super_call = try arena.pushCallExpr(.{ .callee = super_id, .args = spread_arg, .optional = false, .span = ZERO_SPAN });
         try stmts.append(alloc, try s3ExprStmt(arena, super_call));
     }
     try stmts.append(alloc, run_stmt);
@@ -715,7 +715,7 @@ fn makeUninitializedVarDecl(arena: *ast.Arena, alloc: std.mem.Allocator, name: [
     const id = try makeIdent(arena, name);
     const declarator = try alloc.alloc(ast.VarDeclarator, 1);
     declarator[0] = .{ .id = id, .init = null, .type_ann = null, .span = ZERO_SPAN };
-    return arena.push(.{ .var_decl = .{ .kind = .@"var", .declarators = declarator, .span = ZERO_SPAN } });
+    return arena.pushVarDecl(.{ .kind = .@"var", .declarators = declarator, .span = ZERO_SPAN });
 }
 
 fn s3PrivateAccessObj(arena: *ast.Arena, alloc: std.mem.Allocator, kind: ast.ClassMemberKind, priv_name: []const u8) !NodeId {
@@ -1436,7 +1436,7 @@ fn handleStage3VarClassExpr(
     var_stmt_id: NodeId,
     out: *std.ArrayListUnmanaged(NodeId),
 ) !bool {
-    const vd = arena.get(var_stmt_id).var_decl;
+    const vd = arena.get(var_stmt_id).var_decl.*;
     if (vd.kind == .using or vd.declarators.len != 1) return false;
     const d = vd.declarators[0];
     const init_id = d.init orelse return false;
@@ -1564,7 +1564,7 @@ fn handleDecoratedVarClassExpr(
     needs_metadata_helper: *bool,
     needs_param_helper: *bool,
 ) anyerror!bool {
-    const vd = arena.get(var_stmt_id).var_decl;
+    const vd = arena.get(var_stmt_id).var_decl.*;
     if (vd.kind == .using or vd.declarators.len != 1) return false;
     const d = vd.declarators[0];
     const init_id = d.init orelse return false;
@@ -1615,7 +1615,7 @@ fn handleDecoratedVarClassExpr(
     const ref = try arena.push(.{ .ident = .{ .name = "_class", .span = cx.span } });
     const final_decls = try alloc.alloc(ast.VarDeclarator, 1);
     final_decls[0] = .{ .id = d.id, .init = ref, .type_ann = null, .span = d.span };
-    const final_var = try arena.push(.{ .var_decl = .{ .kind = vd.kind, .declarators = final_decls, .is_await = vd.is_await, .span = vd.span } });
+    const final_var = try arena.pushVarDecl(.{ .kind = vd.kind, .declarators = final_decls, .is_await = vd.is_await, .span = vd.span });
     if (exported) {
         const exp = try arena.pushExportDecl(.{ .kind = .{ .decl = final_var }, .span = vd.span });
         try out.append(alloc, exp);
@@ -1933,12 +1933,12 @@ fn emitMemberDecorateStmts(
         args[1] = .{ .expr = target_id, .spread = false };
         args[2] = .{ .expr = key_id, .spread = false };
         args[3] = .{ .expr = desc_id, .spread = false };
-        const call_id = try arena.push(.{ .call_expr = .{
+        const call_id = try arena.pushCallExpr(.{
             .callee = decorate_ident,
             .args = args,
             .optional = false,
             .span = ZERO_SPAN,
-        } });
+        });
         const s = try arena.push(.{ .expr_stmt = .{ .expr = call_id, .span = ZERO_SPAN } });
         try new_body.append(alloc, s);
         needs_decorate_helper.* = true;
@@ -1992,11 +1992,11 @@ fn classToLetExpr(
     const decl_name = try arena.push(.{ .ident = .{ .name = class_name, .span = ZERO_SPAN } });
     const declarators = try alloc.alloc(ast.VarDeclarator, 1);
     declarators[0] = .{ .id = decl_name, .init = class_node_id, .type_ann = null, .span = ZERO_SPAN };
-    return arena.push(.{ .var_decl = .{
+    return arena.pushVarDecl(.{
         .kind = .let,
         .declarators = declarators,
         .span = ZERO_SPAN,
-    } });
+    });
 }
 
 fn emitClassDecorateStmt(
@@ -2023,12 +2023,12 @@ fn emitClassDecorateStmt(
     const call_args = try alloc.alloc(ast.Argument, 2);
     call_args[0] = .{ .expr = dec_array, .spread = false };
     call_args[1] = .{ .expr = class_name_id, .spread = false };
-    const call_id = try arena.push(.{ .call_expr = .{
+    const call_id = try arena.pushCallExpr(.{
         .callee = decorate_ident,
         .args = call_args,
         .optional = false,
         .span = ZERO_SPAN,
-    } });
+    });
 
     const assign_id = try arena.push(.{ .assign_expr = .{
         .op = .eq,
@@ -2059,12 +2059,12 @@ fn buildMetadataCall(arena: *ast.Arena, alloc: std.mem.Allocator, key: []const u
     const args = try alloc.alloc(ast.Argument, 2);
     args[0] = .{ .expr = key_node, .spread = false };
     args[1] = .{ .expr = val_node, .spread = false };
-    const call = try arena.push(.{ .call_expr = .{
+    const call = try arena.pushCallExpr(.{
         .callee = meta_ident,
         .args = args,
         .optional = false,
         .span = ZERO_SPAN,
-    } });
+    });
     return call;
 }
 
@@ -2118,7 +2118,7 @@ fn buildMetadataCallExpr(arena: *ast.Arena, alloc: std.mem.Allocator, key: []con
     const args = try alloc.alloc(ast.Argument, 2);
     args[0] = .{ .expr = key_node, .spread = false };
     args[1] = .{ .expr = value_expr, .spread = false };
-    return arena.push(.{ .call_expr = .{ .callee = meta_ident, .args = args, .optional = false, .span = ZERO_SPAN } });
+    return arena.pushCallExpr(.{ .callee = meta_ident, .args = args, .optional = false, .span = ZERO_SPAN });
 }
 
 fn mapTypeToRuntimeExpr(arena: *ast.Arena, alloc: std.mem.Allocator, type_id: NodeId) !NodeId {
@@ -2179,10 +2179,10 @@ fn buildParamCall(arena: *ast.Arena, alloc: std.mem.Allocator, index: u32, decor
     const args = try alloc.alloc(ast.Argument, 2);
     args[0] = .{ .expr = index_node, .spread = false };
     args[1] = .{ .expr = decorator, .spread = false };
-    return arena.push(.{ .call_expr = .{
+    return arena.pushCallExpr(.{
         .callee = param_ident,
         .args = args,
         .optional = false,
         .span = ZERO_SPAN,
-    } });
+    });
 }

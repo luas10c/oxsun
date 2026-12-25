@@ -200,20 +200,20 @@ fn mergePropsAndRef(arena: *ast.Arena, alloc: std.mem.Allocator, props_id: NodeI
             const props = try alloc.alloc(ast.ObjectPatProp, pat.props.len + 1);
             @memcpy(props[0..pat.props.len], pat.props);
             props[pat.props.len] = ref_prop;
-            return arena.push(.{ .object_pat = .{
+            return arena.pushObjectPat(.{
                 .props = props,
                 .rest = pat.rest,
                 .span = pat.span,
-            } });
+            });
         },
         else => {
             const props = try alloc.alloc(ast.ObjectPatProp, 1);
             props[0] = ref_prop;
-            return arena.push(.{ .object_pat = .{
+            return arena.pushObjectPat(.{
                 .props = props,
                 .rest = props_id,
                 .span = props_node.span(),
-            } });
+            });
         },
     }
 }
@@ -448,7 +448,7 @@ const PendingReactiveScope = struct {
             const temp_decl_id = try ctx.arena.push(.{ .ident = .{ .name = entry.temp_name, .span = entry.span } });
             const decls = try ctx.alloc.alloc(ast.VarDeclarator, 1);
             decls[0] = .{ .id = temp_decl_id, .init = null, .span = entry.span };
-            try out_stmts.append(ctx.alloc, try ctx.arena.push(.{ .var_decl = .{ .kind = .let, .declarators = decls, .span = entry.span } }));
+            try out_stmts.append(ctx.alloc, try ctx.arena.pushVarDecl(.{ .kind = .let, .declarators = decls, .span = entry.span }));
         }
 
         const n_deps = self.deps.items.len;
@@ -723,19 +723,19 @@ fn tryLowerUseContext(arena: *ast.Arena, expr_id: NodeId) !?NodeId {
     if (!isReactHelperCall(arena, call.callee, "useContext")) return null;
     if (call.args.len != 1) return null;
     const use_callee = try makeIdent(arena, "use", call.span);
-    return try arena.push(.{ .call_expr = .{
+    return try arena.pushCallExpr(.{
         .callee = use_callee,
                 .args = call.args,
         .optional = call.optional,
         .span = call.span,
-    } });
+    });
 }
 
 fn rewriteContextProviders(arena: *ast.Arena) bool {
     var changed = false;
     for (arena.nodes.items) |*node| {
         switch (node.*) {
-            .call_expr => |*call| {
+            .call_expr => |call| {
                 if (call.args.len == 0 or !isJsxFactoryCall(arena, call.callee)) continue;
                 const first_arg = arena.get(call.args[0].expr);
                 if (first_arg.* == .member_expr) {
@@ -864,12 +864,12 @@ fn tryLowerMemoOrCallback(
         if (factory.* == .arrow_fn and factory.arrow_fn.params.len == 0 and factory.arrow_fn.is_expr_body) {
             break :blk factory.arrow_fn.body;
         }
-        break :blk try ctx.arena.push(.{ .call_expr = .{
+        break :blk try ctx.arena.pushCallExpr(.{
             .callee = call.args[0].expr,
             .args = &.{},
             .optional = false,
             .span = call.span,
-        } });
+        });
     } else call.args[0].expr;
 
     return try emitCacheBlock(ctx, value_expr, deps.items, call.span, out_stmts);
@@ -889,7 +889,7 @@ fn emitCacheBlock(
     const temp_decl_id = try ctx.arena.push(.{ .ident = .{ .name = temp_name, .span = span } });
     const decls = try ctx.alloc.alloc(ast.VarDeclarator, 1);
     decls[0] = .{ .id = temp_decl_id, .init = null, .span = span };
-    const let_stmt = try ctx.arena.push(.{ .var_decl = .{ .kind = .let, .declarators = decls, .span = span } });
+    const let_stmt = try ctx.arena.pushVarDecl(.{ .kind = .let, .declarators = decls, .span = span });
     try out_stmts.append(ctx.alloc, let_stmt);
 
     if (deps.len == 0) {
@@ -956,15 +956,15 @@ fn buildCacheInitStmt(arena: *ast.Arena, alloc: std.mem.Allocator, slot_count: u
     const count_lit = try arena.push(.{ .num_lit = .{ .raw = count_raw, .span = ZERO_SPAN } });
     const args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = count_lit, .spread = false };
-    const call = try arena.push(.{ .call_expr = .{
+    const call = try arena.pushCallExpr(.{
         .callee = callee,
         .args = args,
         .optional = false,
         .span = ZERO_SPAN,
-    } });
+    });
     const decls = try alloc.alloc(ast.VarDeclarator, 1);
     decls[0] = .{ .id = id_node, .init = call, .span = ZERO_SPAN };
-    return arena.push(.{ .var_decl = .{ .kind = .@"const", .declarators = decls, .span = ZERO_SPAN } });
+    return arena.pushVarDecl(.{ .kind = .@"const", .declarators = decls, .span = ZERO_SPAN });
 }
 
 fn makeIdent(arena: *ast.Arena, name: []const u8, span: ast.Span) !NodeId {
@@ -1011,12 +1011,12 @@ fn makeMemoSentinel(arena: *ast.Arena, alloc: std.mem.Allocator, span: ast.Span)
     });
     const args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = arg, .spread = false };
-    return arena.push(.{ .call_expr = .{
+    return arena.pushCallExpr(.{
         .callee = callee,
         .args = args,
         .optional = false,
         .span = span,
-    } });
+    });
 }
 
 fn isReactHelperCall(arena: *const ast.Arena, callee_id: NodeId, name: []const u8) bool {
