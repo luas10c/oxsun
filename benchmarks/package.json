@@ -1,0 +1,13 @@
+{
+  "name": "dyndot-benchmarks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node run.js"
+  },
+  "dependencies": {
+    "@swc/core": "1.16.32",
+    "oxc-parser": "0.164.0",
+    "oxc-transform": "0.164.0"
+  }
+}
