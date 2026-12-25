@@ -264,15 +264,24 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
     if (self.cur.kind == .kw_while) return self.parseWhileStmt();
     if (self.cur.kind == .kw_do) return self.parseDoWhileStmt();
     if (self.cur.kind == .kw_return) {
+        const kw_end = self.cur.span.end;
         self.advance();
         var arg: ?@import("ast").NodeId = null;
-        if (self.cur.kind != .semicolon and self.cur.kind != .rbrace and self.cur.kind != .eof) arg = try self.parseExpr();
+        if (self.cur.kind != .semicolon and self.cur.kind != .rbrace and self.cur.kind != .eof and
+            !lexer_mod.token.hasNewlineBetween(self.lx.src, kw_end, self.cur.span.start))
+        {
+            arg = try self.parseExpr();
+        }
         _ = self.eat(.semicolon);
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
         return try self.arena.push(.{ .return_stmt = .{ .argument = arg, .span = sp } });
     }
     if (self.cur.kind == .kw_throw) {
+        const kw_end = self.cur.span.end;
         self.advance();
+        if (lexer_mod.token.hasNewlineBetween(self.lx.src, kw_end, self.cur.span.start)) {
+            return self.reportError(.{ .start = start_pos, .end = kw_end }, "Illegal newline after throw");
+        }
         const arg = try self.parseExpr();
         _ = self.eat(.semicolon);
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
@@ -280,9 +289,14 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
     }
     if (self.cur.kind == .kw_break or self.cur.kind == .kw_continue) {
         const is_break = self.cur.kind == .kw_break;
+        const kw_end = self.cur.span.end;
         self.advance();
         var label: ?@import("ast").NodeId = null;
-        if (ops.isBindingNameKind(self.cur.kind)) label = try self.parseIdentExpr();
+        if (ops.isBindingNameKind(self.cur.kind) and
+            !lexer_mod.token.hasNewlineBetween(self.lx.src, kw_end, self.cur.span.start))
+        {
+            label = try self.parseIdentExpr();
+        }
         _ = self.eat(.semicolon);
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
         return try self.arena.push(.{ .break_continue = .{ .is_break = is_break, .label = label, .span = sp } });

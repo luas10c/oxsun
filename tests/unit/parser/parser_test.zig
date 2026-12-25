@@ -339,3 +339,130 @@ test "class field initializers do not confuse decorator analysis" {
     try expectContains(out, "__metadata(\"design:type\", Object)");
     try testing.expect(std.mem.indexOf(u8, out, "__metadata(design:type") == null);
 }
+
+test "return ASI stops before newline for const, let, try, if, for, await and calls" {
+    const alloc = testing.allocator;
+    const cases = [_]struct {
+        src: []const u8,
+        expected: []const u8,
+        forbidden: []const u8,
+    }{
+        .{
+            .src = "function f(a) { if (a) return\nconst x = 1; return x; }",
+            .expected = "const x = 1;",
+            .forbidden = "return const",
+        },
+        .{
+            .src = "function f(a) { if (a) return\nlet x = 1; return x; }",
+            .expected = "let x = 1;",
+            .forbidden = "return let",
+        },
+        .{
+            .src = "function f(a) { if (a) return\ntry { work(); } catch (e) { log(e); } }",
+            .expected = "try {",
+            .forbidden = "return try",
+        },
+        .{
+            .src = "function f(a, b) { if (a) return\nif (b) return 1; return 2; }",
+            .expected = "if (b) return 1;",
+            .forbidden = "return if",
+        },
+        .{
+            .src = "function f(a, xs) { if (a) return\nfor (const x of xs) { work(x); } }",
+            .expected = "for (const x of xs)",
+            .forbidden = "return for",
+        },
+        .{
+            .src = "async function f(a) { if (a) return\nawait work(); }",
+            .expected = "await work();",
+            .forbidden = "return await",
+        },
+        .{
+            .src = "function f(a) { if (a) return\nwork(); }",
+            .expected = "work();",
+            .forbidden = "return work()",
+        },
+        .{
+            .src = "function f(a) { if (a) return // comment\nwork(); }",
+            .expected = "work();",
+            .forbidden = "return work()",
+        },
+        .{
+            .src = "function f(a) { if (a) return\r\nwork(); }",
+            .expected = "work();",
+            .forbidden = "return work()",
+        },
+    };
+
+    for (cases) |c| {
+        const out = try render(c.src, alloc);
+        defer alloc.free(out);
+        try expectContains(out, "return;");
+        try expectContains(out, c.expected);
+        try testing.expect(std.mem.indexOf(u8, out, c.forbidden) == null);
+    }
+}
+
+test "startConsumers reproduction preserves return ASI before const and try" {
+    const alloc = testing.allocator;
+    const src =
+        \\export async function startConsumers(): Promise<void> {
+        \\  if (subscriptions.length === 0) return
+        \\
+        \\  const channel = await amqpConnection.createChannel()
+        \\
+        \\  for (const subscription of subscriptions) {
+        \\    await channel.consume(subscription.queue, async (message) => {
+        \\      if (!message) return
+        \\
+        \\      try {
+        \\        await handle(message)
+        \\      } catch (error) {
+        \\        console.error(error)
+        \\      }
+        \\    })
+        \\  }
+        \\}
+    ;
+    const out = try stripAndRender(src, alloc);
+    defer alloc.free(out);
+
+    try expectContains(out, "if (subscriptions.length === 0) return;");
+    try expectContains(out, "const channel = await amqpConnection.createChannel();");
+    try expectContains(out, "if (!message) return;");
+    try expectContains(out, "try {");
+    try expectContains(out, "catch (error)");
+    try testing.expect(std.mem.indexOf(u8, out, "return const") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "return try") == null);
+}
+
+test "break and continue ASI do not consume identifier on next line" {
+    const alloc = testing.allocator;
+    const out = try render(
+        "outer: for (const x of xs) {\n" ++
+            "  if (x === 0) break\n" ++
+            "  foo();\n" ++
+            "  if (x === 1) continue\n" ++
+            "  bar();\n" ++
+            "  if (x === 2) break outer;\n" ++
+            "}",
+        alloc,
+    );
+    defer alloc.free(out);
+
+    try expectContains(out, "break;");
+    try expectContains(out, "foo();");
+    try expectContains(out, "continue;");
+    try expectContains(out, "bar();");
+    try expectContains(out, "break outer;");
+    try testing.expect(std.mem.indexOf(u8, out, "break foo") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "continue bar") == null);
+}
+
+test "throw rejects illegal newline before expression" {
+    const alloc = testing.allocator;
+    var parsed = try util.parseTs("function f() { throw\nnew Error('x'); }", alloc);
+    defer parsed.deinit();
+
+    try testing.expect(parsed.diags.hasErrors());
+}
