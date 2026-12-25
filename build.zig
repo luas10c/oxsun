@@ -175,6 +175,7 @@ pub fn build(b: *std.Build) void {
     }
     addImports(addon_module, &.{
         .{ .name = "core", .module = core_mod },
+        .{ .name = "diagnostics", .module = diagnostics_mod },
     });
     const addon = b.addLibrary(.{
         .name = "addon",

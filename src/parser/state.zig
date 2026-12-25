@@ -164,6 +164,16 @@ pub const Parser = struct {
     const MAX_EXPR_DEPTH: u32 = 1024;
     const MAX_STMT_DEPTH: u32 = 512;
 
+    fn sourceLineAt(src: []const u8, offset: u32) []const u8 {
+        if (src.len == 0) return "";
+        const pos: usize = @min(@as(usize, offset), src.len);
+        var start = pos;
+        while (start > 0 and src[start - 1] != '\n' and src[start - 1] != '\r') : (start -= 1) {}
+        var end = pos;
+        while (end < src.len and src[end] != '\n' and src[end] != '\r') : (end += 1) {}
+        return src[start..end];
+    }
+
     pub fn reportError(self: *Parser, span: @import("ast").Span, message: []const u8) error{ParseError} {
         const lc = lexer_mod.token.lineColAt(self.src, span.start);
         self.diags.add(self.alloc, .{
@@ -172,7 +182,7 @@ pub const Parser = struct {
             .filename = self.filename,
             .line = lc.line,
             .col = lc.col,
-            .source_line = null,
+            .source_line = sourceLineAt(self.src, span.start),
             .len = span.len(),
         }) catch {};
         return error.ParseError;
@@ -188,7 +198,7 @@ pub const Parser = struct {
             .filename = self.filename,
             .line = lc.line,
             .col = lc.col,
-            .source_line = null,
+            .source_line = sourceLineAt(self.src, self.cur.span.start),
             .len = 1,
         }) catch {};
     }
@@ -204,7 +214,7 @@ pub const Parser = struct {
             .filename = self.filename,
             .line = lc.line,
             .col = lc.col,
-            .source_line = null,
+            .source_line = sourceLineAt(self.src, self.cur.span.start),
             .len = 1,
         }) catch {};
     }
@@ -254,7 +264,7 @@ pub const Parser = struct {
                         .filename = self.filename,
                         .line = lc.line,
                         .col = lc.col,
-                        .source_line = null,
+                        .source_line = sourceLineAt(self.src, self.cur.span.start),
                         .len = @max(self.cur.span.len(), 1),
                     }) catch {};
                 }

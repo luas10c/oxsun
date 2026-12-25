@@ -1,5 +1,6 @@
 const std = @import("std");
 const core = @import("core");
+const diagnostics = @import("diagnostics");
 const config = core.config;
 
 pub const c = @import("node_api.zig");
@@ -193,17 +194,8 @@ fn setProp(env: napi_env, obj: napi_value, name: [:0]const u8, val: napi_value) 
 const CompileResult = core.compiler.CompileResult;
 
 fn firstErrorMessage(alloc: std.mem.Allocator, result: CompileResult) ?[]u8 {
-    for (result.diagnostics) |d| {
-        if (d.severity != .err) continue;
-        var extra: usize = 0;
-        for (result.diagnostics) |other| {
-            if (other.severity == .err) extra += 1;
-        }
-        extra -= 1; // exclude the first error itself
-        return std.fmt.allocPrint(alloc, "{s}:{d}:{d}: {s} (+{d} more error(s))", .{ d.filename, d.line, d.col, d.message, extra }) catch
-            (alloc.dupe(u8, "transform failed") catch @constCast(""));
-    }
-    return null;
+    return diagnostics.formatErrorSummaryAlloc(alloc, result.diagnostics) catch
+        (alloc.dupe(u8, "transform failed") catch null);
 }
 
 fn buildResultObject(env: napi_env, filename: []const u8, result: CompileResult) ?napi_value {
