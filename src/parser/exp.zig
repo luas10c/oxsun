@@ -251,12 +251,12 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             const sp = expr_span(self.arena, expr);
             if (self.cur.kind == .kw_as) {
                 self.advance();
-                _ = try self.parseTsType();
-                expr = try self.arena.push(.{ .ts_as_expr = .{ .expr = expr, .type_ann = 0, .span = sp } });
+                const ty_id = try self.parseTsType();
+                expr = try self.arena.push(.{ .ts_as_expr = .{ .expr = expr, .type_ann = ty_id, .span = sp } });
             } else {
                 self.advance();
-                _ = try self.parseTsType();
-                expr = try self.arena.push(.{ .ts_satisfies = .{ .expr = expr, .type_ann = 0, .span = sp } });
+                const ty_id = try self.parseTsType();
+                expr = try self.arena.push(.{ .ts_satisfies = .{ .expr = expr, .type_ann = ty_id, .span = sp } });
             }
         }
     }

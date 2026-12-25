@@ -10,6 +10,7 @@ const codegen = @import("codegen");
 const diagnostics = @import("diagnostics");
 const declarations = @import("codegen").declarations;
 const fast_strip = @import("./fast_strip.zig");
+const checker = @import("./checker.zig");
 
 const Diagnostic = diagnostics.Diagnostic;
 const DiagnosticList = diagnostics.DiagnosticList;
@@ -430,6 +431,18 @@ pub fn compileWithArena(
             .declarations = null,
             .diagnostics = try dupeDiags(&diags.items, alloc),
         };
+    }
+
+    if (cfg.check) {
+        try checker.check(&node_arena, a, source, filename, io, program_id, &diags);
+        if (diags.hasErrors()) {
+            return CompileResult{
+                .code = try alloc.dupe(u8, ""),
+                .map = null,
+                .declarations = null,
+                .diagnostics = try dupeDiags(&diags.items, alloc),
+            };
+        }
     }
 
     const declaration_code: ?[]const u8 = if (cfg.declaration and typescript)

@@ -97,6 +97,7 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned:
 
     if (getProp(env, val, "jsc")) |jsc| {
         if (getBoolProp(env, jsc, "declaration")) |d| cfg.declaration = d;
+        if (getBoolProp(env, jsc, "check")) |chk| cfg.check = chk;
         if (getStringProp(env, jsc, "target", alloc)) |t| {
             defer t.deinit(alloc);
             if (std.mem.eql(u8, t.bytes, "es2020")) cfg.target = .es2020 else if (std.mem.eql(u8, t.bytes, "es2022")) cfg.target = .es2022 else if (std.mem.eql(u8, t.bytes, "es2024")) cfg.target = .es2024 else if (std.mem.eql(u8, t.bytes, "esnext")) cfg.target = .esnext;
