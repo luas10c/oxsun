@@ -1,4 +1,4 @@
-# @bigorna/transform
+# @dyndot/transform
 
 Ultra-fast TypeScript & JavaScript compiler written in Zig.
 
@@ -10,13 +10,13 @@ Ultra-fast TypeScript & JavaScript compiler written in Zig.
 ## Install
 
 ```bash
-npm install @bigorna/transform
+npm install @dyndot/transform
 ```
 
 ## Usage
 
 ```ts
-import { transform } from '@bigorna/transform'
+import { transform } from '@dyndot/transform'
 
 const result = transform('input.ts', 'const x: number = 1')
 // result.code, result.map, result.declaration, result.filename

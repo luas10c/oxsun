@@ -1,7 +1,7 @@
 import { access } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { TransformOptions } from '@bigorna/transform'
+import type { TransformOptions } from '@dyndot/transform'
 
 export interface VsonicConfig extends TransformOptions {
   outDir?: string

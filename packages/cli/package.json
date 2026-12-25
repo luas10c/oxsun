@@ -25,7 +25,7 @@
     "package.json"
   ],
   "dependencies": {
-    "@bigorna/transform": "0.0.4"
+    "@dyndot/transform": "0.0.4"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

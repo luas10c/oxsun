@@ -1,5 +1,5 @@
 {
-  "name": "@bigorna/transform-win32-x64-msvc",
+  "name": "@dyndot/transform-win32-x64-msvc",
   "version": "0.1.0",
   "os": [
     "win32"

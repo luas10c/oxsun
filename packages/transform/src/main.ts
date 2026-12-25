@@ -89,7 +89,7 @@ function platformPackage(): string | null {
         return null
     }
   })()
-  return triple == null ? null : `@bigorna/${triple}`
+  return triple == null ? null : `@dyndot/${triple}`
 }
 
 function loadBinding(): NativeBinding {

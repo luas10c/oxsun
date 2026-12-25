@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util'
 import { mkdir, readFile, readdir, stat, watch, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { transform, type TransformOptions } from '@bigorna/transform'
+import { transform, type TransformOptions } from '@dyndot/transform'
 import { loadConfig } from './config.js'
 
 const RELEVANT_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'])
