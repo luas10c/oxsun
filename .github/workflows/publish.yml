@@ -145,7 +145,7 @@ jobs:
             echo "Syncing optionalDependencies pins to native version $NATIVE_VERSION..."
 
             for dep in darwin-arm64 darwin-x64 linux-arm-gnueabihf linux-arm64-gnu linux-arm64-musl linux-ppc64-gnu linux-s390x-gnu linux-x64-gnu linux-x64-musl win32-arm64-msvc win32-ia32-msvc win32-x64-msvc; do
-              npm pkg set "optionalDependencies.@twenty/transform-$dep=$NATIVE_VERSION" --prefix "$DIR"
+              npm pkg set "optionalDependencies.@oxsun/transform-$dep=$NATIVE_VERSION" --prefix "$DIR"
             done
           else
             echo "No native package dirs found, keeping manifest pins."

@@ -1,7 +1,7 @@
 import { access } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { TransformOptions } from '@twenty/transform'
+import type { TransformOptions } from '@oxsun/transform'
 
 export interface Config extends TransformOptions {
   outDir?: string

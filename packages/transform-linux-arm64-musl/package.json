@@ -1,5 +1,5 @@
 {
-  "name": "@twenty/transform-linux-arm64-musl",
+  "name": "@oxsun/transform-linux-arm64-musl",
   "version": "0.1.0",
   "os": [
     "linux"

@@ -61,7 +61,7 @@ export function buildHeader(fixtures, versions) {
 
 export function buildSummary(suites) {
   const lines = [
-    '### Summary (`@twenty` Speedup)',
+    '### Summary (`@oxsun` Speedup)',
     '',
     '| Suite | Mode | Wins vs `oxc` | Avg vs `oxc` | Range vs `oxc` | Avg vs `swc` | Range vs `swc` |',
     '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
@@ -85,7 +85,7 @@ export function formatSuiteTable(title, rows, runners, mode = 'single') {
   const lines = [
     `### ${title}`,
     '',
-    `| Profile | Files | Total Size | \`@twenty\` (sync) | \`@twenty\` (async) | \`oxc\` (sync) | \`oxc\` (async) | \`swc\` (sync) | \`swc\` (async) | vs \`oxc\` (${compareKey}) | vs \`swc\` (${compareKey}) |`,
+    `| Profile | Files | Total Size | \`@oxsun\` (sync) | \`@oxsun\` (async) | \`oxc\` (sync) | \`oxc\` (async) | \`swc\` (sync) | \`swc\` (async) | vs \`oxc\` (${compareKey}) | vs \`swc\` (${compareKey}) |`,
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
   ]
 

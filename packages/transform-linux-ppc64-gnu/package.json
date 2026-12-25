@@ -1,5 +1,5 @@
 {
-  "name": "@twenty/transform-linux-ppc64-gnu",
+  "name": "@oxsun/transform-linux-ppc64-gnu",
   "version": "0.1.0",
   "os": [
     "linux"

@@ -1,5 +1,5 @@
 {
-  "name": "@twenty/transform-linux-arm-gnueabihf",
+  "name": "@oxsun/transform-linux-arm-gnueabihf",
   "version": "0.1.0",
   "os": [
     "linux"

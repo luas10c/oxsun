@@ -1,5 +1,5 @@
 {
-  "name": "@twenty/parser-linux-arm-gnueabihf",
+  "name": "@oxsun/parser-linux-arm-gnueabihf",
   "version": "0.1.0",
   "os": [
     "linux"

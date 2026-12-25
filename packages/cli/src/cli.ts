@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util'
 import { mkdir, readFile, readdir, stat, watch, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { transform, type TransformOptions } from '@twenty/transform'
+import { transform, type TransformOptions } from '@oxsun/transform'
 import { loadConfig } from './config.js'
 
 const RELEVANT_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'])
@@ -14,14 +14,15 @@ const DEBOUNCE_MS = 150
 function usage(): string {
   return `
 Usage:
-  dyndot <input> [options]
+  oxsun <input> [options]
 
   <input> can be a single file or a directory.
 
 Options:
-  -c, --config <file>        Custom config file path (default: dyndot.config.js)
+  -c, --config <file>        Custom config file path (default: oxsun.config.js)
   -o, --out-dir <dir>        Output directory (filenames are remapped into it,
                              preserving relative structure for directories)
+  --check                    Run built-in scope & type checking (opt-in)
   -s, --strip-leading-paths  Drop the leading directory segment from each
                              relative output path.
                              Ex. input ".", src/a.ts, -o dist -s
@@ -45,6 +46,7 @@ try {
     options: {
       config: { type: 'string', short: 'c' },
       'out-dir': { type: 'string', short: 'o' },
+      check: { type: 'boolean' },
       'strip-leading-paths': { type: 'boolean', short: 's' },
       cache: { type: 'boolean' },
       'cache-dir': { type: 'string' },
@@ -73,7 +75,7 @@ if (values.help) {
 }
 
 if (values.version) {
-  console.log('dyndot 0.0.5')
+  console.log('oxsun 0.0.5')
   process.exit(0)
 }
 
@@ -107,8 +109,12 @@ const {
 
 // Native transform handles one file at a time (filename + sourceText).
 const baseTransformOptions: TransformOptions = {
-  jsc: { parser: { syntax: 'typescript', tsx: true, decorators: true } },
-  ...restUserConfig
+  ...restUserConfig,
+  jsc: {
+    parser: { syntax: 'typescript', tsx: true, decorators: true },
+    ...restUserConfig.jsc,
+    ...(values.check ? { check: true } : {})
+  }
 }
 const singleFileOptions: TransformOptions = {
   ...baseTransformOptions,

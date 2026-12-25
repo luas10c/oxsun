@@ -1,5 +1,5 @@
 {
-  "name": "@twenty/parser-darwin-arm64",
+  "name": "@oxsun/parser-darwin-arm64",
   "version": "0.1.0",
   "os": [
     "darwin"

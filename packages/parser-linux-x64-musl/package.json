@@ -1,5 +1,5 @@
 {
-  "name": "@twenty/parser-linux-x64-musl",
+  "name": "@oxsun/parser-linux-x64-musl",
   "version": "0.1.0",
   "os": [
     "linux"

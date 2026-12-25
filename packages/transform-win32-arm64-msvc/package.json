@@ -1,5 +1,5 @@
 {
-  "name": "@twenty/transform-win32-arm64-msvc",
+  "name": "@oxsun/transform-win32-arm64-msvc",
   "version": "0.1.0",
   "os": [
     "win32"

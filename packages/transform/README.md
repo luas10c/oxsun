@@ -1,4 +1,4 @@
-# @twenty/transform
+# @oxsun/transform
 
 Ultra-fast TypeScript & JavaScript compiler written in Zig.
 
@@ -10,13 +10,13 @@ Ultra-fast TypeScript & JavaScript compiler written in Zig.
 ## Install
 
 ```bash
-npm install @twenty/transform
+npm install @oxsun/transform
 ```
 
 ## Usage
 
 ```ts
-import { transform } from '@twenty/transform'
+import { transform } from '@oxsun/transform'
 
 const result = transform('input.ts', 'const x: number = 1')
 // result.code, result.map, result.declaration, result.filename
