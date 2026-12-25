@@ -151,6 +151,10 @@ jobs:
             exit 0
           fi
 
+          for dep in darwin-arm64 darwin-x64 linux-arm-gnueabihf linux-arm64-gnu linux-arm64-musl linux-ppc64-gnu linux-s390x-gnu linux-x64-gnu linux-x64-musl win32-arm64-msvc win32-ia32-msvc win32-x64-msvc; do
+            npm pkg set "optionalDependencies.@oxsun/transform-$dep=$VERSION" --prefix "$DIR"
+          done
+
           npm run --prefix "$DIR" build
           cp -f README.md "$DIR/README.md"
           echo "Publishing $PACKAGE@$VERSION..."
@@ -168,6 +172,10 @@ jobs:
             echo "$PACKAGE@$VERSION already exists on npm, skipping."
             exit 0
           fi
+
+          for dep in darwin-arm64 darwin-x64 linux-arm-gnueabihf linux-arm64-gnu linux-arm64-musl linux-ppc64-gnu linux-s390x-gnu linux-x64-gnu linux-x64-musl win32-arm64-msvc win32-ia32-msvc win32-x64-msvc; do
+            npm pkg set "optionalDependencies.@oxsun/parser-$dep=$VERSION" --prefix "$DIR"
+          done
 
           npm run --prefix "$DIR" build
           echo "Publishing $PACKAGE@$VERSION..."
