@@ -100,7 +100,7 @@ pub const Lexer = struct {
     }
 
     const IS_IDENT_CONT: [256]bool = blk: {
-        var t = [_]bool{false} ** 256;
+        var t: [256]bool = @splat(false);
         for ('a'..('z' + 1)) |c| t[c] = true;
         for ('A'..('Z' + 1)) |c| t[c] = true;
         for ('0'..('9' + 1)) |c| t[c] = true;
