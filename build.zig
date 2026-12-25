@@ -4,6 +4,13 @@ const build_zon = @import("build.zig.zon");
 
 const ModuleImport = struct { name: []const u8, module: *std.Build.Module };
 
+fn isDebugOptimize(optimize: std.builtin.OptimizeMode) bool {
+    return if (@hasField(std.builtin.OptimizeMode, "debug"))
+        optimize == .debug
+    else
+        optimize == .Debug;
+}
+
 fn loadModule(
     b: *std.Build,
     path: []const u8,
@@ -14,7 +21,7 @@ fn loadModule(
         .root_source_file = b.path(path),
         .target = target,
         .optimize = optimize,
-        .strip = optimize != .Debug,
+        .strip = !isDebugOptimize(optimize),
     });
 }
 
@@ -300,7 +307,9 @@ pub fn build(b: *std.Build) void {
         .root_module = conformance_module,
     });
     const run_conformance = b.addRunArtifact(conformance_exe);
-    if (b.args) |args| run_conformance.addArgs(args);
+    if (@hasField(std.Build, "args")) {
+        if (b.args) |args| run_conformance.addArgs(args);
+    }
     const conformance_step = b.step("conformance", "Run conformance tests from .cache");
     conformance_step.dependOn(&run_conformance.step);
 }
