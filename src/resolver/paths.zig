@@ -76,7 +76,7 @@ pub fn rewriteSourceFullPath(
 ) !void {
     const node = arena.getMut(source_id);
     const lit = switch (node.*) {
-        .str_lit => |*s| s,
+        .str_lit => |s| s,
         else => return,
     };
 

@@ -92,7 +92,7 @@ test "remove_comments drops comment raw_js nodes but keeps real code" {
     const num = try arena.push(.{ .num_lit = .{ .raw = "1", .span = zero } });
     const stmt = try arena.push(.{ .expr_stmt = .{ .expr = num, .span = zero } });
     const body = try a.dupe(ast.NodeId, &.{ comment, stmt });
-    const program_id = try arena.push(.{ .program = .{ .body = body, .source_type = .module, .span = zero } });
+    const program_id = try arena.pushProgram(.{ .body = body, .source_type = .module, .span = zero });
 
     var threaded = std.Io.Threaded.init(a, .{});
     defer threaded.deinit();

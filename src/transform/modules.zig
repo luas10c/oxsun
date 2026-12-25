@@ -46,11 +46,11 @@ fn transformImport(arena: *ast.Arena, alloc: std.mem.Allocator, imp: ast.ImportD
 
     const require_call = try buildRequire(arena, alloc, arena.get(imp.source).str_lit.raw, span);
     const tmp_id = try arena.push(.{ .ident = .{ .name = tmp_name, .span = span } });
-    try stmts.append(alloc, try arena.push(.{ .var_decl = .{
+    try stmts.append(alloc, try arena.pushVarDecl(.{
         .kind = .@"const",
         .declarators = try alloc.dupe(ast.VarDeclarator, &.{.{ .id = tmp_id, .init = require_call, .type_ann = null, .span = span }}),
         .span = span,
-    } }));
+    }));
 
     for (imp.specifiers) |spec| {
         switch (spec.kind) {
@@ -100,7 +100,7 @@ fn buildInteropDefault(arena: *ast.Arena, alloc: std.mem.Allocator, object: Node
     const helper = try arena.push(.{ .ident = .{ .name = "__importDefault", .span = span } });
     var args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = object, .spread = false };
-    const call = try arena.push(.{ .call_expr = .{ .callee = helper, .args = args, .optional = false, .span = span } });
+    const call = try arena.pushCallExpr(.{ .callee = helper, .args = args, .optional = false, .span = span });
     return buildDefaultMember(arena, call, span);
 }
 
@@ -108,7 +108,7 @@ fn buildInteropStar(arena: *ast.Arena, alloc: std.mem.Allocator, object: NodeId,
     const helper = try arena.push(.{ .ident = .{ .name = "__importStar", .span = span } });
     var args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = object, .spread = false };
-    return arena.push(.{ .call_expr = .{ .callee = helper, .args = args, .optional = false, .span = span } });
+    return arena.pushCallExpr(.{ .callee = helper, .args = args, .optional = false, .span = span });
 }
 
 fn transformExport(arena: *ast.Arena, alloc: std.mem.Allocator, exp: ast.ExportDecl, span: Span) ![]NodeId {
@@ -150,22 +150,22 @@ fn transformExport(arena: *ast.Arena, alloc: std.mem.Allocator, exp: ast.ExportD
 
 fn buildRequire(arena: *ast.Arena, alloc: std.mem.Allocator, raw_source: []const u8, span: Span) !NodeId {
     const req = try arena.push(.{ .ident = .{ .name = "require", .span = span } });
-    const src = try arena.push(.{ .str_lit = .{
+    const src = try arena.pushStrLit(.{
         .raw = raw_source,
         .value = if (raw_source.len >= 2) raw_source[1 .. raw_source.len - 1] else raw_source,
         .span = span,
-    } });
+    });
     var args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = src, .spread = false };
-    return arena.push(.{ .call_expr = .{ .callee = req, .args = args, .optional = false, .span = span } });
+    return arena.pushCallExpr(.{ .callee = req, .args = args, .optional = false, .span = span });
 }
 
 fn buildConst(arena: *ast.Arena, alloc: std.mem.Allocator, id: NodeId, init: NodeId, span: Span) !NodeId {
-    return arena.push(.{ .var_decl = .{
+    return arena.pushVarDecl(.{
         .kind = .@"const",
         .declarators = try alloc.dupe(ast.VarDeclarator, &.{.{ .id = id, .init = init, .type_ann = null, .span = span }}),
         .span = span,
-    } });
+    });
 }
 
 fn buildExportsAssign(arena: *ast.Arena, _: std.mem.Allocator, exported: []const u8, local: []const u8, span: Span) !NodeId {

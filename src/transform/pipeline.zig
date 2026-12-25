@@ -130,7 +130,7 @@ fn hasCommentRawJs(arena: *const ast.Arena) bool {
 
 fn removeCommentsFromNode(arena: *ast.Arena, alloc: std.mem.Allocator, node_id: NodeId) anyerror!void {
     switch (arena.getMut(node_id).*) {
-        .program => |*program| {
+        .program => |program| {
             try removeCommentsFromBody(arena, alloc, &program.body);
         },
         .block => |*block| {
@@ -142,7 +142,7 @@ fn removeCommentsFromNode(arena: *ast.Arena, alloc: std.mem.Allocator, node_id: 
         },
         .for_stmt => |stmt| try removeCommentsFromNode(arena, alloc, stmt.body),
         .while_stmt => |stmt| try removeCommentsFromNode(arena, alloc, stmt.body),
-        .switch_stmt => |*stmt| {
+        .switch_stmt => |stmt| {
             for (stmt.cases) |*case| {
                 var filtered = std.ArrayListUnmanaged(NodeId).empty;
                 for (case.body) |stmt_id| {

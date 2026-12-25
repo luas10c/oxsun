@@ -685,20 +685,22 @@ pub const JsxMemberExpr = struct {
     span: Span,
 };
 
+pub const ImportCall = struct { source: NodeId, attributes: []ImportAttribute, span: Span };
+
 pub const Node = union(enum) {
-    program: Program,
+    program: *Program,
     block: Block,
     expr_stmt: struct { expr: NodeId, span: Span },
     empty_stmt: struct { span: Span },
     raw_js: struct { code: []const u8, span: Span },
-    var_decl: VarDecl,
+    var_decl: *VarDecl,
     fn_decl: *FnDecl,
     class_decl: *ClassDecl,
     return_stmt: ReturnStmt,
     if_stmt: IfStmt,
-    for_stmt: ForStmt,
+    for_stmt: *ForStmt,
     while_stmt: WhileStmt,
-    switch_stmt: SwitchStmt,
+    switch_stmt: *SwitchStmt,
     try_stmt: *TryStmt,
     throw_stmt: ThrowStmt,
     labeled_stmt: LabeledStmt,
@@ -709,7 +711,7 @@ pub const Node = union(enum) {
     export_decl: *ExportDecl,
     ident: Ident,
     num_lit: NumLit,
-    str_lit: StrLit,
+    str_lit: *StrLit,
     bool_lit: BoolLit,
     null_lit: NullLit,
     undefined_ref: UndefinedRef,
@@ -718,9 +720,9 @@ pub const Node = union(enum) {
     unary_expr: UnaryExpr,
     update_expr: UpdateExpr,
     assign_expr: AssignExpr,
-    call_expr: CallExpr,
+    call_expr: *CallExpr,
     member_expr: MemberExpr,
-    new_expr: NewExpr,
+    new_expr: *NewExpr,
     new_target: struct { span: Span },
     seq_expr: SeqExpr,
     cond_expr: CondExpr,
@@ -729,17 +731,17 @@ pub const Node = union(enum) {
     class_expr: *ClassExpr,
     object_expr: ObjectExpr,
     array_expr: ArrayExpr,
-    template_lit: TemplateLit,
+    template_lit: *TemplateLit,
     tagged_template: TaggedTemplate,
     spread_elem: SpreadElement,
     yield_expr: YieldExpr,
     await_expr: AwaitExpr,
     rest_elem: RestElement,
     assign_pat: AssignPat,
-    object_pat: ObjectPat,
-    array_pat: ArrayPat,
+    object_pat: *ObjectPat,
+    array_pat: *ArrayPat,
     ts_type_annotation: TsTypeAnnotation,
-    ts_type_ref: TsTypeRef,
+    ts_type_ref: *TsTypeRef,
     ts_qualified_name: TsQualifiedName,
     ts_union: TsUnionType,
     ts_intersection: TsIntersectionType,
@@ -747,13 +749,13 @@ pub const Node = union(enum) {
     ts_tuple: TsTupleType,
     ts_keyword: TsKeywordType,
     ts_interface: *TsInterfaceDecl,
-    ts_type_alias: TsTypeAliasDecl,
-    ts_enum: TsEnumDecl,
-    ts_namespace: TsNamespaceDecl,
+    ts_type_alias: *TsTypeAliasDecl,
+    ts_enum: *TsEnumDecl,
+    ts_namespace: *TsNamespaceDecl,
     ts_non_null: TsNonNullExpr,
     ts_as_expr: TsAsExpr,
     ts_satisfies: TsSatisfiesExpr,
-    ts_instantiation: TsInstantiationExpr,
+    ts_instantiation: *TsInstantiationExpr,
     ts_type_assert: TsTypeAssert,
     jsx_element: *JsxElement,
     jsx_fragment: JsxFragment,
@@ -762,7 +764,7 @@ pub const Node = union(enum) {
     jsx_name: JsxName,
     jsx_member_expr: JsxMemberExpr,
     import_meta: struct { span: Span },
-    import_call: struct { source: NodeId, attributes: []ImportAttribute, span: Span },
+    import_call: *ImportCall,
 
     pub fn span(self: *const Node) Span {
         return switch (self.*) {
@@ -881,6 +883,84 @@ pub const Arena = struct {
         const p = try self.alloc.create(TryStmt);
         p.* = v;
         return self.push(.{ .try_stmt = p });
+    }
+
+    pub fn pushForStmt(self: *Arena, v: ForStmt) !NodeId {
+        const p = try self.alloc.create(ForStmt);
+        p.* = v;
+        return self.push(.{ .for_stmt = p });
+    }
+
+    pub fn pushStrLit(self: *Arena, v: StrLit) !NodeId {
+        const p = try self.alloc.create(StrLit);
+        p.* = v;
+        return self.push(.{ .str_lit = p });
+    }
+
+    pub fn pushTemplateLit(self: *Arena, v: TemplateLit) !NodeId {
+        const p = try self.alloc.create(TemplateLit);
+        p.* = v;
+        return self.push(.{ .template_lit = p });
+    }
+
+    pub fn pushProgram(self: *Arena, v: Program) !NodeId {
+        const p = try self.alloc.create(Program);
+        p.* = v;
+        return self.push(.{ .program = p });
+    }
+
+    pub fn pushVarDecl(self: *Arena, v: VarDecl) !NodeId {
+        const p = try self.alloc.create(VarDecl);
+        p.* = v;
+        return self.push(.{ .var_decl = p });
+    }
+
+    pub fn pushSwitchStmt(self: *Arena, v: SwitchStmt) !NodeId {
+        const p = try self.alloc.create(SwitchStmt);
+        p.* = v;
+        return self.push(.{ .switch_stmt = p });
+    }
+
+    pub fn pushCallExpr(self: *Arena, v: CallExpr) !NodeId {
+        const p = try self.alloc.create(CallExpr);
+        p.* = v;
+        return self.push(.{ .call_expr = p });
+    }
+
+    pub fn pushNewExpr(self: *Arena, v: NewExpr) !NodeId {
+        const p = try self.alloc.create(NewExpr);
+        p.* = v;
+        return self.push(.{ .new_expr = p });
+    }
+
+    pub fn pushObjectPat(self: *Arena, v: ObjectPat) !NodeId {
+        const p = try self.alloc.create(ObjectPat);
+        p.* = v;
+        return self.push(.{ .object_pat = p });
+    }
+
+    pub fn pushArrayPat(self: *Arena, v: ArrayPat) !NodeId {
+        const p = try self.alloc.create(ArrayPat);
+        p.* = v;
+        return self.push(.{ .array_pat = p });
+    }
+
+    pub fn pushTsEnum(self: *Arena, v: TsEnumDecl) !NodeId {
+        const p = try self.alloc.create(TsEnumDecl);
+        p.* = v;
+        return self.push(.{ .ts_enum = p });
+    }
+
+    pub fn pushTsNamespace(self: *Arena, v: TsNamespaceDecl) !NodeId {
+        const p = try self.alloc.create(TsNamespaceDecl);
+        p.* = v;
+        return self.push(.{ .ts_namespace = p });
+    }
+
+    pub fn pushImportCall(self: *Arena, v: ImportCall) !NodeId {
+        const p = try self.alloc.create(ImportCall);
+        p.* = v;
+        return self.push(.{ .import_call = p });
     }
 
     pub fn get(self: *const Arena, id: NodeId) *const Node {

@@ -56,7 +56,7 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                     node.* = .{ .empty_stmt = .{ .span = e.span } };
                 }
             },
-            .var_decl => |*v| {
+            .var_decl => |v| {
                 if (v.is_declare) {
                     node.* = .{ .empty_stmt = .{ .span = v.span } };
                 }
@@ -440,12 +440,14 @@ fn inlineConstEnumMember(
             .raw = try std.fmt.allocPrint(alloc, "{s} /* {s} */", .{ raw, comment }),
             .span = m.span,
         } },
-        .string => |raw| ast.Node{
-            .str_lit = .{
+        .string => |raw| blk: {
+            const sl = try alloc.create(ast.StrLit);
+            sl.* = .{
                 .raw = try std.fmt.allocPrint(alloc, "{s} /* {s} */", .{ try quoteJsString(alloc, raw), comment }),
                 .value = raw,
                 .span = m.span,
-            },
+            };
+            break :blk ast.Node{ .str_lit = sl };
         },
     };
 }
@@ -602,11 +604,11 @@ fn makeDisposeStmt(arena: *ast.Arena, alloc: std.mem.Allocator, name_id: ast.Nod
 
         const fn_expr = try arena.push(.{ .binary_expr = .{ .op = .question2, .left = m_async, .right = m_sync, .span = span } });
         const d_id = try arena.push(.{ .ident = .{ .name = "_d", .span = span } });
-        const decl = try arena.push(.{ .var_decl = .{
+        const decl = try arena.pushVarDecl(.{
             .kind = .@"const",
             .declarators = try alloc.dupe(ast.VarDeclarator, &.{.{ .id = d_id, .init = fn_expr, .type_ann = null, .span = span }}),
             .span = span,
-        } });
+        });
         const d_ref1 = try arena.push(.{ .ident = .{ .name = "_d", .span = span } });
         const null2 = try arena.push(.{ .null_lit = .{ .span = span } });
         const d_cond = try arena.push(.{ .binary_expr = .{ .op = .neq, .left = d_ref1, .right = null2, .span = span } });
@@ -614,12 +616,12 @@ fn makeDisposeStmt(arena: *ast.Arena, alloc: std.mem.Allocator, name_id: ast.Nod
         const call_prop = try arena.push(.{ .ident = .{ .name = "call", .span = span } });
         const d_call_mem = try arena.push(.{ .member_expr = .{ .object = d_ref2, .prop = call_prop, .computed = false, .optional = false, .span = span } });
         const this_arg = try arena.push(.{ .ident = .{ .name = ident.name, .span = ident.span } });
-        const d_call = try arena.push(.{ .call_expr = .{
+        const d_call = try arena.pushCallExpr(.{
             .callee = d_call_mem,
             .args = try alloc.dupe(ast.Argument, &.{.{ .expr = this_arg, .spread = false }}),
             .optional = false,
             .span = span,
-        } });
+        });
         const awaited = try arena.push(.{ .await_expr = .{ .argument = d_call, .span = span } });
         const await_stmt = try arena.push(.{ .expr_stmt = .{ .expr = awaited, .span = span } });
         const inner_if = try arena.push(.{ .if_stmt = .{ .cond = d_cond, .consequent = await_stmt, .alternate = null, .span = span } });
@@ -632,7 +634,7 @@ fn makeDisposeStmt(arena: *ast.Arena, alloc: std.mem.Allocator, name_id: ast.Nod
     const prop = try arena.push(.{ .ident = .{ .name = "dispose", .span = span } });
     const sym_member = try arena.push(.{ .member_expr = .{ .object = sym, .prop = prop, .computed = false, .optional = false, .span = span } });
     const member = try arena.push(.{ .member_expr = .{ .object = obj, .prop = sym_member, .computed = true, .optional = false, .span = span } });
-    const call = try arena.push(.{ .call_expr = .{ .callee = member, .args = &.{}, .optional = true, .span = span } });
+    const call = try arena.pushCallExpr(.{ .callee = member, .args = &.{}, .optional = true, .span = span });
     const stmt = try arena.push(.{ .expr_stmt = .{ .expr = call, .span = span } });
     return arena.push(.{ .if_stmt = .{ .cond = cond, .consequent = stmt, .alternate = null, .span = span } });
 }

@@ -185,7 +185,7 @@ pub const Codegen = struct {
 
     fn genDispatch(self: *Codegen, node: *const ast.Node) anyerror!void {
         switch (node.*) {
-            .program => try self.genProgram(node.program),
+            .program => try self.genProgram(node.program.*),
             .block => try self.genBlock(node.block),
             .expr_stmt => {
                 var inner_id = node.expr_stmt.expr;
@@ -208,14 +208,14 @@ pub const Codegen = struct {
             .raw_js => {
                 if (!isCommentRaw(node.raw_js.code)) try self.w(node.raw_js.code);
             },
-            .var_decl => |v| if (!v.is_declare) try self.genVarDecl(v),
+            .var_decl => |v| if (!v.is_declare) try self.genVarDecl(v.*),
             .fn_decl => |f| if (!f.is_declare) try self.genFnDecl(f),
             .class_decl => |c| if (!c.is_declare) try self.genClassDecl(c),
             .return_stmt => try self.genReturn(node.return_stmt),
             .if_stmt => try self.genIf(node.if_stmt),
-            .for_stmt => try self.genFor(node.for_stmt),
+            .for_stmt => try self.genFor(node.for_stmt.*),
             .while_stmt => try self.genWhile(node.while_stmt),
-            .switch_stmt => try self.genSwitch(node.switch_stmt),
+            .switch_stmt => try self.genSwitch(node.switch_stmt.*),
             .try_stmt => try self.genTry(node.try_stmt.*),
             .throw_stmt => {
                 try self.w("throw ");
@@ -242,9 +242,9 @@ pub const Codegen = struct {
             .unary_expr => try self.genUnary(node.unary_expr),
             .update_expr => try self.genUpdate(node.update_expr),
             .assign_expr => try self.genAssign(node.assign_expr),
-            .call_expr => try self.genCall(node.call_expr),
+            .call_expr => try self.genCall(node.call_expr.*),
             .member_expr => try self.genMember(node.member_expr),
-            .new_expr => try self.genNew(node.new_expr),
+            .new_expr => try self.genNew(node.new_expr.*),
             .new_target => try self.w("new.target"),
             .seq_expr => try self.genSeq(node.seq_expr),
             .cond_expr => try self.genCond(node.cond_expr),
@@ -253,11 +253,11 @@ pub const Codegen = struct {
             .class_expr => try self.genClassExpr(node.class_expr),
             .object_expr => try self.genObject(node.object_expr),
             .array_expr => try self.genArray(node.array_expr),
-            .template_lit => try self.genTemplate(node.template_lit),
+            .template_lit => try self.genTemplate(node.template_lit.*),
             .tagged_template => {
                 try self.gen(node.tagged_template.tag);
                 if (node.tagged_template.optional) try self.w("?.");
-                try self.genTemplate(self.arena.get(node.tagged_template.quasi).template_lit);
+                try self.genTemplate(self.arena.get(node.tagged_template.quasi).template_lit.*);
             },
             .spread_elem => {
                 try self.w("...");
@@ -281,16 +281,16 @@ pub const Codegen = struct {
                 try self.w(" = ");
                 try self.gen(node.assign_pat.right);
             },
-            .object_pat => try self.genObjectPat(node.object_pat),
-            .array_pat => try self.genArrayPat(node.array_pat),
-            .ts_enum => try self.genEnum(node.ts_enum),
+            .object_pat => try self.genObjectPat(node.object_pat.*),
+            .array_pat => try self.genArrayPat(node.array_pat.*),
+            .ts_enum => try self.genEnum(node.ts_enum.*),
             .ts_interface, .ts_type_alias, .ts_type_ref, .ts_qualified_name, .ts_union, .ts_intersection, .ts_array_type, .ts_tuple, .ts_keyword, .ts_type_annotation => {},
             .ts_non_null => try self.gen(node.ts_non_null.expr),
             .ts_as_expr => try self.gen(node.ts_as_expr.expr),
             .ts_satisfies => try self.gen(node.ts_satisfies.expr),
             .ts_instantiation => try self.gen(node.ts_instantiation.expr),
             .ts_type_assert => try self.gen(node.ts_type_assert.expr),
-            .ts_namespace => try self.genNamespaceDecl(node.ts_namespace),
+            .ts_namespace => try self.genNamespaceDecl(node.ts_namespace.*),
             .jsx_element, .jsx_fragment, .jsx_text, .jsx_expr_container => {},
             .jsx_name => |n| try self.w(n.name),
             .jsx_member_expr => |m| {
@@ -860,7 +860,7 @@ pub const Codegen = struct {
 
     fn genForInit(self: *Codegen, id: NodeId) !void {
         const node = self.arena.get(id);
-        if (node.* == .var_decl) try self.genVarDeclNoSemi(node.var_decl) else try self.gen(id);
+        if (node.* == .var_decl) try self.genVarDeclNoSemi(node.var_decl.*) else try self.gen(id);
     }
 
     fn genFor(self: *Codegen, s: ast.ForStmt) !void {
@@ -1171,7 +1171,7 @@ pub const Codegen = struct {
                 if (self.arena.get(d).* == .ts_namespace) {
                     const ns = self.arena.get(d).ts_namespace;
                     const name = self.arena.get(ns.id).ident.name;
-                    try self.genNamespaceDecl(ns);
+                    try self.genNamespaceDecl(ns.*);
                     try self.nl();
                     try self.w("export { ");
                     try self.w(name);

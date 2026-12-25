@@ -89,7 +89,9 @@ pub fn transformJsx(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig,
             },
             .jsx_text => |t| {
                 const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{t.raw});
-                arena.getMut(i).* = .{ .str_lit = .{ .raw = raw, .value = t.raw, .span = t.span } };
+                const sl = try alloc.create(ast.StrLit);
+                sl.* = .{ .raw = raw, .value = t.raw, .span = t.span };
+                arena.getMut(i).* = .{ .str_lit = sl };
             },
             else => {},
         }
@@ -129,7 +131,7 @@ fn buildJsxCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, el:
             try arena.push(.{ .ident = .{ .name = tag_str, .span = el.span } })
     else blk: {
         const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{tag_str});
-        break :blk try arena.push(.{ .str_lit = .{ .raw = raw, .value = tag_str, .span = el.span } });
+        break :blk try arena.pushStrLit(.{ .raw = raw, .value = tag_str, .span = el.span });
     };
 
     const props_node = try buildProps(arena, alloc, el.opening.attrs, el.children, cfg, el.span);
@@ -143,12 +145,12 @@ fn buildJsxCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, el:
         if (extractKeyAttr(arena, el.opening.attrs)) |key_node| {
             try args.append(alloc, .{ .expr = key_node, .spread = false });
         }
-        return arena.push(.{ .call_expr = .{
+        return arena.pushCallExpr(.{
             .callee = callee,
             .args = try args.toOwnedSlice(alloc),
             .optional = false,
             .span = el.span,
-        } });
+        });
     }
 
     var args = std.ArrayListUnmanaged(ast.Argument).empty;
@@ -159,12 +161,12 @@ fn buildJsxCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, el:
     }
 
     const callee = try arena.push(.{ .ident = .{ .name = cfg.factory, .span = el.span } });
-    return arena.push(.{ .call_expr = .{
+    return arena.pushCallExpr(.{
         .callee = callee,
         .args = try args.toOwnedSlice(alloc),
         .optional = false,
         .span = el.span,
-    } });
+    });
 }
 
 fn isValidJsIdent(name: []const u8) bool {
@@ -234,7 +236,7 @@ fn buildProps(
                     try arena.push(.{ .ident = .{ .name = attr_name, .span = n.span } })
                 else blk: {
                     const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{attr_name});
-                    break :blk try arena.push(.{ .str_lit = .{ .raw = raw, .value = attr_name, .span = n.span } });
+                    break :blk try arena.pushStrLit(.{ .raw = raw, .value = attr_name, .span = n.span });
                 };
                 try props.append(alloc, .{ .kv = .{ .key = key, .value = val, .computed = false, .span = n.span } });
             },
@@ -296,12 +298,12 @@ fn buildFragmentCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig
         var args = std.ArrayListUnmanaged(ast.Argument).empty;
         try args.append(alloc, .{ .expr = frag_ref, .spread = false });
         try args.append(alloc, .{ .expr = props_node, .spread = false });
-        return arena.push(.{ .call_expr = .{
+        return arena.pushCallExpr(.{
             .callee = callee,
             .args = try args.toOwnedSlice(alloc),
             .optional = false,
             .span = frag.span,
-        } });
+        });
     }
 
     const callee = try arena.push(.{ .ident = .{ .name = cfg.factory, .span = frag.span } });
@@ -313,12 +315,12 @@ fn buildFragmentCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig
     try args.append(alloc, .{ .expr = null_props, .spread = false });
     for (frag.children) |c| try args.append(alloc, .{ .expr = c, .spread = false });
 
-    return arena.push(.{ .call_expr = .{
+    return arena.pushCallExpr(.{
         .callee = callee,
         .args = try args.toOwnedSlice(alloc),
         .optional = false,
         .span = frag.span,
-    } });
+    });
 }
 
 fn injectJsxRuntimeImport(
@@ -371,7 +373,7 @@ fn injectJsxRuntimeImport(
 
     const source_val = try std.fmt.allocPrint(alloc, "{s}/jsx-runtime", .{cfg.import_source});
     const source_raw = try std.fmt.allocPrint(alloc, "\"{s}/jsx-runtime\"", .{cfg.import_source});
-    const source = try arena.push(.{ .str_lit = .{ .raw = source_raw, .value = source_val, .span = span } });
+    const source = try arena.pushStrLit(.{ .raw = source_raw, .value = source_val, .span = span });
 
     const import_id = try arena.pushImportDecl(.{
         .specifiers = try specifiers.toOwnedSlice(alloc),
@@ -381,7 +383,7 @@ fn injectJsxRuntimeImport(
         .span = span,
     });
 
-    const prog = &arena.getMut(program_id).program;
+    const prog = arena.getMut(program_id).program;
     var insert_at: usize = 0;
     for (prog.body) |stmt_id| {
         switch (arena.get(stmt_id).*) {

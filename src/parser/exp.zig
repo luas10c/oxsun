@@ -214,7 +214,7 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
                 self.advance();
                 const args = try self.parseArguments();
                 const sp = expr_span(self.arena, expr);
-                expr = try self.arena.push(.{ .call_expr = .{ .callee = expr, .args = args, .optional = true, .span = sp } });
+                expr = try self.arena.pushCallExpr(.{ .callee = expr, .args = args, .optional = true, .span = sp });
                 continue;
             }
             if (self.cur.kind == .template_no_sub or self.cur.kind == .template_head) {
@@ -239,7 +239,7 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             self.advance();
             const args = try self.parseArguments();
             const sp = expr_span(self.arena, expr);
-            expr = try self.arena.push(.{ .call_expr = .{ .callee = expr, .args = args, .optional = false, .span = sp } });
+            expr = try self.arena.pushCallExpr(.{ .callee = expr, .args = args, .optional = false, .span = sp });
         } else if (self.cur.kind == .template_no_sub or self.cur.kind == .template_head) {
             const quasi = try self.parseTemplateLiteral();
             const sp = expr_span(self.arena, expr);
@@ -321,7 +321,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
         .string => {
             const raw = self.cur.raw;
             self.advance();
-            return try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = sp0 } });
+            return try self.arena.pushStrLit(.{ .raw = raw, .value = try self.stringValue(raw), .span = sp0 });
         },
         .kw_import => {
             self.advance();
@@ -342,11 +342,11 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                     _ = self.eat(.comma);
                 }
                 try self.expect(.rparen);
-                return try self.arena.push(.{ .import_call = .{
+                return try self.arena.pushImportCall(.{
                     .source = source,
                     .attributes = &.{},
                     .span = sp0,
-                } });
+                });
             }
             if (self.cur.kind == .dot) {
                 self.advance();
@@ -432,7 +432,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 self.advance();
                 args = try self.parseArguments();
             }
-            return try self.arena.push(.{ .new_expr = .{ .callee = callee, .args = args, .span = sp0 } });
+            return try self.arena.pushNewExpr(.{ .callee = callee, .args = args, .span = sp0 });
         },
         .lparen => return self.parseParenExprOrArrow(false, sp0),
         .lbracket => {
@@ -860,7 +860,7 @@ pub fn parsePropKey(self: *Parser) anyerror!@import("ast").NodeId {
         const raw = self.cur.raw;
         const sp = self.cur.span;
         self.advance();
-        return try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = sp } });
+        return try self.arena.pushStrLit(.{ .raw = raw, .value = try self.stringValue(raw), .span = sp });
     }
     if (self.cur.kind == .number) {
         const raw = self.cur.raw;
@@ -890,7 +890,7 @@ pub fn parsePropKey(self: *Parser) anyerror!@import("ast").NodeId {
         }
         try quoted.append(self.alloc, '"');
         const qraw = try quoted.toOwnedSlice(self.alloc);
-        return try self.arena.push(.{ .str_lit = .{ .raw = qraw, .value = try self.stringValue(qraw), .span = sp } });
+        return try self.arena.pushStrLit(.{ .raw = qraw, .value = try self.stringValue(qraw), .span = sp });
     }
     if (self.cur.kind == .template_head) {
         const e = try self.parseTemplateLiteral();
@@ -941,7 +941,7 @@ pub fn parseTemplateLiteral(self: *Parser) anyerror!@import("ast").NodeId {
     } else {
         self.advance();
     }
-    return try self.arena.push(.{ .template_lit = .{ .quasis = try quasis.toOwnedSlice(self.alloc), .exprs = try exprs.toOwnedSlice(self.alloc), .span = sp0 } });
+    return try self.arena.pushTemplateLit(.{ .quasis = try quasis.toOwnedSlice(self.alloc), .exprs = try exprs.toOwnedSlice(self.alloc), .span = sp0 });
 }
 
 pub fn parseArrowBody(self: *Parser) anyerror!@import("ast").NodeId {
