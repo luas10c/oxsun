@@ -440,12 +440,14 @@ fn inlineConstEnumMember(
             .raw = try std.fmt.allocPrint(alloc, "{s} /* {s} */", .{ raw, comment }),
             .span = m.span,
         } },
-        .string => |raw| ast.Node{
-            .str_lit = .{
+        .string => |raw| blk: {
+            const sl = try alloc.create(ast.StrLit);
+            sl.* = .{
                 .raw = try std.fmt.allocPrint(alloc, "{s} /* {s} */", .{ try quoteJsString(alloc, raw), comment }),
                 .value = raw,
                 .span = m.span,
-            },
+            };
+            break :blk ast.Node{ .str_lit = sl };
         },
     };
 }

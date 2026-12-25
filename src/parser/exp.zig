@@ -321,7 +321,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
         .string => {
             const raw = self.cur.raw;
             self.advance();
-            return try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = sp0 } });
+            return try self.arena.pushStrLit(.{ .raw = raw, .value = try self.stringValue(raw), .span = sp0 });
         },
         .kw_import => {
             self.advance();
@@ -860,7 +860,7 @@ pub fn parsePropKey(self: *Parser) anyerror!@import("ast").NodeId {
         const raw = self.cur.raw;
         const sp = self.cur.span;
         self.advance();
-        return try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = sp } });
+        return try self.arena.pushStrLit(.{ .raw = raw, .value = try self.stringValue(raw), .span = sp });
     }
     if (self.cur.kind == .number) {
         const raw = self.cur.raw;
@@ -890,7 +890,7 @@ pub fn parsePropKey(self: *Parser) anyerror!@import("ast").NodeId {
         }
         try quoted.append(self.alloc, '"');
         const qraw = try quoted.toOwnedSlice(self.alloc);
-        return try self.arena.push(.{ .str_lit = .{ .raw = qraw, .value = try self.stringValue(qraw), .span = sp } });
+        return try self.arena.pushStrLit(.{ .raw = qraw, .value = try self.stringValue(qraw), .span = sp });
     }
     if (self.cur.kind == .template_head) {
         const e = try self.parseTemplateLiteral();
@@ -941,7 +941,7 @@ pub fn parseTemplateLiteral(self: *Parser) anyerror!@import("ast").NodeId {
     } else {
         self.advance();
     }
-    return try self.arena.push(.{ .template_lit = .{ .quasis = try quasis.toOwnedSlice(self.alloc), .exprs = try exprs.toOwnedSlice(self.alloc), .span = sp0 } });
+    return try self.arena.pushTemplateLit(.{ .quasis = try quasis.toOwnedSlice(self.alloc), .exprs = try exprs.toOwnedSlice(self.alloc), .span = sp0 });
 }
 
 pub fn parseArrowBody(self: *Parser) anyerror!@import("ast").NodeId {

@@ -89,7 +89,9 @@ pub fn transformJsx(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig,
             },
             .jsx_text => |t| {
                 const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{t.raw});
-                arena.getMut(i).* = .{ .str_lit = .{ .raw = raw, .value = t.raw, .span = t.span } };
+                const sl = try alloc.create(ast.StrLit);
+                sl.* = .{ .raw = raw, .value = t.raw, .span = t.span };
+                arena.getMut(i).* = .{ .str_lit = sl };
             },
             else => {},
         }
@@ -129,7 +131,7 @@ fn buildJsxCall(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, el:
             try arena.push(.{ .ident = .{ .name = tag_str, .span = el.span } })
     else blk: {
         const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{tag_str});
-        break :blk try arena.push(.{ .str_lit = .{ .raw = raw, .value = tag_str, .span = el.span } });
+        break :blk try arena.pushStrLit(.{ .raw = raw, .value = tag_str, .span = el.span });
     };
 
     const props_node = try buildProps(arena, alloc, el.opening.attrs, el.children, cfg, el.span);
@@ -234,7 +236,7 @@ fn buildProps(
                     try arena.push(.{ .ident = .{ .name = attr_name, .span = n.span } })
                 else blk: {
                     const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{attr_name});
-                    break :blk try arena.push(.{ .str_lit = .{ .raw = raw, .value = attr_name, .span = n.span } });
+                    break :blk try arena.pushStrLit(.{ .raw = raw, .value = attr_name, .span = n.span });
                 };
                 try props.append(alloc, .{ .kv = .{ .key = key, .value = val, .computed = false, .span = n.span } });
             },
@@ -371,7 +373,7 @@ fn injectJsxRuntimeImport(
 
     const source_val = try std.fmt.allocPrint(alloc, "{s}/jsx-runtime", .{cfg.import_source});
     const source_raw = try std.fmt.allocPrint(alloc, "\"{s}/jsx-runtime\"", .{cfg.import_source});
-    const source = try arena.push(.{ .str_lit = .{ .raw = source_raw, .value = source_val, .span = span } });
+    const source = try arena.pushStrLit(.{ .raw = source_raw, .value = source_val, .span = span });
 
     const import_id = try arena.pushImportDecl(.{
         .specifiers = try specifiers.toOwnedSlice(alloc),

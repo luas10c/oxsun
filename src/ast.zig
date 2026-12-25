@@ -696,7 +696,7 @@ pub const Node = union(enum) {
     class_decl: *ClassDecl,
     return_stmt: ReturnStmt,
     if_stmt: IfStmt,
-    for_stmt: ForStmt,
+    for_stmt: *ForStmt,
     while_stmt: WhileStmt,
     switch_stmt: SwitchStmt,
     try_stmt: *TryStmt,
@@ -709,7 +709,7 @@ pub const Node = union(enum) {
     export_decl: *ExportDecl,
     ident: Ident,
     num_lit: NumLit,
-    str_lit: StrLit,
+    str_lit: *StrLit,
     bool_lit: BoolLit,
     null_lit: NullLit,
     undefined_ref: UndefinedRef,
@@ -729,7 +729,7 @@ pub const Node = union(enum) {
     class_expr: *ClassExpr,
     object_expr: ObjectExpr,
     array_expr: ArrayExpr,
-    template_lit: TemplateLit,
+    template_lit: *TemplateLit,
     tagged_template: TaggedTemplate,
     spread_elem: SpreadElement,
     yield_expr: YieldExpr,
@@ -881,6 +881,24 @@ pub const Arena = struct {
         const p = try self.alloc.create(TryStmt);
         p.* = v;
         return self.push(.{ .try_stmt = p });
+    }
+
+    pub fn pushForStmt(self: *Arena, v: ForStmt) !NodeId {
+        const p = try self.alloc.create(ForStmt);
+        p.* = v;
+        return self.push(.{ .for_stmt = p });
+    }
+
+    pub fn pushStrLit(self: *Arena, v: StrLit) !NodeId {
+        const p = try self.alloc.create(StrLit);
+        p.* = v;
+        return self.push(.{ .str_lit = p });
+    }
+
+    pub fn pushTemplateLit(self: *Arena, v: TemplateLit) !NodeId {
+        const p = try self.alloc.create(TemplateLit);
+        p.* = v;
+        return self.push(.{ .template_lit = p });
     }
 
     pub fn get(self: *const Arena, id: NodeId) *const Node {

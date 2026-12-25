@@ -166,7 +166,7 @@ fn buildSigRegisterStmt(arena: *ast.Arena, alloc: std.mem.Allocator, comp_name: 
     const callee = try arena.push(.{ .ident = .{ .name = "_s", .span = ZERO_SPAN } });
     const comp_id = try arena.push(.{ .ident = .{ .name = comp_name, .span = ZERO_SPAN } });
     const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{sig});
-    const sig_lit = try arena.push(.{ .str_lit = .{ .raw = raw, .value = sig, .span = ZERO_SPAN } });
+    const sig_lit = try arena.pushStrLit(.{ .raw = raw, .value = sig, .span = ZERO_SPAN });
     const args = try alloc.alloc(ast.Argument, 2);
     args[0] = .{ .expr = comp_id, .spread = false };
     args[1] = .{ .expr = sig_lit, .spread = false };
@@ -182,7 +182,7 @@ fn buildRegStmt(arena: *ast.Arena, alloc: std.mem.Allocator, comp_name: []const 
     else
         comp_name;
     const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{label});
-    const label_lit = try arena.push(.{ .str_lit = .{ .raw = raw, .value = label, .span = ZERO_SPAN } });
+    const label_lit = try arena.pushStrLit(.{ .raw = raw, .value = label, .span = ZERO_SPAN });
     const args = try alloc.alloc(ast.Argument, 2);
     args[0] = .{ .expr = comp_id, .spread = false };
     args[1] = .{ .expr = label_lit, .spread = false };

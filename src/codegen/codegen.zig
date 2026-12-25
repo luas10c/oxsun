@@ -213,7 +213,7 @@ pub const Codegen = struct {
             .class_decl => |c| if (!c.is_declare) try self.genClassDecl(c),
             .return_stmt => try self.genReturn(node.return_stmt),
             .if_stmt => try self.genIf(node.if_stmt),
-            .for_stmt => try self.genFor(node.for_stmt),
+            .for_stmt => try self.genFor(node.for_stmt.*),
             .while_stmt => try self.genWhile(node.while_stmt),
             .switch_stmt => try self.genSwitch(node.switch_stmt),
             .try_stmt => try self.genTry(node.try_stmt.*),
@@ -253,11 +253,11 @@ pub const Codegen = struct {
             .class_expr => try self.genClassExpr(node.class_expr),
             .object_expr => try self.genObject(node.object_expr),
             .array_expr => try self.genArray(node.array_expr),
-            .template_lit => try self.genTemplate(node.template_lit),
+            .template_lit => try self.genTemplate(node.template_lit.*),
             .tagged_template => {
                 try self.gen(node.tagged_template.tag);
                 if (node.tagged_template.optional) try self.w("?.");
-                try self.genTemplate(self.arena.get(node.tagged_template.quasi).template_lit);
+                try self.genTemplate(self.arena.get(node.tagged_template.quasi).template_lit.*);
             },
             .spread_elem => {
                 try self.w("...");

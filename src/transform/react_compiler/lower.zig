@@ -816,11 +816,11 @@ fn ensureReactUseImport(arena: *ast.Arena, alloc: std.mem.Allocator, program_id:
         .is_type_only = false,
         .span = ZERO_SPAN,
     };
-    const source = try arena.push(.{ .str_lit = .{
+    const source = try arena.pushStrLit(.{
         .raw = "\"react\"",
         .value = "react",
         .span = ZERO_SPAN,
-    } });
+    });
     const imp = try arena.pushImportDecl(.{
         .specifiers = specs,
         .source = source,
@@ -1004,11 +1004,11 @@ fn makeMemoSentinel(arena: *ast.Arena, alloc: std.mem.Allocator, span: ast.Span)
         .optional = false,
         .span = span,
     } });
-    const arg = try arena.push(.{ .str_lit = .{
+    const arg = try arena.pushStrLit(.{
         .raw = "\"react.memo_cache_sentinel\"",
         .value = "react.memo_cache_sentinel",
         .span = span,
-    } });
+    });
     const args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = arg, .spread = false };
     return arena.push(.{ .call_expr = .{
@@ -1051,11 +1051,11 @@ fn injectCompilerRuntimeImport(arena: *ast.Arena, alloc: std.mem.Allocator, prog
         .is_type_only = false,
         .span = ZERO_SPAN,
     };
-    const source = try arena.push(.{ .str_lit = .{
+    const source = try arena.pushStrLit(.{
         .raw = "\"react/compiler-runtime\"",
         .value = "react/compiler-runtime",
         .span = ZERO_SPAN,
-    } });
+    });
     const imp = try arena.pushImportDecl(.{
         .specifiers = specs,
         .source = source,

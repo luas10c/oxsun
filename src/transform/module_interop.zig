@@ -219,7 +219,7 @@ fn isCommentStmt(arena: *ast.Arena, stmt_id: NodeId) bool {
 fn buildUseStrictStmt(arena: *ast.Arena) !NodeId {
     const zs = Span{ .start = 0, .end = 0};
     return arena.push(.{ .expr_stmt = .{
-        .expr = try arena.push(.{ .str_lit = .{ .raw = "\"use strict\"", .value = "use strict", .span = zs } }),
+        .expr = try arena.pushStrLit(.{ .raw = "\"use strict\"", .value = "use strict", .span = zs }),
         .span = zs,
     } });
 }
@@ -229,7 +229,7 @@ fn buildEsModuleMark(arena: *ast.Arena, alloc: std.mem.Allocator, span: Span) !N
     const def = try arena.push(.{ .ident = .{ .name = "defineProperty", .span = span } });
     const callee = try arena.push(.{ .member_expr = .{ .object = obj, .prop = def, .computed = false, .optional = false, .span = span } });
     const exports_arg = try arena.push(.{ .ident = .{ .name = "exports", .span = span } });
-    const key_arg = try arena.push(.{ .str_lit = .{ .raw = "\"__esModule\"", .value = "__esModule", .span = span } });
+    const key_arg = try arena.pushStrLit(.{ .raw = "\"__esModule\"", .value = "__esModule", .span = span });
     const val_key = try arena.push(.{ .ident = .{ .name = "value", .span = span } });
     const val_val = try arena.push(.{ .bool_lit = .{ .value = true, .span = span } });
     const opts_arg = try arena.push(.{ .object_expr = .{
@@ -589,7 +589,7 @@ fn rewriteNodeInteropExport(
 fn buildNodeInteropHelpers(arena: *ast.Arena, alloc: std.mem.Allocator, span: Span, include_star_helper: bool) ![]NodeId {
     const create_require_imported = try arena.push(.{ .ident = .{ .name = "createRequire", .span = span } });
     const create_require_local = try arena.push(.{ .ident = .{ .name = "createRequire", .span = span } });
-    const module_source = try arena.push(.{ .str_lit = .{ .raw = "\"node:module\"", .value = "node:module", .span = span } });
+    const module_source = try arena.pushStrLit(.{ .raw = "\"node:module\"", .value = "node:module", .span = span });
 
     var import_specs = try alloc.alloc(ast.ImportSpecifier, 1);
     import_specs[0] = .{

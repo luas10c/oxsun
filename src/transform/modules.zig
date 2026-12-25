@@ -150,11 +150,11 @@ fn transformExport(arena: *ast.Arena, alloc: std.mem.Allocator, exp: ast.ExportD
 
 fn buildRequire(arena: *ast.Arena, alloc: std.mem.Allocator, raw_source: []const u8, span: Span) !NodeId {
     const req = try arena.push(.{ .ident = .{ .name = "require", .span = span } });
-    const src = try arena.push(.{ .str_lit = .{
+    const src = try arena.pushStrLit(.{
         .raw = raw_source,
         .value = if (raw_source.len >= 2) raw_source[1 .. raw_source.len - 1] else raw_source,
         .span = span,
-    } });
+    });
     var args = try alloc.alloc(ast.Argument, 1);
     args[0] = .{ .expr = src, .spread = false };
     return arena.push(.{ .call_expr = .{ .callee = req, .args = args, .optional = false, .span = span } });

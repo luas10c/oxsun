@@ -490,7 +490,7 @@ fn s3StrLit(arena: *ast.Arena, alloc: std.mem.Allocator, text: []const u8) !Node
         try raw.append(alloc, c);
     }
     try raw.append(alloc, '"');
-    return arena.push(.{ .str_lit = .{ .raw = try raw.toOwnedSlice(alloc), .value = text, .span = ZERO_SPAN } });
+    return arena.pushStrLit(.{ .raw = try raw.toOwnedSlice(alloc), .value = text, .span = ZERO_SPAN });
 }
 
 fn s3Null(arena: *ast.Arena) !NodeId {
@@ -1910,7 +1910,7 @@ fn emitMemberDecorateStmts(
         else blk: {
             const key_name = getKeyName(arena, info.key_id) orelse continue;
             const key_raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{key_name});
-            break :blk try arena.push(.{ .str_lit = .{ .raw = key_raw, .value = key_name, .span = ZERO_SPAN } });
+            break :blk try arena.pushStrLit(.{ .raw = key_raw, .value = key_name, .span = ZERO_SPAN });
         };
 
         const desc_id = switch (info.kind) {
@@ -2051,7 +2051,7 @@ fn getKeyName(arena: *const ast.Arena, key_id: NodeId) ?[]const u8 {
 fn buildMetadataCall(arena: *ast.Arena, alloc: std.mem.Allocator, key: []const u8, info: anytype) !NodeId {
     const meta_ident = try arena.push(.{ .ident = .{ .name = "__metadata", .span = ZERO_SPAN } });
     const key_raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{key});
-    const key_node = try arena.push(.{ .str_lit = .{ .raw = key_raw, .value = key, .span = ZERO_SPAN } });
+    const key_node = try arena.pushStrLit(.{ .raw = key_raw, .value = key, .span = ZERO_SPAN });
     const val_node = if (info.return_type) |ty|
         try mapTypeToRuntimeExpr(arena, alloc, ty)
     else
@@ -2114,7 +2114,7 @@ fn buildConstructorParamTypesMetadata(arena: *ast.Arena, alloc: std.mem.Allocato
 fn buildMetadataCallExpr(arena: *ast.Arena, alloc: std.mem.Allocator, key: []const u8, value_expr: NodeId) !NodeId {
     const meta_ident = try arena.push(.{ .ident = .{ .name = "__metadata", .span = ZERO_SPAN } });
     const key_raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{key});
-    const key_node = try arena.push(.{ .str_lit = .{ .raw = key_raw, .value = key, .span = ZERO_SPAN } });
+    const key_node = try arena.pushStrLit(.{ .raw = key_raw, .value = key, .span = ZERO_SPAN });
     const args = try alloc.alloc(ast.Argument, 2);
     args[0] = .{ .expr = key_node, .spread = false };
     args[1] = .{ .expr = value_expr, .spread = false };
@@ -2142,7 +2142,7 @@ fn buildTypeRefRuntimeExpr(arena: *ast.Arena, alloc: std.mem.Allocator, name_id:
     if (std.mem.eql(u8, name, "Promise")) return arena.push(.{ .ident = .{ .name = "Promise", .span = ZERO_SPAN } });
     const runtime_expr = try qualifiedNameToRuntimeExpr(arena, alloc, name_id);
     const typeof_expr = try arena.push(.{ .unary_expr = .{ .op = .typeof, .prefix = true, .argument = root_id, .span = ZERO_SPAN } });
-    const undefined_str = try arena.push(.{ .str_lit = .{ .raw = "\"undefined\"", .value = "undefined", .span = ZERO_SPAN } });
+    const undefined_str = try arena.pushStrLit(.{ .raw = "\"undefined\"", .value = "undefined", .span = ZERO_SPAN });
     const cond = try arena.push(.{ .binary_expr = .{ .op = .eq3, .left = typeof_expr, .right = undefined_str, .span = ZERO_SPAN } });
     const object_ident = try arena.push(.{ .ident = .{ .name = "Object", .span = ZERO_SPAN } });
     return arena.push(.{ .cond_expr = .{ .cond = cond, .consequent = object_ident, .alternate = runtime_expr, .span = ZERO_SPAN } });

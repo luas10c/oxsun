@@ -391,7 +391,7 @@ pub fn makeJsxRuntimeImport(self: *Parser) anyerror!@import("ast").NodeId {
     const suffix: []const u8 = if (self.opts.jsx_dev) "/jsx-dev-runtime" else "/jsx-runtime";
     const source_text = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ base, suffix });
     const quoted = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{source_text});
-    const source_node = try self.arena.push(.{ .str_lit = .{ .raw = quoted, .value = source_text, .span = zero_sp } });
+    const source_node = try self.arena.pushStrLit(.{ .raw = quoted, .value = source_text, .span = zero_sp });
 
     var specs = std.ArrayListUnmanaged(@import("ast").ImportSpecifier).empty;
     const wanted = [_]struct { imported: []const u8, local: []const u8, needed: bool }{
@@ -459,7 +459,7 @@ pub fn jsxDottedExprToNode(self: *Parser, name: []const u8, span: @import("ast")
 
 pub fn jsxNameToNode(self: *Parser, name: []const u8, span: @import("ast").Span) anyerror!@import("ast").NodeId {
     if (name.len == 0) {
-        return self.arena.push(.{ .str_lit = .{ .raw = "\"\"", .value = "", .span = span } });
+        return self.arena.pushStrLit(.{ .raw = "\"\"", .value = "", .span = span });
     }
     const has_colon = std.mem.indexOfScalar(u8, name, ':') != null;
     const is_intrinsic = name[0] >= 'a' and name[0] <= 'z' and std.mem.indexOfScalar(u8, name, '.') == null;
@@ -468,7 +468,7 @@ pub fn jsxNameToNode(self: *Parser, name: []const u8, span: @import("ast").Span)
         raw[0] = '"';
         @memcpy(raw[1 .. 1 + name.len], name);
         raw[1 + name.len] = '"';
-        return self.arena.push(.{ .str_lit = .{ .raw = raw, .value = name, .span = span } });
+        return self.arena.pushStrLit(.{ .raw = raw, .value = name, .span = span });
     }
     return self.jsxDottedExprToNode(name, span);
 }
@@ -563,7 +563,7 @@ pub fn jsxBuildCallNode(
             const static_arg = try self.arena.push(.{ .bool_lit = .{ .value = is_static_children, .span = span } });
             const fn_escaped = try escapeString(self.alloc, self.filename);
             const fn_raw = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{fn_escaped});
-            const fn_val = try self.arena.push(.{ .str_lit = .{ .raw = fn_raw, .value = self.filename, .span = span } });
+            const fn_val = try self.arena.pushStrLit(.{ .raw = fn_raw, .value = self.filename, .span = span });
             const lc = lexer_mod.token.lineColAt(self.lx.src, span.start);
             const line_raw = try std.fmt.allocPrint(self.alloc, "{d}", .{lc.line});
             const line_val = try self.arena.push(.{ .num_lit = .{ .raw = line_raw, .span = span } });
@@ -719,7 +719,7 @@ pub fn jsxParseAttrsNodes(
             try self.arena.push(.{ .ident = .{ .name = name, .span = span } })
         else blk: {
             const raw_key = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{name});
-            break :blk try self.arena.push(.{ .str_lit = .{ .raw = raw_key, .value = name, .span = span } });
+            break :blk try self.arena.pushStrLit(.{ .raw = raw_key, .value = name, .span = span });
         };
         skipWs(src, i);
         if (i.* < src.len and src[i.*] == '=') {
@@ -735,7 +735,7 @@ pub fn jsxParseAttrsNodes(
                 if (i.* < src.len) i.* += 1;
                 const escaped = try escapeString(self.alloc, vraw);
                 const raw_lit = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{escaped});
-                val_node = try self.arena.push(.{ .str_lit = .{ .raw = raw_lit, .value = vraw, .span = span } });
+                val_node = try self.arena.pushStrLit(.{ .raw = raw_lit, .value = vraw, .span = span });
             } else if (i.* < src.len and src[i.*] == '{') {
                 i.* += 1;
                 const expr_src = scanBraceExpr(src, i);
@@ -790,7 +790,7 @@ pub fn jsxParseChildrenNodes(self: *Parser, src: []const u8, i: *usize, span: @i
             if (trimmed.len > 0) {
                 const escaped = try escapeString(self.alloc, trimmed);
                 const raw_lit = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{escaped});
-                const lit = try self.arena.push(.{ .str_lit = .{ .raw = raw_lit, .value = trimmed, .span = span } });
+                const lit = try self.arena.pushStrLit(.{ .raw = raw_lit, .value = trimmed, .span = span });
                 try children.append(self.alloc, lit);
             }
         }

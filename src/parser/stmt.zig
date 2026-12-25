@@ -172,9 +172,9 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
                 const raw = self.cur.raw;
                 const sp2 = self.cur.span;
                 self.advance();
-                source_node = try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = sp2 } });
+                source_node = try self.arena.pushStrLit(.{ .raw = raw, .value = try self.stringValue(raw), .span = sp2 });
             } else {
-                source_node = try self.arena.push(.{ .str_lit = .{ .raw = "\"\"", .value = "", .span = self.cur.span } });
+                source_node = try self.arena.pushStrLit(.{ .raw = "\"\"", .value = "", .span = self.cur.span });
             }
             self.saw_module_specifier = true;
             const import_attributes = try self.parseImportAttributes();
@@ -226,7 +226,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
                     const raw = self.cur.raw;
                     const ssp = self.cur.span;
                     self.advance();
-                    source = try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = ssp } });
+                    source = try self.arena.pushStrLit(.{ .raw = raw, .value = try self.stringValue(raw), .span = ssp });
                 }
             }
             if (source != null) self.saw_module_specifier = true;
@@ -654,10 +654,10 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
         const raw = self.cur.raw;
         const sp = self.cur.span;
         self.advance();
-        source_node = try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = sp } });
+        source_node = try self.arena.pushStrLit(.{ .raw = raw, .value = try self.stringValue(raw), .span = sp });
     } else {
         const sp = self.cur.span;
-        source_node = try self.arena.push(.{ .str_lit = .{ .raw = "\"\"", .value = "", .span = sp } });
+        source_node = try self.arena.pushStrLit(.{ .raw = "\"\"", .value = "", .span = sp });
     }
 
     const import_attributes = try self.parseImportAttributes();
@@ -830,7 +830,7 @@ pub fn parseForStmt(self: *Parser) anyerror!@import("ast").NodeId {
     try self.expect(.rparen);
     const body = try self.parseStatement();
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
-    return try self.arena.push(.{ .for_stmt = .{ .kind = kind, .is_await = is_await, .init = init_node, .cond = cond, .update = update, .body = body, .span = sp } });
+    return try self.arena.pushForStmt(.{ .kind = kind, .is_await = is_await, .init = init_node, .cond = cond, .update = update, .body = body, .span = sp });
 }
 pub fn parseWhileStmt(self: *Parser) anyerror!@import("ast").NodeId {
     const start_pos = self.cur.span.start;

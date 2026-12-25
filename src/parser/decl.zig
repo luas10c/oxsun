@@ -677,11 +677,11 @@ pub fn parseEnumDeclStmt(self: *Parser, is_const: bool) anyerror!@import("ast").
                     const raw = self.cur.raw;
                     const sp = self.cur.span;
                     self.advance();
-                    break :blk try self.arena.push(.{ .str_lit = .{
+                    break :blk try self.arena.pushStrLit(.{
                         .raw = raw,
                         .value = try self.stringValue(raw),
                         .span = sp,
-                    } });
+                    });
                 },
                 .number => blk: {
                     const raw = self.cur.raw;
@@ -717,7 +717,7 @@ pub fn parseNamespaceDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
             const raw = self.cur.raw;
             const sp = self.cur.span;
             self.advance();
-            id = try self.arena.push(.{ .str_lit = .{ .raw = raw, .value = try self.stringValue(raw), .span = sp } });
+            id = try self.arena.pushStrLit(.{ .raw = raw, .value = try self.stringValue(raw), .span = sp });
         }
     }
     if (id) |first_id| {

@@ -158,7 +158,7 @@ fn foldExpr(arena: *ast.Arena, alloc: std.mem.Allocator, id: NodeId) anyerror!No
                 const rv = arena.get(right).str_lit.value;
                 const joined = try std.fmt.allocPrint(alloc, "{s}{s}", .{ lv, rv });
                 const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{joined});
-                return arena.push(.{ .str_lit = .{ .raw = raw, .value = joined, .span = span } });
+                return arena.pushStrLit(.{ .raw = raw, .value = joined, .span = span });
             }
             if (parseSimpleNum(arena, left)) |ln| {
                 if (parseSimpleNum(arena, right)) |rn| {
