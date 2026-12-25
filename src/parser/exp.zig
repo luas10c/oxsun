@@ -663,6 +663,20 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
                 if (pnode == .ident and std.mem.eql(u8, pnode.ident.name, "await")) {
                     return self.reportError(pnode.ident.span, "Cannot use 'await' as an identifier in an async context");
                 }
+                if (defaults[i]) |def_id| {
+                    const dnode = self.arena.get(def_id).*;
+                    if (dnode == .ident and std.mem.eql(u8, dnode.ident.name, "await")) {
+                        return self.reportError(dnode.ident.span, "Cannot use 'await' as an identifier in an async context");
+                    }
+                    if (dnode == .arrow_fn) {
+                        for (dnode.arrow_fn.params) |ap| {
+                            const apn = self.arena.get(ap).*;
+                            if (apn == .ident and std.mem.eql(u8, apn.ident.name, "await")) {
+                                return self.reportError(apn.ident.span, "Cannot use 'await' as an identifier in an async context");
+                            }
+                        }
+                    }
+                }
             }
         }
         const saved_await_ctx = self.enterFunctionCtx(is_async, false);

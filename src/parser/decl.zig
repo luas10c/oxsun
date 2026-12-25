@@ -576,6 +576,12 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
             if (is_async and (explicit_kind == .getter or explicit_kind == .setter)) {
                 return self.reportError(self.arena.get(key).span(), "'async' modifier cannot be used here.");
             }
+            if (is_abstract and is_constructor) {
+                return self.reportError(self.arena.get(key).span(), "'abstract' modifier can only appear on a class, method, or property declaration.");
+            }
+            if (is_abstract and accessibility == .private) {
+                return self.reportError(self.arena.get(key).span(), "'private' modifier cannot be used with 'abstract' modifier.");
+            }
             self.advance();
             const saved_await_ctx = self.enterFunctionCtx(is_async, is_generator);
             errdefer self.restoreFunctionCtx(saved_await_ctx);
@@ -587,6 +593,13 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
                 return_type = try self.parseTsType();
             }
             if (self.cur.kind == .lbrace) {
+                if (is_abstract) {
+                    const msg = if (explicit_kind == .getter or explicit_kind == .setter)
+                        "Accessor cannot have an implementation because it is marked abstract."
+                    else
+                        "Method cannot have an implementation because it is marked abstract.";
+                    return self.reportError(self.arena.get(key).span(), msg);
+                }
                 const body = try self.parseBlock();
                 value = try self.pushFnExpr(.{
                     .id = null,
