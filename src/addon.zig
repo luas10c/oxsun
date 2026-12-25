@@ -336,13 +336,15 @@ fn parseArgs(env: napi_env, info: c.napi_callback_info, alloc: std.mem.Allocator
     };
 }
 
+threadlocal var tl_arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+
 fn transformCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) napi_value {
     const alloc = std.heap.c_allocator;
 
     const args = parseArgs(env, info, alloc) catch |err| return throwError(env, argsErrorMessage(err));
     defer args.deinit(alloc);
 
-    const result = core.compiler.compile(args.source.bytes, args.filename.bytes, args.cfg, getIo(), alloc) catch |err| {
+    const result = core.compiler.compileWithArena(args.source.bytes, args.filename.bytes, args.cfg, getIo(), alloc, &tl_arena) catch |err| {
         const msg = std.fmt.allocPrint(alloc, "transform failed: {s}", .{@errorName(err)}) catch {
             return throwError(env, "transform failed");
         };
@@ -385,7 +387,7 @@ fn asyncExecute(env: napi_env, data: ?*anyopaque) callconv(.c) void {
     _ = env;
     const box: *AsyncBox = @ptrCast(@alignCast(data.?));
     const alloc = std.heap.c_allocator;
-    box.result = core.compiler.compile(box.source, box.filename, box.cfg, getIo(), alloc) catch |err| blk: {
+    box.result = core.compiler.compileWithArena(box.source, box.filename, box.cfg, getIo(), alloc, &tl_arena) catch |err| blk: {
         box.err_msg = std.fmt.allocPrint(alloc, "transform failed: {s}", .{@errorName(err)}) catch
             (alloc.dupe(u8, "transform failed") catch null);
         break :blk null;

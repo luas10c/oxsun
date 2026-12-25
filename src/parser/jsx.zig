@@ -479,6 +479,16 @@ pub fn jsxFragmentExpr(self: *Parser) []const u8 {
 
 
 pub fn jsxParseEmbeddedExpr(self: *Parser, expr_src: []const u8, fallback_span: @import("ast").Span) anyerror!?@import("ast").NodeId {
+    const trimmed = std.mem.trim(u8, expr_src, " \t\n\r");
+    if (trimmed.len == 0) return null;
+    if (isValidIdent(trimmed)) {
+        if (std.mem.eql(u8, trimmed, "true")) return try self.arena.push(.{ .bool_lit = .{ .value = true, .span = fallback_span } });
+        if (std.mem.eql(u8, trimmed, "false")) return try self.arena.push(.{ .bool_lit = .{ .value = false, .span = fallback_span } });
+        if (std.mem.eql(u8, trimmed, "null")) return try self.arena.push(.{ .null_lit = .{ .span = fallback_span } });
+        if (!std.mem.eql(u8, trimmed, "this") and !std.mem.eql(u8, trimmed, "await") and !std.mem.eql(u8, trimmed, "yield")) {
+            return try self.arena.push(.{ .ident = .{ .name = trimmed, .span = fallback_span } });
+        }
+    }
     var sub_diags = diagnostics.DiagnosticList{};
     var sub = Parser.init(expr_src, self.filename, self.arena, self.alloc, &sub_diags, self.opts);
     sub.expr_depth = self.expr_depth + 1;

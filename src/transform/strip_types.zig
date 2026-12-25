@@ -204,6 +204,15 @@ fn collectConstEnums(
     const_enums: *std.StringHashMapUnmanaged(ConstEnumInfo),
     exported: *std.AutoHashMapUnmanaged(u32, void),
 ) !void {
+    var has_const_enum = false;
+    for (arena.nodes.items) |node| {
+        if (node == .ts_enum and node.ts_enum.is_const) {
+            has_const_enum = true;
+            break;
+        }
+    }
+    if (!has_const_enum) return;
+
     for (arena.nodes.items) |node| {
         switch (node) {
             .export_decl => |exp| switch (exp.kind) {

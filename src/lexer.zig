@@ -28,8 +28,6 @@ pub const Lexer = struct {
     template_stack: [64]u8 = @splat(0),
     template_depth: u8 = 0,
     brace_depth: u8 = 0,
-    pending_comments: [32]Comment = undefined,
-    pending_comments_len: u8 = 0,
 
     pub fn init(src: []const u8) Lexer {
         var start_pos: u32 = 0;
@@ -72,9 +70,8 @@ pub const Lexer = struct {
     }
 
     pub fn takePendingComments(self: *Lexer) []const Comment {
-        const comments = self.pending_comments[0..self.pending_comments_len];
-        self.pending_comments_len = 0;
-        return comments;
+        _ = self;
+        return &.{};
     }
 
     fn col(self: *const Lexer) u32 {
@@ -195,15 +192,6 @@ pub const Lexer = struct {
         }
         self.pos += @as(u32, @intCast(end_rel)) + 2;
         return true;
-    }
-
-    fn pushPendingComment(self: *Lexer, start: u32, start_line: u32, start_col: u32) void {
-        if (self.pending_comments_len >= self.pending_comments.len) return;
-        self.pending_comments[self.pending_comments_len] = .{
-            .raw = self.src[start..self.pos],
-            .span = self.spanFrom(start, start_line, start_col),
-        };
-        self.pending_comments_len += 1;
     }
 
     fn readString(self: *Lexer, quote: u8) Token {
@@ -622,11 +610,7 @@ pub const Lexer = struct {
             }
 
             if (self.cur() == '/' and self.peek1() == '/') {
-                const start = self.pos;
-                const sl = self.line;
-                const sc = self.col();
                 self.skipLineComment();
-                self.pushPendingComment(start, sl, sc);
                 continue;
             }
             if (self.cur() == '/' and self.peek1() == '*') {
@@ -638,7 +622,6 @@ pub const Lexer = struct {
                     self.pos = start + 2;
                     return .{ .kind = .invalid, .span = self.spanFrom(start, sl, sc), .raw = self.src[start..self.pos] };
                 }
-                self.pushPendingComment(start, sl, sc);
                 continue;
             }
 

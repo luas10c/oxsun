@@ -22,10 +22,17 @@ pub const JsxNames = struct {
 
 pub fn transformJsx(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig, program_id: NodeId) !void {
     var has_jsx = false;
+    var has_jsx_name = false;
+    var has_jsxs_name = false;
+    var has_frag_name = false;
     for (arena.nodes.items) |node| switch (node) {
         .jsx_element, .jsx_fragment, .jsx_expr_container, .jsx_text => {
             has_jsx = true;
-            break;
+        },
+        .ident => |id| {
+            if (id.name.len == 4 and std.mem.eql(u8, id.name, "_jsx")) has_jsx_name = true;
+            if (id.name.len == 5 and std.mem.eql(u8, id.name, "_jsxs")) has_jsxs_name = true;
+            if (id.name.len == 9 and std.mem.eql(u8, id.name, "_fragment")) has_frag_name = true;
         },
         else => {},
     };
@@ -35,20 +42,21 @@ pub fn transformJsx(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig,
     var needs_jsxs = false;
     var needs_fragment = false;
 
-    var used = std.StringHashMapUnmanaged(void).empty;
-    defer used.deinit(alloc);
-    for (arena.nodes.items) |node| switch (node) {
-        .ident => |id| try used.put(alloc, id.name, {}),
-        else => {},
-    };
-
     var names = JsxNames{};
-    names.jsx = try makeUniqueName(alloc, "_jsx", &used);
-    names.jsxs = try makeUniqueName(alloc, "_jsxs", &used);
-    names.fragment = try makeUniqueName(alloc, "_fragment", &used);
-    try used.put(alloc, names.jsx, {});
-    try used.put(alloc, names.jsxs, {});
-    try used.put(alloc, names.fragment, {});
+    if (has_jsx_name or has_jsxs_name or has_frag_name) {
+        var used = std.StringHashMapUnmanaged(void).empty;
+        defer used.deinit(alloc);
+        for (arena.nodes.items) |node| switch (node) {
+            .ident => |id| try used.put(alloc, id.name, {}),
+            else => {},
+        };
+        names.jsx = try makeUniqueName(alloc, "_jsx", &used);
+        try used.put(alloc, names.jsx, {});
+        names.jsxs = try makeUniqueName(alloc, "_jsxs", &used);
+        try used.put(alloc, names.jsxs, {});
+        names.fragment = try makeUniqueName(alloc, "_fragment", &used);
+        try used.put(alloc, names.fragment, {});
+    }
 
     var i: u32 = 0;
     while (i < arena.nodes.items.len) : (i += 1) {
