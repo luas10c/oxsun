@@ -190,17 +190,12 @@ pub fn build(b: *std.Build) void {
         addon_module.linkSystemLibrary("node", .{});
         std.debug.print("Windows: using node.lib from {s}\n", .{win_lib_path});
     }
+    var msvc_lib_opt: ?[]const u8 = null;
+    var msvc_llvm_arch: ?[]const u8 = null;
+    var msvc_libc_file: ?std.Build.LazyPath = null;
     if (target.result.os.tag == .windows and target.result.abi == .msvc) {
         const msvc_lib = b.option([]const u8, "msvc_lib", "xwin splat root with crt/ and sdk/ trees") orelse ".cache/msvc-splat";
         const llvm_arch = msvcSplatArchDir(target.result.cpu.arch);
-        addon_module.addIncludePath(.{ .cwd_relative = ".cache/msvc-fixed/include" });
-        for ([_][]const u8{ "crt/include", "sdk/include/shared", "sdk/include/um", "sdk/include/ucrt" }) |inc| {
-            addon_module.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ msvc_lib, inc }) });
-        }
-        for ([_][]const u8{ "crt/lib", "sdk/lib/um", "sdk/lib/ucrt" }) |lib| {
-            addon_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ msvc_lib, lib, llvm_arch }) });
-        }
-
         const libc_file_contents = b.fmt(
             \\include_dir={s}/crt/include
             \\sys_include_dir={s}/sdk/include/ucrt
@@ -210,8 +205,18 @@ pub fn build(b: *std.Build) void {
             \\gcc_dir=
             \\
         , .{ msvc_lib, msvc_lib, msvc_lib, llvm_arch, msvc_lib, llvm_arch, msvc_lib, llvm_arch });
-        const libc_file = wf.add("msvc-libc.txt", libc_file_contents);
-        addon.setLibCFile(libc_file);
+        msvc_lib_opt = msvc_lib;
+        msvc_llvm_arch = llvm_arch;
+        msvc_libc_file = wf.add("msvc-libc.txt", libc_file_contents);
+
+        addon_module.addIncludePath(.{ .cwd_relative = ".cache/msvc-fixed/include" });
+        for ([_][]const u8{ "crt/include", "sdk/include/shared", "sdk/include/um", "sdk/include/ucrt" }) |inc| {
+            addon_module.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ msvc_lib, inc }) });
+        }
+        for ([_][]const u8{ "crt/lib", "sdk/lib/um", "sdk/lib/ucrt" }) |lib| {
+            addon_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ msvc_lib, lib, llvm_arch }) });
+        }
+        addon.setLibCFile(msvc_libc_file.?);
     }
     if (target.result.os.tag == .macos) {
         addon.linker_allow_shlib_undefined = true;
@@ -246,6 +251,17 @@ pub fn build(b: *std.Build) void {
         const win_lib_path = if (std.mem.endsWith(u8, node_libs_root, win_arch_dir)) node_libs_root else b.pathJoin(&.{ node_libs_root, win_arch_dir });
         parser_addon_module.addLibraryPath(.{ .cwd_relative = win_lib_path });
         parser_addon_module.linkSystemLibrary("node", .{});
+    }
+    if (msvc_lib_opt) |msvc_lib| {
+        const llvm_arch = msvc_llvm_arch.?;
+        parser_addon_module.addIncludePath(.{ .cwd_relative = ".cache/msvc-fixed/include" });
+        for ([_][]const u8{ "crt/include", "sdk/include/shared", "sdk/include/um", "sdk/include/ucrt" }) |inc| {
+            parser_addon_module.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ msvc_lib, inc }) });
+        }
+        for ([_][]const u8{ "crt/lib", "sdk/lib/um", "sdk/lib/ucrt" }) |lib| {
+            parser_addon_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ msvc_lib, lib, llvm_arch }) });
+        }
+        parser_addon.setLibCFile(msvc_libc_file.?);
     }
     if (target.result.os.tag == .macos) {
         parser_addon.linker_allow_shlib_undefined = true;
