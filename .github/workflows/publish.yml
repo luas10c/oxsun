@@ -39,7 +39,7 @@ jobs:
           version: 0.17.1
 
       - name: Install dependencies
-        run: npm ci --omit=optional
+        run: npm ci
 
       - name: Fetch Node.js headers and Windows import libraries
         run: ./fetch_node_libs.sh
