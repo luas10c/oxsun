@@ -17,7 +17,7 @@ for arg in "$@"; do
             ;;
         --clean)
             echo "🧹 Removing built platform binaries..."
-            rm -f "$ROOT_DIR"/packages/transform-*/transform-*.node
+            rm -f "$ROOT_DIR"/packages/transform-*/transform-*.node "$ROOT_DIR"/packages/parser-*/parser-*.node
             exit 0
             ;;
         all|linux|darwin|windows|transform-*)
@@ -129,7 +129,10 @@ while IFS='|' read -r triple ztarget libdir; do
 
     pkgdir="$ROOT_DIR/packages/$triple"
     out="$pkgdir/$triple.node"
-    if [ "$FORCE" = false ] && [ -s "$out" ]; then
+    parser_triple="${triple/#transform-/parser-}"
+    parser_pkgdir="$ROOT_DIR/packages/$parser_triple"
+    parser_out="$parser_pkgdir/$parser_triple.node"
+    if [ "$FORCE" = false ] && [ -s "$out" ] && [ -s "$parser_out" ]; then
         echo "⚡ $triple already built. Use --force to rebuild."
         skipped=$((skipped + 1))
         continue
@@ -150,8 +153,13 @@ while IFS='|' read -r triple ztarget libdir; do
         if [ -f "$pkgdir/transform.node" ]; then
             mv -f "$pkgdir/transform.node" "$out"
         fi
-        if [ -s "$out" ]; then
+        if [ -f "$pkgdir/parser.node" ]; then
+            mkdir -p "$parser_pkgdir"
+            mv -f "$pkgdir/parser.node" "$parser_out"
+        fi
+        if [ -s "$out" ] && [ -s "$parser_out" ]; then
             echo "✅ $triple -> $out"
+            echo "✅ $parser_triple -> $parser_out"
             built=$((built + 1))
         else
             echo "❌ $triple: output missing after build."

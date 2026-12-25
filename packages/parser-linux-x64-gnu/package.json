@@ -1,0 +1,27 @@
+{
+  "name": "@dyndot/parser-linux-x64-gnu",
+  "version": "0.1.0",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "files": [
+    "parser-linux-x64-gnu.node"
+  ],
+  "main": "parser-linux-x64-gnu.node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luas10c/bigorna.git"
+  },
+  "bugs": {
+    "url": "https://github.com/luas10c/bigorna/issues"
+  },
+  "author": "Luciano Alves <luas10c@gmail.com>",
+  "homepage": "https://github.com/luas10c/bigorna",
+  "license": "MIT"
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@dyndot/parser-win32-arm64-msvc",
+  "version": "0.1.0",
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "parser-win32-arm64-msvc.node"
+  ],
+  "main": "parser-win32-arm64-msvc.node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luas10c/bigorna.git"
+  },
+  "bugs": {
+    "url": "https://github.com/luas10c/bigorna/issues"
+  },
+  "author": "Luciano Alves <luas10c@gmail.com>",
+  "homepage": "https://github.com/luas10c/bigorna",
+  "license": "MIT"
+}

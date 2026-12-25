@@ -1,0 +1,24 @@
+{
+  "name": "@dyndot/parser-darwin-x64",
+  "version": "0.1.0",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "parser-darwin-x64.node"
+  ],
+  "main": "parser-darwin-x64.node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luas10c/bigorna.git"
+  },
+  "bugs": {
+    "url": "https://github.com/luas10c/bigorna/issues"
+  },
+  "author": "Luciano Alves <luas10c@gmail.com>",
+  "homepage": "https://github.com/luas10c/bigorna",
+  "license": "MIT"
+}
