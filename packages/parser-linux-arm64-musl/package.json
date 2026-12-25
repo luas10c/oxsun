@@ -16,12 +16,12 @@
   "main": "parser-linux-arm64-musl.node",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/luas10c/bigorna.git"
+    "url": "git+https://github.com/luas10c/oxsun.git"
   },
   "bugs": {
-    "url": "https://github.com/luas10c/bigorna/issues"
+    "url": "https://github.com/luas10c/oxsun/issues"
   },
   "author": "Luciano Alves <luas10c@gmail.com>",
-  "homepage": "https://github.com/luas10c/bigorna",
+  "homepage": "https://github.com/luas10c/oxsun",
   "license": "MIT"
 }

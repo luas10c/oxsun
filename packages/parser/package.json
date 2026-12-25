@@ -19,12 +19,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/luas10c/bigorna.git"
+    "url": "git+https://github.com/luas10c/oxsun.git"
   },
   "bugs": {
-    "url": "https://github.com/luas10c/bigorna/issues"
+    "url": "https://github.com/luas10c/oxsun/issues"
   },
-  "homepage": "https://github.com/luas10c/bigorna",
+  "homepage": "https://github.com/luas10c/oxsun",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "postbuild": "tsc-alias -f -p tsconfig.build.json",
