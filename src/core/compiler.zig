@@ -363,14 +363,19 @@ pub fn compileWithArena(
     const typescript = cfg.parser.syntax == .typescript;
 
     if (!cfg.source_maps and !cfg.inline_source_map and !cfg.declaration and !cfg.minify and
-        !cfg.parser.jsx and !cfg.check and !cfg.transform.react.refresh and
+        !cfg.check and !cfg.transform.react.refresh and
         (cfg.transform.react.compiler == null or !cfg.transform.react.compiler.?.enabled) and
         cfg.paths.len == 0 and cfg.base_url == null)
     {
-        const fast_code = if (typescript)
-            try fast_strip.tryFastTsStrip(source, alloc)
+        const fast_code: ?[]u8 = if (!cfg.parser.jsx)
+            if (typescript)
+                try fast_strip.tryFastTsStrip(source, alloc)
+            else
+                try fast_strip.tryFastJs(source, alloc)
+        else if (cfg.transform.react.jsx_runtime == .automatic)
+            try fast_strip.tryFastTsxStrip(source, typescript, cfg.transform.react.jsx_import_source, alloc)
         else
-            try fast_strip.tryFastJs(source, alloc);
+            null;
         if (fast_code) |code| {
             return CompileResult{
                 .code = code,

@@ -67,6 +67,9 @@ fn getProp(env: napi_env, obj: napi_value, name: [:0]const u8) ?napi_value {
     if (ty != c.napi_object and ty != c.napi_function) return null;
     var v: napi_value = null;
     if (!ok(c.napi_get_named_property(env, obj, name.ptr, &v))) return null;
+    var v_ty: c.napi_valuetype = undefined;
+    if (!ok(c.napi_typeof(env, v, &v_ty))) return null;
+    if (v_ty == c.napi_undefined or v_ty == c.napi_null) return null;
     return v;
 }
 
