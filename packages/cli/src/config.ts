@@ -29,7 +29,7 @@ async function fileExists(path: string): Promise<boolean> {
 }
 
 export async function loadConfig(customPath?: string, cwd: string = process.cwd()): Promise<VsonicConfig | null> {
-  const target = customPath ?? 'vsonic.config.js'
+  const target = customPath ?? 'dyndot.config.js'
   const fullPath = isAbsolute(target) ? target : resolve(cwd, target)
   if (!(await fileExists(fullPath))) return null
 
@@ -42,7 +42,7 @@ export async function loadConfig(customPath?: string, cwd: string = process.cwd(
     }
     return (await conf) ?? {}
   } catch (err) {
-    console.error(`vsonic: failed to load config from ${fullPath}:`, err)
+    console.error(`dyndot: failed to load config from ${fullPath}:`, err)
     process.exit(1)
   }
 }

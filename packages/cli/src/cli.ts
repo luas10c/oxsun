@@ -14,12 +14,12 @@ const DEBOUNCE_MS = 150
 function usage(): string {
   return `
 Usage:
-  bigorna <input> [options]
+  dyndot <input> [options]
 
   <input> can be a single file or a directory.
 
 Options:
-  -c, --config <file>        Custom config file path (default: bigorna.config.js)
+  -c, --config <file>        Custom config file path (default: dyndot.config.js)
   -o, --out-dir <dir>        Output directory (filenames are remapped into it,
                              preserving relative structure for directories)
   -s, --strip-leading-paths  Drop the leading directory segment from each
@@ -73,7 +73,7 @@ if (values.help) {
 }
 
 if (values.version) {
-  console.log('vsonic 0.0.4')
+  console.log('dyndot 0.0.5')
   process.exit(0)
 }
 

@@ -1,9 +1,9 @@
 {
-  "name": "vsonic",
+  "name": "@dyndot/cli",
   "description": "Ultra-fast TypeScript & JavaScript compiler CLI (powered by Zig)",
   "version": "0.0.5",
   "bin": {
-    "vsonic": "./dist/cli.js"
+    "dyndot": "./dist/cli.js"
   },
   "type": "module",
   "main": "./dist/index.js",
