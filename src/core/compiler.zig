@@ -354,7 +354,7 @@ pub fn compileWithArena(
 
     var diags = DiagnosticList{};
     var node_arena = ast.Arena.init(a);
-    const node_estimate = @min(source.len / 16, 1_000_000);
+    const node_estimate = @min(source.len / 6, 1_000_000);
     if (node_estimate > 1024) {
         node_arena.nodes.ensureTotalCapacity(a, node_estimate) catch {};
     }
