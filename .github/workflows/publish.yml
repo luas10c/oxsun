@@ -41,13 +41,8 @@ jobs:
       - name: Install dependencies
         run: npm ci --omit=optional
 
-      - name: Download Windows Node.js import libraries
-        shell: bash
-        run: |
-          mkdir -p /tmp/node-libs/win-x64 /tmp/node-libs/win-arm64 /tmp/node-libs/win-x86
-          curl -fsSL https://nodejs.org/dist/v24.11.0/win-x64/node.lib -o /tmp/node-libs/win-x64/node.lib
-          curl -fsSL https://nodejs.org/dist/v24.11.0/win-arm64/node.lib -o /tmp/node-libs/win-arm64/node.lib
-          curl -fsSL https://nodejs.org/dist/v20.18.0/win-x86/node.lib -o /tmp/node-libs/win-x86/node.lib
+      - name: Fetch Node.js headers and Windows import libraries
+        run: ./fetch_node_libs.sh
 
       - name: Build and publish target native packages (transform & parser)
         shell: bash
@@ -81,9 +76,9 @@ jobs:
               linux-s390x-gnu)     ZIG_TARGET=s390x-linux-gnu ;;
               darwin-arm64)        ZIG_TARGET=aarch64-macos ;;
               darwin-x64)          ZIG_TARGET=x86_64-macos ;;
-              win32-arm64-msvc)    ZIG_TARGET=aarch64-windows-gnu; NODE_LIB=/tmp/node-libs/win-arm64 ;;
-              win32-ia32-msvc)     ZIG_TARGET=x86-windows-gnu; NODE_LIB=/tmp/node-libs/win-x86 ;;
-              win32-x64-msvc)      ZIG_TARGET=x86_64-windows-gnu; NODE_LIB=/tmp/node-libs/win-x64 ;;
+              win32-arm64-msvc)    ZIG_TARGET=aarch64-windows-gnu; NODE_LIB=.cache/node/libs/win-arm64 ;;
+              win32-ia32-msvc)     ZIG_TARGET=x86-windows-gnu; NODE_LIB=.cache/node/libs/win-x86 ;;
+              win32-x64-msvc)      ZIG_TARGET=x86_64-windows-gnu; NODE_LIB=.cache/node/libs/win-x64 ;;
               *) echo "Unknown target: $t"; exit 1 ;;
             esac
 

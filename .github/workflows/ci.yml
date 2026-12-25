@@ -40,6 +40,9 @@ jobs:
       - name: Run Zig Tests
         run: zig build test --summary all
 
+      - name: Fetch Node.js headers
+        run: ./fetch_node_libs.sh headers
+
       - name: Build Native Release Addons
         run: zig build -Doptimize=ReleaseFast
 
@@ -68,6 +71,8 @@ jobs:
         uses: vercel-labs/setup-zig@v1
         with:
           version: 0.17.1
+      - name: Fetch Node.js headers
+        run: ./fetch_node_libs.sh headers
       - name: Cross-compile transform.node and parser.node
         run: zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }}
       - name: Upload artifacts
