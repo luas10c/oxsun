@@ -113,7 +113,6 @@ pub fn readTsConfig(path: []const u8, io: Io, alloc: std.mem.Allocator) !?TsConf
 }
 
 fn readTsConfigDepth(path: []const u8, io: Io, alloc: std.mem.Allocator, depth: u32) !?TsConfig {
-    // Cyclic/self-referential `extends` must terminate, not overflow the stack.
     if (depth > 32) return null;
     const content = Io.Dir.cwd().readFileAlloc(
         io,
@@ -353,7 +352,6 @@ pub fn applyCompilerOptions(opts: TsCompilerOptions, cfg: *Config) !void {
     if (opts.emit_declaration_only) |v| cfg.*.emit_declaration_only = v;
     if (opts.allow_js) |v| cfg.*.allow_js = v;
     if (opts.module) |m| {
-        // ESM-only: CommonJS output is rejected.
         if (std.ascii.eqlIgnoreCase(m, "commonjs") or std.ascii.eqlIgnoreCase(m, "cjs")) {
             return error.UnsupportedModule;
         }

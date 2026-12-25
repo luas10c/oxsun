@@ -278,11 +278,6 @@ pub fn lookupKeyword(s: []const u8) ?TokenKind {
     return kw_map.get(s);
 }
 
-/// Decode a quoted string token's `raw` (including surrounding quotes) into
-/// its cooked value. Handles JS escapes: \\, \n \t \r \b \f \v \0,
-/// \xNN, \uNNNN, \u{...}, line continuations, and `\'`/`\"`/`\``.
-/// `alloc` owns the returned slice. On any malformed escape, returns the
-/// remaining raw text unchanged (never fails, never reads out of bounds).
 pub fn decodeStringValue(alloc: std.mem.Allocator, raw: []const u8) std.mem.Allocator.Error![]const u8 {
     if (raw.len < 2) return alloc.dupe(u8, raw);
 

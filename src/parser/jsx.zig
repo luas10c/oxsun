@@ -510,7 +510,6 @@ pub fn jsxBuildCallNode(
     span: @import("ast").Span,
 ) anyerror!@import("ast").NodeId {
     if (self.opts.jsx_automatic) {
-        // React 17+ automatic runtime passes `key` as the 3rd argument, not in props.
         var key_node: ?@import("ast").NodeId = null;
         var filtered_props: std.ArrayListUnmanaged(@import("ast").ObjectProp) = .empty;
         for (props_list.items) |prop| {
@@ -638,7 +637,6 @@ pub fn jsxParseElementNode(self: *Parser, src: []const u8, i: *usize, span: @imp
     }
     const name = self.jsxReadName(src, i);
     const tag_node = try self.jsxNameToNode(name, span);
-    // Skip generic JSX type arguments: `<MyComp<Prop> a={1} />`.
     skipWs(src, i);
     if (self.opts.typescript and i.* < src.len and src[i.*] == '<') {
         var depth: u32 = 1;

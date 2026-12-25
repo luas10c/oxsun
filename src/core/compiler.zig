@@ -69,9 +69,6 @@ fn writeFileCreatingParents(io: std.Io, path: []const u8, bytes: []const u8) !vo
     if (std.fs.path.dirname(path)) |dir| {
         try std.Io.Dir.cwd().createDirPath(io, dir);
     }
-    // Refuse to write through a symlink at the destination: a planted link
-    // in the output directory would redirect compiler output onto an
-    // arbitrary writable file.
     if (std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false })) |st| {
         if (st.kind == .sym_link) return error.RefusesToFollowSymlink;
     } else |err| switch (err) {
@@ -318,10 +315,6 @@ pub fn compileWithArena(
     defer {
         if (decoded_source) |s| alloc.free(s);
     }
-    // Strip a UTF-8 BOM, and transcode UTF-16 inputs (BOM-marked) to
-    // UTF-8: the lexer would otherwise choke on the NUL bytes.
-    // Diagnostics/code are fully duped before return, so the decoded
-    // buffer can be freed at scope exit.
     if (source.len >= 2 and ((source[0] == 0xFF and source[1] == 0xFE) or (source[0] == 0xFE and source[1] == 0xFF))) {
         const endian: std.builtin.Endian = if (source[0] == 0xFF) .little else .big;
         const body = source[2..];
@@ -361,9 +354,6 @@ pub fn compileWithArena(
 
     var diags = DiagnosticList{};
     var node_arena = ast.Arena.init(a);
-    // Pre-size the node list: doubling-growth copies of 160-byte nodes
-    // dominated realloc traffic on large files. Estimate ~1 node per
-    // 16 source bytes, capped so huge inputs don't over-commit.
     const node_estimate = @min(source.len / 16, 1_000_000);
     if (node_estimate > 1024) {
         node_arena.nodes.ensureTotalCapacity(a, node_estimate) catch {};
@@ -479,7 +469,6 @@ pub fn compileWithArena(
 
     var cg = try codegen.codegen.Codegen.init(&node_arena, a, .{
         .pretty = !cfg.minify,
-        // ESM-only: CommonJS output is not supported.
         .cjs_output = false,
         .source_map = cfg.source_maps or cfg.inline_source_map,
         .source_name = filename,

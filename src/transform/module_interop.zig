@@ -38,9 +38,6 @@ pub const CjsScanResult = struct {
     has_esm_syntax: bool = false,
 };
 
-/// Heuristic ESM detection: top-level `export`/`import` statements.
-/// CJS files only mention these inside strings, which at worst makes
-/// us leave the import untouched (the safe outcome).
 fn hasEsmSyntax(code: []const u8) bool {
     var i: usize = 0;
     while (i < code.len) {
@@ -536,9 +533,6 @@ fn rewriteNodeInteropExport(
                 return owned;
             }
 
-            // `export * from "opaque-cjs"`: ESM requires static export names.
-            // Parse the resolved CJS entry to statically discover its exported
-            // property names and emit `const { k: _pkg_k } = require("pkg"); export { _pkg_k as k };`.
             const entry_path = try resolvePackageEntryPath(source_val, io, src_file, alloc) orelse return null;
             defer alloc.free(entry_path);
 
@@ -614,10 +608,6 @@ fn buildNodeInteropHelpers(arena: *ast.Arena, alloc: std.mem.Allocator, span: Sp
         .span = span,
     });
 
-    // createRequire expects a filename/URL, not a directory: passing
-    // import.meta.dirname makes relative requires resolve against the
-    // parent of the output directory. import.meta.url is correct
-    // (codegen prints a bare import_meta node without `.url`).
     const import_meta = try arena.push(.{ .import_meta = .{ .span = span } });
     const url_ident = try arena.push(.{ .ident = .{ .name = "url", .span = span } });
     const import_meta_url = try arena.push(.{ .member_expr = .{ .object = import_meta, .prop = url_ident, .computed = false, .optional = false, .span = span } });
@@ -840,9 +830,6 @@ fn resolvePackageEntryPath(specifier: []const u8, io: std.Io, src_file: []const 
     if (try readJsonFile(package_json_path, io, alloc)) |parsed| {
         defer parsed.deinit();
         if (parsed.value == .object) {
-            // `exports` takes precedence over `main` in Node resolution;
-            // without it, exports-only packages resolved to null here and
-            // were misclassified by the interop scan below.
             if (parsed.value.object.get("exports")) |exports_value| {
                 if (try resolveExportsDot(exports_value, package_dir, io, alloc)) |entry| return entry;
             }
@@ -899,8 +886,6 @@ fn pathKind(path: []const u8, io: std.Io) !PathKind {
 }
 
 fn readTextFile(path: []const u8, io: std.Io, alloc: std.mem.Allocator) !?[]u8 {
-    // Bounded read: interop probes dependency files that must not be
-    // materialized without limit (previously .unlimited).
     return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, std.Io.Limit.limited(16 * 1024 * 1024)) catch |err| switch (err) {
         error.FileNotFound, error.IsDir, error.StreamTooLong => null,
         else => return err,
@@ -910,8 +895,6 @@ fn readTextFile(path: []const u8, io: std.Io, alloc: std.mem.Allocator) !?[]u8 {
 fn readJsonFile(path: []const u8, io: std.Io, alloc: std.mem.Allocator) !?std.json.Parsed(std.json.Value) {
     const content = (try readTextFile(path, io, alloc)) orelse return null;
     defer alloc.free(content);
-    // A malformed package.json in some dependency must not fail the whole
-    // compile: treat it as absent and fall back to index resolution.
     return json5.parse(content, alloc) catch return null;
 }
 

@@ -21,8 +21,6 @@ pub const IncrementalCompiler = struct {
         };
     }
 
-    /// Fingerprint of every config field that can change compile output,
-    /// folded into the cache key so option changes invalidate entries.
     fn configFingerprint(self: *IncrementalCompiler) cache.Hash {
         const c = &self.config;
         var h = cache.Hasher128.init();
@@ -66,8 +64,6 @@ pub const IncrementalCompiler = struct {
 
         var hasher = cache.Hasher128.init();
         hasher.update(source);
-        // Fold the compiler configuration into the cache key: changing
-        // options must invalidate entries compiled under other options.
         const fingerprint = self.configFingerprint();
         hasher.update(std.mem.asBytes(&fingerprint));
         const source_hash = hasher.final();

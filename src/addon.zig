@@ -62,8 +62,6 @@ fn getArgString(env: napi_env, val: napi_value, alloc: std.mem.Allocator) ArgErr
 }
 
 fn getProp(env: napi_env, obj: napi_value, name: [:0]const u8) ?napi_value {
-    // napi_get_named_property on a non-object (e.g. undefined for a missing
-    // option) raises a pending JS exception; guard by type first.
     var ty: c.napi_valuetype = undefined;
     if (!ok(c.napi_typeof(env, obj, &ty))) return null;
     if (ty != c.napi_object and ty != c.napi_function) return null;
@@ -157,8 +155,6 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned:
     return cfg;
 }
 
-// One process-lifetime Io.Threaded, initialized lazily with a spin-claim
-// atomic. (Previously constructed and destroyed on every call.)
 var io_state: std.atomic.Value(u8) = .init(0); // 0 = uninit, 2 = initializing, 1 = ready
 var io_threaded: ?std.Io.Threaded = null;
 
@@ -200,8 +196,6 @@ fn firstErrorMessage(alloc: std.mem.Allocator, result: CompileResult) ?[]u8 {
     return null;
 }
 
-/// Build the JS result object. Returns null on any NAPI failure (no JS
-/// strings are retained on failure paths beyond V8-managed values).
 fn buildResultObject(env: napi_env, filename: []const u8, result: CompileResult) ?napi_value {
     var obj: napi_value = null;
     if (!ok(c.napi_create_object(env, &obj))) return null;
@@ -367,9 +361,6 @@ fn transformCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) nap
         throwError(env, "transform: failed to create result");
 }
 
-/// Heap box handed to the libuv worker thread. `cfg` must not own heap
-/// strings: parseOptions only sets enums/bools (verified by construction),
-/// so copying it by value across threads is safe.
 const AsyncBox = struct {
     filename: []u8,
     source: []u8,
@@ -469,8 +460,6 @@ fn transformAsyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c
         rejectWith(env, deferred, "transform: out of memory");
         return promise;
     };
-    // cfg string fields borrowed from args (freed on callback return):
-    // give the box its own copies for the worker thread.
     box.jsx_factory = alloc.dupe(u8, args.cfg.transform.react.jsx_factory) catch null;
     if (box.jsx_factory) |s| box.cfg.transform.react.jsx_factory = s;
     box.jsx_fragment = alloc.dupe(u8, args.cfg.transform.react.jsx_fragment) catch null;

@@ -1,4 +1,3 @@
-//! React Fast Refresh instrumentation (`$RefreshReg$` / `$RefreshSig$`).
 const std = @import("std");
 const ast = @import("ast");
 const analyze = @import("./react_compiler/analyze.zig");

@@ -124,9 +124,6 @@ pub const Codegen = struct {
     }
 
     fn wf(self: *Codegen, comptime fmt: []const u8, args: anytype) !void {
-        // Render into a stack buffer when possible: avoids a heap allocation
-        // per call (and, previously, never freeing it). Fall back to an
-        // arena/heap buffer for the rare large render, and release it.
         var stack_buf: [256]u8 = undefined;
         if (std.fmt.bufPrint(&stack_buf, fmt, args)) |s| {
             try self.w(s);
@@ -326,14 +323,10 @@ pub const Codegen = struct {
     }
 
     pub fn gen(self: *Codegen, id: NodeId) anyerror!void {
-        // Recursive walks over deeply left-nested ASTs (long flat chains)
-        // must fail with an error, not exhaust the stack and crash the host.
         if (self.gen_depth >= 4096) return error.TooDeep;
         self.gen_depth += 1;
         defer self.gen_depth -= 1;
         const node = self.arena.get(id);
-        // Avoid computing `span()` (a large union switch) twice per node when
-        // neither comments nor source maps need it.
         if (!self.opts.remove_comments and self.opts.comments.len != 0) {
             try self.emitCommentsBefore(node.span().start);
         }
@@ -623,9 +616,6 @@ pub const Codegen = struct {
     }
 
     fn genClassDecl(self: *Codegen, c: *const ast.ClassDecl) !void {
-        // Legacy decorators are lowered before codegen. Any decorators still
-        // present here belong to the Stage 3 preserve path and must not be
-        // silently dropped.
         for (c.decorators) |decorator| {
             try self.w("@");
             try self.gen(decorator);
@@ -1153,7 +1143,6 @@ pub const Codegen = struct {
                 },
                 .all => |a| {
                     if (a.exported) |e| {
-                        // export * as ns from "mod" -> exports.ns = require("mod")
                         try self.w("exports.");
                         try self.gen(e);
                         try self.w(" = require(");
@@ -1173,8 +1162,6 @@ pub const Codegen = struct {
         switch (exp.kind) {
             .decl => |d| {
                 switch (self.arena.get(d).*) {
-                    // Type-only statements produce no JS — don't emit a bare
-                    // `export ` keyword for them.
                     .empty_stmt, .raw_decl, .ts_interface, .ts_type_alias, .ts_type_ref, .ts_type_annotation, .ts_union, .ts_intersection, .ts_tuple, .ts_array_type, .ts_keyword, .ts_qualified_name => return,
                     else => {},
                 }
@@ -1520,7 +1507,6 @@ pub const Codegen = struct {
         if (!f.is_expr_body) {
             try self.gen(f.body);
         } else {
-            // wrap object literals in parens to avoid ambiguity
             const is_obj = switch (self.arena.get(f.body).*) {
                 .object_expr => true,
                 else => false,
@@ -1785,8 +1771,6 @@ pub const Codegen = struct {
         else if (self.shouldUseVarForMergeDecl(name))
             try self.wf("var {s} = (function(_N) {{", .{name})
         else
-            // `var` is hoisted: unlike `const`, evaluating `N || {}` in the
-            // initializer cannot hit the temporal dead zone.
             try self.wf("var {s} = (function(_N) {{", .{name});
         self.indent();
         try self.pushMergeScope(ns.body);
@@ -1841,8 +1825,6 @@ pub const Codegen = struct {
                 .all => {},
             },
             .ts_namespace => |n| {
-                // Nested namespace: generate its IIFE, then sync the
-                // inner binding onto the parent namespace object.
                 try self.gen(stmt_id);
                 const inner_name = self.arena.get(n.id).ident.name;
                 try self.nl();

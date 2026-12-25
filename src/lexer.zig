@@ -149,7 +149,6 @@ pub const Lexer = struct {
             const b1 = self.src[self.pos + 1];
             const b2 = self.src[self.pos + 2];
 
-            // UTF-8 BOM / zero-width no-break space (U+FEFF).
             if (b0 == 0xEF and b1 == 0xBB and b2 == 0xBF) {
                 self.pos += 3;
                 return true;
@@ -213,7 +212,6 @@ pub const Lexer = struct {
         const sc = self.col();
         self.advance();
         var closed = false;
-        // SIMD fast path scans quote/backslash/newline/CR simultaneously.
         const Vec = @Vector(16, u8);
         const v_quote: Vec = @splat(quote);
         const v_bs: Vec = @splat('\\');
@@ -263,8 +261,6 @@ pub const Lexer = struct {
                             continue;
                         }
                     }
-                    // Clamp: a trailing backslash at EOF must not overshoot
-                    // len (raw slices below assume pos <= src.len).
                     self.pos += 2;
                     if (self.pos > self.src.len) self.pos = @intCast(self.src.len);
                     continue;
@@ -293,9 +289,6 @@ pub const Lexer = struct {
 
     const TemplateEnd = enum { closed, expr, eof };
 
-    // Scan template content from the current position to the closing
-    // backtick, the next `${`, or EOF. Searches are bounded by the closing
-    // backtick (memchr), avoiding O(n^2) scans for absent characters.
     fn scanTemplateSegment(self: *Lexer) TemplateEnd {
         while (self.pos < self.src.len) {
             const rest = self.src[self.pos..];
@@ -324,8 +317,6 @@ pub const Lexer = struct {
 
             const c = within[off];
             if (c == '\\') {
-                // Clamp: a trailing backslash at EOF must not overshoot len
-                // (raw slices below assume pos <= src.len).
                 self.pos += @as(u32, @intCast(off)) + 2;
                 if (self.pos > self.src.len) self.pos = @intCast(self.src.len);
                 continue;
@@ -619,9 +610,6 @@ pub const Lexer = struct {
             }
         }
 
-        // Skip whitespace and comments iteratively (not recursively) so
-        // inputs with thousands of consecutive comments can't overflow
-        // the call stack.
         while (true) {
             if (self.mode != .jsx) self.skipWhitespace();
 
@@ -685,7 +673,6 @@ pub const Lexer = struct {
 
         if (c == '}' and self.template_depth > 0 and self.brace_depth == self.template_stack[self.template_depth - 1]) {
             self.template_depth -= 1;
-            // do NOT advance; readTemplateMiddleOrTail starts from } and includes it in raw
             return self.readTemplateMiddleOrTail();
         }
 

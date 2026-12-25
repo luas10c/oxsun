@@ -1,8 +1,6 @@
 const std = @import("std");
 const ast = @import("parser").ast;
 
-/// Mark import specifiers as type-only when their local binding is never used
-/// in a value position. Must run BEFORE stripTypes so that stripTypes removes them.
 pub fn elideTypeOnlyImports(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -107,7 +105,6 @@ fn collectValueRefs(
 
         .import_decl => {},
         .export_decl => |e| switch (e.kind) {
-            // Re-exports with a source don't reference local bindings.
             .named => |n| if (n.source == null) {
                 for (n.specifiers) |s| {
                     if (!s.is_type_only) try collectValueRefs(arena, alloc, s.local, refs);
@@ -181,9 +178,6 @@ fn collectValueRefs(
         },
         .seq_expr => |e| for (e.exprs) |x| try collectValueRefs(arena, alloc, x, refs),
         .cond_expr => |e| {
-            // Decorator metadata emits:
-            // typeof Foo === "undefined" ? Object : Foo
-            // This must not keep imports that are only used as TS types.
             if (isDecoratorMetadataTypeFallback(arena, e)) return;
             try collectValueRefs(arena, alloc, e.cond, refs);
             try collectValueRefs(arena, alloc, e.consequent, refs);

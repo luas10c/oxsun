@@ -42,7 +42,6 @@ pub fn resolveFullPath(
     if (isBareSpecifier(value)) {
         if (cfg.base_url) |base| {
             const bare_path = try std.fs.path.join(alloc, &.{ base, value });
-            // A bare specifier must not escape baseUrl via `../` segments.
             if (try pathWithinDir(base, bare_path, alloc)) {
                 if (try probeExtension(bare_path, ".", io, alloc)) |resolved_path| {
                     const dotslash = try std.fmt.allocPrint(alloc, "./{s}", .{resolved_path});

@@ -202,11 +202,6 @@ pub fn peekIsIndexSignature(self: *Parser) bool {
     return t == .colon;
 }
 
-/// True when the current `<` opens type arguments that end (at
-/// matching `>`) right before a call argument list or tagged
-/// template — i.e. a generic instantiation call `foo<T>(...)`
-/// rather than a `<` comparison. Lookahead clones the lexer and
-/// is bounded; expressions like `a < b > c` return false.
 pub fn ltStartsTypeArgsCall(self: *Parser) bool {
     var lx = self.lx;
     var depth: u32 = 1; // the current `<`

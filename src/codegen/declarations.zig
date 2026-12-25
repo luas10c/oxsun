@@ -577,7 +577,6 @@ fn isLiteralInit(arena: *const ast.Arena, id: NodeId) bool {
     };
 }
 
-/// Validate TypeScript Isolated Declarations rules on exported statements.
 pub fn validateIsolatedDeclarations(
     arena: *const ast.Arena,
     alloc: std.mem.Allocator,

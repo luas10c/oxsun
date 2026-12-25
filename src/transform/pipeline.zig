@@ -68,11 +68,6 @@ pub fn run(
     if (cfg.react_refresh) try react_refresh.transformFastRefresh(arena, alloc, cfg.src_file, program_id);
     if (cfg.react_compiler_19) try react_compiler.transformReact19(arena, alloc, program_id);
     if (cfg.minify) try minify.minifyProgram(arena, alloc, program_id);
-    // Interop must run before alias/path rewriting: that rewrite turns
-    // bare specifiers into relative file paths, and the interop pass
-    // only considers bare package specifiers — running it afterwards
-    // silently skipped every resolvable CJS dependency, leaving named
-    // imports that throw at runtime under Node ESM.
     if (cfg.esmodule_interop and cfg.has_module_specifiers) {
         try modules.transformEsmInterop(arena, alloc, io, cfg.src_file, cfg.import_interop, program_id);
     }

@@ -22,10 +22,6 @@ const METADATA_HELPER: []const u8 =
 const PARAM_HELPER: []const u8 =
     "var __param = function(paramIndex, decorator) { return function(target, key) { decorator(target, key, paramIndex); }; };";
 
-// Stage 3 decorator helpers (mirroring tsc's emit semantics):
-// __esDecorate resolves the target from ctor+static, fetches/updates
-// the property descriptor, and installs replacements; class
-// decorators operate on a {value} descriptor threaded by the caller.
 const ES_DECORATE_HELPERS: []const u8 =
     "var __runInitializers = function (thisArg, initializers, value) { var useValue = arguments.length > 2; for (var i = 0; i < initializers.length; i++) { value = useValue ? initializers[i].call(thisArg, value) : initializers[i].call(thisArg); } return useValue ? value : void 0; };\n" ++
     "var __esDecorate = function (ctor, descriptorIn, decorators, contextIn, initializers, extraInitializers) { function accept(f) { if (f !== void 0 && typeof f !== \"function\") throw new TypeError(\"Function expected\"); return f; } var kind = contextIn.kind, key = kind === \"getter\" ? \"get\" : kind === \"setter\" ? \"set\" : \"value\", target = !descriptorIn && ctor ? contextIn[\"static\"] ? ctor : ctor.prototype : null, descriptor = descriptorIn || (target ? Object.getOwnPropertyDescriptor(target, contextIn.name) : {}), _, done = false; for (var i = decorators.length - 1; i >= 0; i--) { var context = {}; for (var p in contextIn) context[p] = p === \"access\" ? {} : contextIn[p]; for (var p in contextIn.access) context.access[p] = contextIn.access[p]; context.addInitializer = function (f) { if (done) throw new TypeError(\"Cannot add initializers after decoration has completed\"); extraInitializers.push(accept(f || null)); }; var result = (0, decorators[i])(kind === \"accessor\" ? { get: descriptor.get, set: descriptor.set } : descriptor[key], context); if (kind === \"accessor\") { if (result === void 0) continue; if (result === null || typeof result !== \"object\") throw new TypeError(\"Object expected\"); if (_ = accept(result.get)) descriptor.get = _; if (_ = accept(result.set)) descriptor.set = _; if (_ = accept(result.init)) initializers.unshift(_); } else if (_ = accept(result)) { if (kind === \"field\") initializers.unshift(_); else descriptor[key] = _; } } if (target) Object.defineProperty(target, contextIn.name, descriptor); done = true; };\n" ++
@@ -122,10 +118,6 @@ fn transformLegacyDecorators(
     try new_body.appendSlice(alloc, lowered);
 }
 
-/// Lower decorated classes in one statement list, recursing into nested
-/// statement containers first so decorated classes inside blocks,
-/// functions, methods and namespaces are lowered too (previously only
-/// top-level classes were handled).
 fn transformLegacyBody(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -144,7 +136,6 @@ fn transformLegacyBody(
         try transformNestedInStmt(arena, alloc, cfg, stmt_id, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
         const n = arena.get(stmt_id);
 
-        // --- export class X {} with decorators ---
         if (n.* == .export_decl) {
             switch (n.export_decl.kind) {
                 .decl => |inner_id| {
@@ -189,7 +180,6 @@ fn transformLegacyBody(
             }
         }
 
-        // --- const C = class {} whose class/members carry decorators ---
         if (n.* == .var_decl) {
             if (try handleDecoratedVarClassExpr(arena, alloc, cfg, stmt_id, false, &out, needs_decorate_helper, needs_metadata_helper, needs_param_helper)) continue;
         }
@@ -204,7 +194,6 @@ fn transformLegacyBody(
             }
         }
 
-        // --- class X {} with decorators (no export) ---
         if (n.* == .class_decl and
             (classHasDecoratorsOrMembersWithDecorators(arena, n.class_decl) or classHasConstructorParamDecoratorsArena(arena, n.class_decl)))
         {
@@ -265,10 +254,6 @@ fn transformClassMemberBodies(
     }
 }
 
-/// Recurse into statement containers nested inside `stmt_id`, lowering
-/// decorated classes found there. Node pointers are never held across
-/// calls that may push nodes (arena reallocation); always re-acquire
-/// by id after recursing.
 fn transformNestedInStmt(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -358,8 +343,6 @@ fn transformNestedInStmt(
     }
 }
 
-/// Recurse into expression-position containers (function/arrow bodies,
-/// class expressions) looking for nested decorated classes.
 fn transformExprContainers(
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
@@ -497,7 +480,6 @@ fn makeVarDecl(arena: *ast.Arena, alloc: std.mem.Allocator, name: []const u8, in
     return arena.push(.{ .var_decl = .{ .kind = .@"var", .declarators = declarator, .span = ZERO_SPAN } });
 }
 
-// ---- Stage 3 lowering (subset) ----
 
 fn s3StrLit(arena: *ast.Arena, alloc: std.mem.Allocator, text: []const u8) !NodeId {
     var raw = std.ArrayListUnmanaged(u8).empty;
@@ -1242,7 +1224,6 @@ fn emitStage3Calls(
         try out.append(alloc, try makeVarDecl(arena, alloc, meta_name, cond_expr));
     }
 
-    // Stage 3 order: static non-fields, instance non-fields, static fields, instance fields.
     for ([_]bool{ false, true }) |want_field| {
         for ([_]bool{ true, false }) |want_static| {
             for (member_infos, 0..) |info, info_idx| {

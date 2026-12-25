@@ -34,7 +34,6 @@ pub fn transformReact19(
     }
 
     if (rewriteContextProviders(arena)) {
-        // Rewritten in-place across reachable JSX / _jsx / createElement calls.
     }
 
     if (uses_react_use) {
@@ -129,7 +128,6 @@ fn unwrapMemoAndForwardRef(arena: *ast.Arena, alloc: std.mem.Allocator, expr_id:
         if (node.* != .call_expr) break;
         const call = node.call_expr;
         if (isReactHelperCall(arena, call.callee, "memo")) {
-            // Preserve memo(Comp, customArePropsEqual) when a 2nd argument is supplied.
             if (call.args.len == 1 and !call.args[0].spread) {
                 current = call.args[0].expr;
                 changed = true;
@@ -413,7 +411,6 @@ fn transformFunctionBody(
 
     if (!ctx.used) return .{ .used_cache = false, .used_react_use = used_react_use };
 
-    // Prepend `const $ = _c(N);` at the start of the function body.
     const cache_decl = try buildCacheInitStmt(arena, alloc, ctx.next_slot);
     var final_body = try alloc.alloc(NodeId, new_body.items.len + 1);
     final_body[0] = cache_decl;
@@ -447,7 +444,6 @@ const PendingReactiveScope = struct {
         ctx.used = true;
         const span = self.entries.items[0].span;
 
-        // Declare all temp variables for the merged reactive scope.
         for (self.entries.items) |entry| {
             const temp_decl_id = try ctx.arena.push(.{ .ident = .{ .name = entry.temp_name, .span = entry.span } });
             const decls = try ctx.alloc.alloc(ast.VarDeclarator, 1);
@@ -589,8 +585,6 @@ fn transformNestedBlock(ctx: *CacheCtx, outer_scope: *const analyze.Scope, block
 fn transformLoopBlock(ctx: *CacheCtx, outer_scope: *const analyze.Scope, block_id: NodeId) anyerror!void {
     const blk = ctx.arena.get(block_id);
     if (blk.* != .block) return;
-    // Inside loops, only hoist/memoize constant (0-dep) expressions to avoid
-    // overwriting a single cache slot with loop-variant values across iterations.
     const updated = try transformNestedStmts(ctx, outer_scope, blk.block.body, true);
     ctx.arena.getMut(block_id).block.body = updated;
 }

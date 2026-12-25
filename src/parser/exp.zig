@@ -93,8 +93,6 @@ pub fn parseBinaryInner(self: *Parser, min_prec: u8) anyerror!@import("ast").Nod
     var left = try self.parseUnary();
     var flat_chain: u32 = 0;
     while (true) {
-        // Flat operator chains build left-deep ASTs that recursive
-        // transform/codegen walks cannot survive; bound them here.
         flat_chain += 1;
         if (flat_chain > 2048) {
             self.depthError();
@@ -187,8 +185,6 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
     var expr = try self.parsePrimary();
     var flat_chain: u32 = 0;
     while (true) {
-        // Member/call/index chains build left-deep ASTs; bound them for
-        // the same reason as flat binary chains in parseBinaryInner.
         flat_chain += 1;
         if (flat_chain > 2048) {
             self.depthError();
@@ -355,9 +351,6 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 if (std.mem.eql(u8, self.arena.get(prop).ident.name, "meta")) {
                     return meta_id;
                 }
-                // Lenient: `import.<anything>` parses as a member of
-                // import.meta (TS error-recovery fixtures use
-                // import.metal etc.; valid JS only allows .meta).
                 const sp = expr_span(self.arena, meta_id);
                 return try self.arena.push(.{ .member_expr = .{ .object = meta_id, .prop = prop, .computed = false, .optional = false, .span = sp } });
             }

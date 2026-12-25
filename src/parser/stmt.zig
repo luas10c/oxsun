@@ -151,7 +151,6 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             var exported: ?@import("ast").NodeId = null;
             if (self.eat(.kw_as)) {
                 if (self.cur.kind == .string) {
-                    // Arbitrary module namespace identifier: `export * as "<Z>"`.
                     const raw = self.cur.raw;
                     const ssp = self.cur.span;
                     self.advance();
@@ -700,7 +699,6 @@ pub fn parseImportNamedList(self: *Parser, specifiers: *std.ArrayListUnmanaged(@
     }
 }
 
-// ---- expressions ----
 
 pub fn parseBlock(self: *Parser) anyerror!@import("ast").NodeId {
     const sp0 = self.cur.span;

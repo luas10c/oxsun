@@ -472,8 +472,6 @@ pub fn lowerUsingDecls(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
 fn lowerUsingBodies(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
     var i: u32 = 0;
     while (i < arena.nodes.items.len) : (i += 1) {
-        // wrapUsingInBody pushes nodes, which can reallocate arena.nodes:
-        // never hold a node pointer across the call — re-acquire by index.
         switch (arena.get(i).*) {
             .program => {
                 const old_body = arena.get(i).program.body;

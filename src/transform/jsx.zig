@@ -35,7 +35,6 @@ pub fn transformJsx(arena: *ast.Arena, alloc: std.mem.Allocator, cfg: JsxConfig,
     var needs_jsxs = false;
     var needs_fragment = false;
 
-    // Collect every identifier already present so generated names don't collide.
     var used = std.StringHashMapUnmanaged(void).empty;
     defer used.deinit(alloc);
     for (arena.nodes.items) |node| switch (node) {
@@ -235,8 +234,6 @@ fn buildProps(
     }
 
     if (cfg.runtime == .automatic and children.len > 0) {
-        // Unwrap JSX expression containers and drop empty ones ({}) so they
-        // don't leak as empty slots in the children array.
         var unwrapped = std.ArrayListUnmanaged(NodeId).empty;
         for (children) |c| {
             if (arena.get(c).* == .jsx_expr_container) {

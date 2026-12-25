@@ -142,7 +142,6 @@ pub fn skipTypeParams(self: *Parser) void {
     }
 }
 
-// ---- var decl ----
 
 pub fn parseTsType(self: *Parser) anyerror!@import("ast").NodeId {
     const start = self.cur.span;
@@ -177,12 +176,6 @@ pub fn typeContinuesHere(self: *Parser) bool {
 const isTypeContinuationKind = ops.isTypeContinuationKind;
 
 pub fn skipType(self: *Parser) void {
-    // Consume a type until a boundary. A `{` only opens a type literal
-    // when an operand is expected; after a complete type at depth 0 a
-    // `{` is a function/block body and must not be consumed (that ate
-    // bodies of `(): number { ... }` functions). Likewise a statement
-    // keyword after a complete type at depth 0 starts the next
-    // statement (semicolon-less alias followed by a declaration).
     var depth: u32 = 0;
     var expecting_operand = true;
     var prev_kind: ?lexer_mod.TokenKind = null;
@@ -225,8 +218,6 @@ pub fn skipType(self: *Parser) void {
             if (k == .arrow and prev_kind == .rparen and self.in_return_type and initial_paren_closed) break;
             if (!expecting_operand and k == .lbrace) break;
             if (!expecting_operand and ops.isStatementStartKind(k)) break;
-            // Member modifiers after a complete type start the next
-            // class member (ASI), they do not continue the type.
             if (!expecting_operand and (k == .kw_readonly or k == .kw_accessor)) break;
             if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByColon()) break;
             if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByMethodParams()) break;

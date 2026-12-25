@@ -93,7 +93,6 @@ pub const Parser = struct {
         self.await_ctx = saved.await_ctx;
         self.gen_ctx = saved.gen_ctx;
     }
-    // Boxed to keep Node small.
     pub fn pushFnDecl(self: *Parser, v: @import("ast").FnDecl) !@import("ast").NodeId {
         const p = try self.alloc.create(@import("ast").FnDecl);
         p.* = v;
@@ -229,8 +228,6 @@ pub const Parser = struct {
         while (self.cur.kind != .eof and !self.step_budget_exceeded) {
             const stmt = self.parseStatement() catch |err| {
                 if (err == error.OutOfMemory) return err;
-                // Recovery must not be silent: emit a diagnostic so callers
-                // can fail instead of emitting truncated output.
                 if (self.parse_error_count < 50) {
                     self.parse_error_count += 1;
                     const lc = lexer_mod.token.lineColAt(self.src, self.cur.span.start);
@@ -280,7 +277,6 @@ pub const Parser = struct {
     }
 
 
-    // --- stmt.zig ---
     pub const parseStatement = statements.parseStatement;
     pub const parseStatementInner = statements.parseStatementInner;
     pub const parseVarDecl = statements.parseVarDecl;
@@ -301,7 +297,6 @@ pub const Parser = struct {
     pub const parseTryStmt = statements.parseTryStmt;
     pub const parseSwitchStmt = statements.parseSwitchStmt;
 
-    // --- exp.zig ---
     pub const parseExpr = expressions.parseExpr;
     pub const parseAssign = expressions.parseAssign;
     pub const parseAssignInner = expressions.parseAssignInner;
@@ -324,7 +319,6 @@ pub const Parser = struct {
     pub const parseTemplateLiteral = expressions.parseTemplateLiteral;
     pub const parseArrowBody = expressions.parseArrowBody;
 
-    // --- decl.zig ---
     pub const parseFnDeclStmt = declarations.parseFnDeclStmt;
     pub const parseFunctionExpression = declarations.parseFunctionExpression;
     pub const parseClassDeclStmt = declarations.parseClassDeclStmt;
@@ -342,7 +336,6 @@ pub const Parser = struct {
     pub const parseEnumDeclStmt = declarations.parseEnumDeclStmt;
     pub const parseNamespaceDeclStmt = declarations.parseNamespaceDeclStmt;
 
-    // --- types.zig ---
     pub const skipToSemicolonOrBrace = ts_types.skipToSemicolonOrBrace;
     pub const skipBalancedBlock = ts_types.skipBalancedBlock;
     pub const skipTsConstruct = ts_types.skipTsConstruct;
@@ -352,7 +345,6 @@ pub const Parser = struct {
     pub const typeContinuesHere = ts_types.typeContinuesHere;
     pub const skipType = ts_types.skipType;
 
-    // --- jsx.zig ---
     pub const jsxEnabled = jsx_helpers.jsxEnabled;
     pub const peekNextIsJsxTag = jsx_helpers.peekNextIsJsxTag;
     pub const consumeJsxRaw = jsx_helpers.consumeJsxRaw;
@@ -377,7 +369,6 @@ pub const Parser = struct {
         return jsx_helpers.escapeString(self.alloc, s);
     }
 
-    // --- ops.zig ---
     pub const isStatementStartKind = ops.isStatementStartKind;
     pub const typeTokenExpectsOperand = ops.typeTokenExpectsOperand;
     pub const isTypeContinuationKind = ops.isTypeContinuationKind;

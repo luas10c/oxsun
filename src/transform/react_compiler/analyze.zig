@@ -1,15 +1,11 @@
-//! Reactive dependency, mutation, and purity analysis for React 19+ auto-memoization.
 const std = @import("std");
 const ast = @import("ast");
 
 const NodeId = ast.NodeId;
 
 pub const Scope = struct {
-    /// Local bindings introduced by parameters or declarations in this component.
     locals: std.StringHashMapUnmanaged(void) = .empty,
-    /// Locals that are reassigned or mutated (`x = ...`, `x++`, `x.foo = ...`, `x.push(...)`).
     mutated: std.StringHashMapUnmanaged(void) = .empty,
-    /// Bindings whose values are already computed inside this function via hooks or params.
     reactive_locals: std.StringHashMapUnmanaged(void) = .empty,
     alloc: std.mem.Allocator,
 
@@ -289,14 +285,10 @@ pub fn isSafeToMemoize(arena: *const ast.Arena, scope: *const Scope, id: NodeId)
             }
             break :blk true;
         },
-        // Reject assignments, updates, await, yield, new, etc.
         else => false,
     };
 }
 
-/// Only memoize expressions whose recomputation or identity matters
-/// (JSX elements, objects, arrays, closures, template literals, and pure calls).
-/// Skip trivial primitives and bare identifier / member reads.
 pub fn isWorthMemoizing(arena: *const ast.Arena, id: NodeId) bool {
     return switch (arena.get(id).*) {
         .jsx_element,
@@ -374,7 +366,6 @@ pub fn collectReactiveDeps(
             };
         },
         .call_expr => |c| {
-            // Do not record `_jsx` / `React.createElement` callee itself as a dep.
             if (!isJsxCall(arena, c.callee)) {
                 if (arena.get(c.callee).* == .member_expr) {
                     const m = arena.get(c.callee).member_expr;
@@ -387,7 +378,6 @@ pub fn collectReactiveDeps(
             for (c.args) |arg| try collectReactiveDeps(arena, scope, alloc, arg.expr, deps, seen);
         },
         .arrow_fn => |a| {
-            // Collect free reactive vars captured by the closure (skip its own params).
             var inner = Scope.init(alloc);
             defer inner.deinit();
             var it = scope.reactive_locals.keyIterator();

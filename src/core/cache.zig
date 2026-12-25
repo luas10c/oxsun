@@ -1,8 +1,5 @@
 const std = @import("std");
 
-/// 128-bit cache key: two Wyhash streams with independent seeds combined.
-/// Per-entry hashes were u64 before; widening halves the accidental-collision
-/// risk space (and any tampered entry still has to pass the payload SHA-256).
 pub const Hash = u128;
 
 pub const Hasher128 = struct {
@@ -66,8 +63,6 @@ pub const CacheStore = struct {
     }
 
     pub fn put(self: *CacheStore, alloc: std.mem.Allocator, path: []const u8, entry: CacheEntry) !void {
-        // Duplicate BEFORE touching the existing entry: freeing the old
-        // key/value first left dangling pointers in the map on OOM.
         const key = try alloc.dupe(u8, path);
         errdefer alloc.free(key);
         const gop = try self.entries.getOrPut(alloc, key);
@@ -136,9 +131,6 @@ pub const CacheStore = struct {
             try lines.appendSlice(alloc, tail);
         }
 
-        // Write to a temp file in the same directory, then rename over the
-        // target: a crash mid-write must not leave a truncated cache that
-        // load() would partially accept.
         const tmp_path = try std.fs.path.join(alloc, &.{ self.cache_dir, "cache.txt.tmp" });
         defer alloc.free(tmp_path);
 

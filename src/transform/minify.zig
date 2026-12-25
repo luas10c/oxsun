@@ -1,4 +1,3 @@
-//! Real JS minification pass: constant folding, dead code elimination, and local name mangling.
 const std = @import("std");
 const ast = @import("ast");
 

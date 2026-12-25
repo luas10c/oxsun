@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ==============================================================================
-# Cross-compile the NAPI addon into every packages/transform-* platform dir.
-# Output: packages/<triple>/<triple>.node
-#
-# Usage:
-#   ./build_platforms.sh [all|linux|darwin|windows|<triple>] [--force|-f] [--clean]
-#
-# Prerequisite (headers + Windows import libs):
-#   ./fetch_node_libs.sh
-# ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$SCRIPT_DIR"
@@ -55,8 +45,6 @@ needs_windows() {
     esac
 }
 
-# Fail fast when the xwin splat is incomplete (missing dirs produce cryptic
-# lld/cimport errors). Re-splat offline from .cache/xwin-cache when possible.
 ensure_msvc_splat() {
     needs_windows || return 0
     local missing=0
@@ -76,9 +64,6 @@ ensure_msvc_splat() {
     exit 1
 }
 
-# MSVC-only integer suffixes (0x...ui{8,16,32,64}, ...i{8,16,32,64} in
-# stdint.h/limits.h) are rejected by Zig's C translator. Generate an overlay
-# that shadows those two headers with standard-suffix (ull/ll) equivalents.
 FIXED="$ROOT_DIR/.cache/msvc-fixed/include"
 ensure_msvc_overlay() {
     if [ -f "$FIXED/stdint.h" ] && [ -f "$FIXED/limits.h" ] && [ "$FORCE" = false ]; then
@@ -109,7 +94,6 @@ case "$FILTER" in
         ;;
 esac
 
-# triple | zig target | windows node.lib dir (empty when N/A)
 MATRIX="
 transform-linux-x64-gnu|x86_64-linux-gnu|
 transform-linux-x64-musl|x86_64-linux-musl|
