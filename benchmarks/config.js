@@ -46,11 +46,17 @@ export function dyndotTransformOpts(ext) {
     sourcemap: false,
     jsc: {
       target: 'es2022',
-      parser: {
-        syntax: isJs(ext) ? 'ecmascript' : 'typescript',
-        jsx: hasJsx(ext),
-        decorators: false,
-      },
+      parser: isJs(ext)
+        ? {
+            syntax: 'ecmascript',
+            jsx: ext === 'jsx',
+            decorators: false,
+          }
+        : {
+            syntax: 'typescript',
+            tsx: ext === 'tsx',
+            decorators: false,
+          },
       transform: hasJsx(ext) ? { react: { runtime: 'automatic' } } : undefined,
     },
   }

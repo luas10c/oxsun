@@ -35,7 +35,7 @@ const result = transformSync('index.tsx', source, {
     target: 'es2022',
     parser: {
       syntax: 'typescript',
-      jsx: true,
+      tsx: true,
     },
     transform: {
       react: { runtime: 'automatic' },
@@ -49,7 +49,7 @@ console.log(result.code)
 const asyncResult = await transform('index.tsx', source, {
   jsc: {
     target: 'es2022',
-    parser: { syntax: 'typescript', jsx: true },
+    parser: { syntax: 'typescript', tsx: true },
     transform: { react: { runtime: 'automatic' } },
   },
 })

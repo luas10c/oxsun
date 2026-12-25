@@ -101,12 +101,19 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned:
             if (std.mem.eql(u8, t.bytes, "es2020")) cfg.target = .es2020 else if (std.mem.eql(u8, t.bytes, "es2022")) cfg.target = .es2022 else if (std.mem.eql(u8, t.bytes, "es2024")) cfg.target = .es2024 else if (std.mem.eql(u8, t.bytes, "esnext")) cfg.target = .esnext;
         }
         if (getProp(env, jsc, "parser")) |parser| {
-            if (getBoolProp(env, parser, "jsx")) |jsx| cfg.parser.jsx = jsx;
-            if (getBoolProp(env, parser, "decorators")) |dec| cfg.parser.decorators = dec;
             if (getStringProp(env, parser, "syntax", alloc)) |syntax| {
                 defer syntax.deinit(alloc);
                 if (std.mem.eql(u8, syntax.bytes, "ecmascript")) cfg.parser.syntax = .ecmascript else if (std.mem.eql(u8, syntax.bytes, "typescript")) cfg.parser.syntax = .typescript;
             }
+            switch (cfg.parser.syntax) {
+                .typescript => if (getBoolProp(env, parser, "tsx")) |tsx| {
+                    cfg.parser.jsx = tsx;
+                },
+                .ecmascript => if (getBoolProp(env, parser, "jsx")) |jsx| {
+                    cfg.parser.jsx = jsx;
+                },
+            }
+            if (getBoolProp(env, parser, "decorators")) |dec| cfg.parser.decorators = dec;
         }
         if (getProp(env, jsc, "transform")) |tr| {
             if (getBoolProp(env, tr, "legacyDecorator")) |legacy| cfg.transform.legacy_decorator = legacy;

@@ -107,7 +107,7 @@ const {
 
 // Native transform handles one file at a time (filename + sourceText).
 const baseTransformOptions: TransformOptions = {
-  jsc: { parser: { jsx: true, decorators: true } },
+  jsc: { parser: { syntax: 'typescript', tsx: true, decorators: true } },
   ...restUserConfig
 }
 const singleFileOptions: TransformOptions = {

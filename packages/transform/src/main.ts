@@ -5,11 +5,17 @@ import { dirname, join } from 'node:path'
 
 export interface TransformOptions {
   jsc?: {
-    parser?: {
-      jsx?: boolean
-      decorators?: boolean
-      syntax?: 'ecmascript' | 'typescript'
-    }
+    parser?:
+      | {
+          syntax?: 'typescript'
+          tsx?: boolean
+          decorators?: boolean
+        }
+      | {
+          syntax: 'ecmascript'
+          jsx?: boolean
+          decorators?: boolean
+        }
     keepClassNames?: boolean
     transform?: {
       treatConstEnumAsEnum?: boolean
