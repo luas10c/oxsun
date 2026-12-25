@@ -114,7 +114,18 @@ fn rewriteOneSpecifier(
 }
 
 fn removeCommentNodes(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) !void {
+    if (!hasCommentRawJs(arena)) return;
     try removeCommentsFromNode(arena, alloc, program_id);
+}
+
+fn hasCommentRawJs(arena: *const ast.Arena) bool {
+    for (arena.nodes.items) |node| {
+        if (node == .raw_js) {
+            const code = node.raw_js.code;
+            if (code.len >= 2 and code[0] == '/' and (code[1] == '/' or code[1] == '*')) return true;
+        }
+    }
+    return false;
 }
 
 fn removeCommentsFromNode(arena: *ast.Arena, alloc: std.mem.Allocator, node_id: NodeId) anyerror!void {

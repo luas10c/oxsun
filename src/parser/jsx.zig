@@ -463,7 +463,10 @@ pub fn jsxNameToNode(self: *Parser, name: []const u8, span: @import("ast").Span)
     const has_colon = std.mem.indexOfScalar(u8, name, ':') != null;
     const is_intrinsic = name[0] >= 'a' and name[0] <= 'z' and std.mem.indexOfScalar(u8, name, '.') == null;
     if (is_intrinsic or has_colon) {
-        const raw = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{name});
+        const raw = try self.alloc.alloc(u8, name.len + 2);
+        raw[0] = '"';
+        @memcpy(raw[1 .. 1 + name.len], name);
+        raw[1 + name.len] = '"';
         return self.arena.push(.{ .str_lit = .{ .raw = raw, .value = name, .span = span } });
     }
     return self.jsxDottedExprToNode(name, span);
@@ -521,7 +524,7 @@ pub fn jsxBuildCallNode(
 ) anyerror!@import("ast").NodeId {
     if (self.opts.jsx_automatic) {
         var key_node: ?@import("ast").NodeId = null;
-        var filtered_props: std.ArrayListUnmanaged(@import("ast").ObjectProp) = .empty;
+        var dst: usize = 0;
         for (props_list.items) |prop| {
             switch (prop) {
                 .kv => |kv| {
@@ -533,21 +536,23 @@ pub fn jsxBuildCallNode(
                 },
                 else => {},
             }
-            try filtered_props.append(self.alloc, prop);
+            props_list.items[dst] = prop;
+            dst += 1;
         }
+        props_list.items.len = dst;
         const is_static_children = children.len > 1;
         if (children.len == 1) {
             const key = try self.arena.push(.{ .ident = .{ .name = "children", .span = span } });
-            try filtered_props.append(self.alloc, .{ .kv = .{ .key = key, .value = children[0], .computed = false, .span = span } });
+            try props_list.append(self.alloc, .{ .kv = .{ .key = key, .value = children[0], .computed = false, .span = span } });
         } else if (children.len > 1) {
             const elems = try self.alloc.alloc(?@import("ast").NodeId, children.len);
             for (children, 0..) |c, idx| elems[idx] = c;
             const arr = try self.arena.push(.{ .array_expr = .{ .elements = elems, .span = span } });
             const key = try self.arena.push(.{ .ident = .{ .name = "children", .span = span } });
-            try filtered_props.append(self.alloc, .{ .kv = .{ .key = key, .value = arr, .computed = false, .span = span } });
+            try props_list.append(self.alloc, .{ .kv = .{ .key = key, .value = arr, .computed = false, .span = span } });
         }
         const props_node = try self.arena.push(.{ .object_expr = .{
-            .props = try filtered_props.toOwnedSlice(self.alloc),
+            .props = try props_list.toOwnedSlice(self.alloc),
             .span = span,
         } });
         if (self.opts.jsx_dev) {
