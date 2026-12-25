@@ -469,7 +469,10 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             if (self.cur.kind == .lparen and self.parenFollowedByArrow()) {
                 return self.parseParenExprOrArrow(true, sp0);
             }
-            if ((self.cur.kind == .ident or self.cur.kind == .kw_of) and self.lx.peek().kind == .arrow) {
+            if ((self.cur.kind == .ident or self.cur.kind == .kw_of or self.cur.kind == .kw_await) and self.lx.peek().kind == .arrow) {
+                if (self.cur.kind == .kw_await) {
+                    return self.reportError(self.cur.span, "Cannot use 'await' as an identifier in an async context");
+                }
                 const param = try self.parseIdentExpr();
                 self.advance(); // =>
                 const saved_await_ctx = self.enterFunctionCtx(true, false);
@@ -644,6 +647,12 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
                     params[i] = try self.expressionToBindingPattern(item);
                     defaults[i] = null;
                 },
+            }
+            if (is_async) {
+                const pnode = self.arena.get(params[i]).*;
+                if (pnode == .ident and std.mem.eql(u8, pnode.ident.name, "await")) {
+                    return self.reportError(pnode.ident.span, "Cannot use 'await' as an identifier in an async context");
+                }
             }
         }
         const saved_await_ctx = self.enterFunctionCtx(is_async, false);

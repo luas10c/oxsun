@@ -23,7 +23,12 @@ pub fn parseFnDeclStmt(self: *Parser, is_async: bool) anyerror!@import("ast").No
     const saved_ctx = self.enterFunctionCtx(is_async, is_generator);
     defer self.restoreFunctionCtx(saved_ctx);
     var id: ?@import("ast").NodeId = null;
-    if (ops.isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
+    if (ops.isBindingNameKind(self.cur.kind)) {
+        if (is_async and self.cur.kind == .kw_await) {
+            return self.reportError(self.cur.span, "Cannot use 'await' as an identifier in an async context");
+        }
+        id = try self.parseIdentExpr();
+    }
     if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
     try self.expect(.lparen);
     const params = try self.parseFnParams();
@@ -69,7 +74,12 @@ pub fn parseFunctionExpression(self: *Parser, is_async: bool, sp0: @import("ast"
     const saved_ctx = self.enterFunctionCtx(is_async, is_generator);
     defer self.restoreFunctionCtx(saved_ctx);
     var id: ?@import("ast").NodeId = null;
-    if (ops.isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
+    if (ops.isBindingNameKind(self.cur.kind)) {
+        if (is_async and self.cur.kind == .kw_await) {
+            return self.reportError(self.cur.span, "Cannot use 'await' as an identifier in an async context");
+        }
+        id = try self.parseIdentExpr();
+    }
     if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
     try self.expect(.lparen);
     const params = try self.parseFnParams();
@@ -357,6 +367,12 @@ pub fn parseFnParams(self: *Parser) anyerror!FnParams {
         }
 
         const id = try self.parseBindingPattern();
+        if (self.await_ctx) {
+            const pnode = self.arena.get(id).*;
+            if (pnode == .ident and std.mem.eql(u8, pnode.ident.name, "await")) {
+                return self.reportError(pnode.ident.span, "Cannot use 'await' as an identifier in an async context");
+            }
+        }
         try ids.append(self.alloc, id);
         var t: ?@import("ast").NodeId = null;
         if (self.opts.typescript and self.cur.kind == .bang) self.advance();
@@ -554,6 +570,12 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
             .field;
 
         if (self.cur.kind == .lparen) {
+            if (is_async and is_constructor) {
+                return self.reportError(self.arena.get(key).span(), "Constructor can't be an async method");
+            }
+            if (is_async and (explicit_kind == .getter or explicit_kind == .setter)) {
+                return self.reportError(self.arena.get(key).span(), "'async' modifier cannot be used here.");
+            }
             self.advance();
             const saved_await_ctx = self.enterFunctionCtx(is_async, is_generator);
             errdefer self.restoreFunctionCtx(saved_await_ctx);

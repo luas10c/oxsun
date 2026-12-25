@@ -161,6 +161,20 @@ pub const Parser = struct {
     const MAX_EXPR_DEPTH: u32 = 1024;
     const MAX_STMT_DEPTH: u32 = 512;
 
+    pub fn reportError(self: *Parser, span: @import("ast").Span, message: []const u8) error{ParseError} {
+        const lc = lexer_mod.token.lineColAt(self.src, span.start);
+        self.diags.add(self.alloc, .{
+            .severity = .err,
+            .message = message,
+            .filename = self.filename,
+            .line = lc.line,
+            .col = lc.col,
+            .source_line = null,
+            .len = span.len(),
+        }) catch {};
+        return error.ParseError;
+    }
+
     pub fn depthError(self: *Parser) void {
         if (self.depth_error_reported) return;
         self.depth_error_reported = true;

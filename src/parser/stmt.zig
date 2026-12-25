@@ -239,6 +239,14 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         if (self.cur.kind == .kw_function) {
             return self.parseFnDeclStmt(true);
         }
+        if (!lexer_mod.token.hasNewlineBetween(self.lx.src, saved_async_tok.span.end, self.cur.span.start)) {
+            switch (self.cur.kind) {
+                .kw_class, .kw_enum, .kw_interface, .kw_namespace => {
+                    return self.reportError(saved_async_tok.span, "'async' modifier cannot be used here.");
+                },
+                else => {},
+            }
+        }
         const after_async = self.cur;
         self.cur = saved_async_tok;
         self.lx.peeked = after_async;
