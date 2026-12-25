@@ -50,6 +50,7 @@ pub const Parser = struct {
     jsx_uses_jsxdev: bool = false,
     jsx_uses_fragment: bool = false,
     await_ctx: bool = false,
+    in_async_fn: bool = false,
     gen_ctx: bool = false,
     saw_decorators: bool = false,
     in_return_type: bool = false,
@@ -82,15 +83,17 @@ pub const Parser = struct {
     pub fn peek(self: *Parser) lexer_mod.TokenKind {
         return self.cur.kind;
     }
-    pub const SavedFunctionCtx = struct { await_ctx: bool, gen_ctx: bool };
+    pub const SavedFunctionCtx = struct { await_ctx: bool, in_async_fn: bool, gen_ctx: bool };
     pub fn enterFunctionCtx(self: *Parser, is_async: bool, is_generator: bool) SavedFunctionCtx {
-        const saved = SavedFunctionCtx{ .await_ctx = self.await_ctx, .gen_ctx = self.gen_ctx };
+        const saved = SavedFunctionCtx{ .await_ctx = self.await_ctx, .in_async_fn = self.in_async_fn, .gen_ctx = self.gen_ctx };
         self.await_ctx = is_async;
+        self.in_async_fn = is_async;
         self.gen_ctx = is_generator;
         return saved;
     }
     pub fn restoreFunctionCtx(self: *Parser, saved: SavedFunctionCtx) void {
         self.await_ctx = saved.await_ctx;
+        self.in_async_fn = saved.in_async_fn;
         self.gen_ctx = saved.gen_ctx;
     }
     pub fn pushFnDecl(self: *Parser, v: @import("ast").FnDecl) !@import("ast").NodeId {

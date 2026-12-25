@@ -98,7 +98,14 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         const inner = try self.parseStatement();
         const node = self.arena.getMut(inner);
         switch (node.*) {
-            .var_decl => |*v| v.is_declare = true,
+            .var_decl => |*v| {
+                v.is_declare = true;
+                for (v.declarators) |d| {
+                    if (d.init != null) {
+                        return self.reportError(d.span, "Initializers are not allowed in ambient contexts.");
+                    }
+                }
+            },
             .fn_decl => |f| f.is_declare = true,
             .class_decl => |c| c.is_declare = true,
             else => {

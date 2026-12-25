@@ -143,6 +143,9 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
         const op = self.cur.kind;
         self.advance();
         const arg = try self.parseUnary();
+        if (self.arena.get(arg).* == .await_expr) {
+            return self.reportError(expr_span(self.arena, arg), "Cannot assign to this expression");
+        }
         const sp = expr_span(self.arena, arg);
         return try self.arena.push(.{ .update_expr = .{ .op = if (op == .plus2) .plus2 else .minus2, .prefix = true, .argument = arg, .span = sp } });
     }
@@ -295,6 +298,13 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
         .kw_this => {
             self.advance();
             return try self.arena.push(.{ .ident = .{ .name = "this", .span = sp0 } });
+        },
+        .kw_await => {
+            if (self.in_async_fn) {
+                return self.reportError(sp0, "Cannot use 'await' as an identifier in an async context");
+            }
+            self.advance();
+            return try self.arena.push(.{ .ident = .{ .name = "await", .span = sp0 } });
         },
         .kw_super => {
             self.advance();
@@ -736,6 +746,9 @@ pub fn parseObjectExpr(self: *Parser) anyerror!@import("ast").NodeId {
             self.advance();
         }
 
+        if (self.cur.kind == .private_name) {
+            return self.reportError(self.cur.span, "Private identifier is not allowed in property names");
+        }
         const key = if (self.cur.kind == .lparen and is_generator)
             try self.arena.push(.{ .ident = .{ .name = "", .span = self.cur.span } })
         else
