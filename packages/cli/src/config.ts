@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { TransformOptions } from '@dyndot/transform'
 
-export interface VsonicConfig extends TransformOptions {
+export interface Config extends TransformOptions {
   outDir?: string
   stripLeadingPaths?: boolean
   cache?: boolean | string
@@ -12,8 +12,8 @@ export interface VsonicConfig extends TransformOptions {
   quiet?: boolean
 }
 
-export type VsonicConfigFn = () => VsonicConfig | Promise<VsonicConfig>
-export type UserConfigExport = VsonicConfig | Promise<VsonicConfig> | VsonicConfigFn
+export type ConfigFn = () => Config | Promise<Config>
+export type UserConfigExport = Config | Promise<Config> | ConfigFn
 
 export function defineConfig(config: UserConfigExport): UserConfigExport {
   return config
@@ -28,7 +28,7 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
-export async function loadConfig(customPath?: string, cwd: string = process.cwd()): Promise<VsonicConfig | null> {
+export async function loadConfig(customPath?: string, cwd: string = process.cwd()): Promise<Config | null> {
   const target = customPath ?? 'dyndot.config.js'
   const fullPath = isAbsolute(target) ? target : resolve(cwd, target)
   if (!(await fileExists(fullPath))) return null
