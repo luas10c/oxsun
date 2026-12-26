@@ -6,7 +6,27 @@ const lexer_mod = @import("lexer");
 const ops = @import("./ops.zig");
 
 pub fn skipWs(src: []const u8, i: *usize) void {
-    while (i.* < src.len and (src[i.*] == ' ' or src[i.*] == '\t' or src[i.*] == '\n' or src[i.*] == '\r')) i.* += 1;
+    while (i.* < src.len) {
+        const c = src[i.*];
+        if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
+            i.* += 1;
+            continue;
+        }
+        if (c == '/' and i.* + 1 < src.len) {
+            if (src[i.* + 1] == '/') {
+                i.* += 2;
+                while (i.* < src.len and src[i.*] != '\n' and src[i.*] != '\r') i.* += 1;
+                continue;
+            }
+            if (src[i.* + 1] == '*') {
+                i.* += 2;
+                while (i.* + 1 < src.len and !(src[i.*] == '*' and src[i.* + 1] == '/')) i.* += 1;
+                if (i.* + 1 < src.len) i.* += 2;
+                continue;
+            }
+        }
+        break;
+    }
 }
 
 pub fn scanBraceExpr(src: []const u8, i: *usize) []const u8 {
@@ -345,6 +365,19 @@ pub fn consumeJsxRaw(self: *Parser) []const u8 {
                     in_s = cc;
                     i += 1;
                     continue;
+                }
+                if (cc == '/' and i + 1 < self.src.len) {
+                    if (self.src[i + 1] == '/') {
+                        i += 2;
+                        while (i < self.src.len and self.src[i] != '\n' and self.src[i] != '\r') i += 1;
+                        continue;
+                    }
+                    if (self.src[i + 1] == '*') {
+                        i += 2;
+                        while (i + 1 < self.src.len and !(self.src[i] == '*' and self.src[i + 1] == '/')) i += 1;
+                        if (i + 1 < self.src.len) i += 2;
+                        continue;
+                    }
                 }
                 if (cc == '{') { // consume balanced brace expr
                     var b: u32 = 1;
