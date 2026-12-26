@@ -1280,6 +1280,16 @@ fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
         },
         .object_expr => |o| {
             for (o.props) |p| switch (p) {
+                .shorthand => |k| {
+                    if (arena.get(k).* == .ident) {
+                        const ident = arena.get(k).ident;
+                        var buf: [32]u8 = undefined;
+                        const name = token_mod.decodeEscapedIdent(ident.name, &buf) orelse ident.name;
+                        if (isStrictFutureReserved(name)) {
+                            return .{ .span = ident.span, .message = "Unexpected strict mode reserved word" };
+                        }
+                    }
+                },
                 .kv => |kv| if (checkStrictExpr(arena, kv.value)) |err| return err,
                 .spread => |v| if (checkStrictExpr(arena, v)) |err| return err,
                 else => {},

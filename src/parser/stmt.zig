@@ -428,6 +428,9 @@ pub fn parseObjectBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
             break;
         }
 
+        if (!self.opts.typescript and self.cur.kind == .private_name) {
+            return self.reportError(self.cur.span, "Private identifier is not allowed in destructuring pattern");
+        }
         const key = try self.parsePropKey();
         const computed = self.last_prop_key_computed;
         var value: ?@import("ast").NodeId = null;

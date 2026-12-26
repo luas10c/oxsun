@@ -180,6 +180,12 @@ pub fn parseBinaryInner(self: *Parser, min_prec: u8) anyerror!@import("ast").Nod
         const op = self.cur.kind;
         self.advance();
         const next_min: u8 = if (op == .star2) prec else prec + 1;
+        if (!self.opts.typescript and op == .star2 and left != self.last_paren_expr) {
+            switch (self.arena.get(left).*) {
+                .unary_expr, .await_expr => return self.reportError(expr_span(self.arena, left), "Unary operator used immediately before exponentiation expression"),
+                else => {},
+            }
+        }
         const right = try self.parseBinary(next_min);
         if (!self.opts.typescript) {
             const is_op_nullish = op == .question2;
@@ -464,6 +470,9 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 const saved_no_in = self.no_in_operator;
                 self.no_in_operator = false;
                 defer self.no_in_operator = saved_no_in;
+                if (self.cur.kind == .dotdotdot) {
+                    return self.reportError(self.cur.span, "Spread argument is not allowed in import call");
+                }
                 const source = try self.parseAssign();
                 if (self.eat(.comma) and self.cur.kind != .rparen) {
                     _ = try self.parseAssign();
@@ -482,6 +491,9 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 const meta_id = try self.arena.push(.{ .import_meta = .{ .span = sp0 } });
                 const prop_name = self.arena.get(prop).ident.name;
                 if (std.mem.eql(u8, prop_name, "meta")) {
+                    if (!self.opts.typescript and self.opts.source_type != .module) {
+                        return self.reportError(sp0, "Cannot use 'import.meta' outside a module");
+                    }
                     return meta_id;
                 }
                 if ((std.mem.eql(u8, prop_name, "source") or std.mem.eql(u8, prop_name, "defer")) and self.cur.kind == .lparen) {
@@ -1016,6 +1028,19 @@ pub fn parseObjectExpr(self: *Parser) anyerror!@import("ast").NodeId {
                 .span = sp,
             } });
         } else {
+            if (!self.opts.typescript and !computed) {
+                switch (self.arena.get(key).*) {
+                    .num_lit, .str_lit, .bool_lit, .null_lit => {
+                        return self.reportError(expr_span(self.arena, key), "Invalid shorthand property initializer");
+                    },
+                    .ident => |id| {
+                        if (id.name.len > 0 and id.name[0] == '#') {
+                            return self.reportError(id.span, "Private identifier is not allowed in object literal");
+                        }
+                    },
+                    else => {},
+                }
+            }
             try props.append(self.alloc, .{ .shorthand = key });
         }
         if (!self.eat(.comma)) break;
