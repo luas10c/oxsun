@@ -1,5 +1,6 @@
 pub const class_names = @import("./class_names.zig");
 pub const decorators = @import("./decorators.zig");
+pub const define = @import("./define.zig");
 pub const elide_imports = @import("./elide_imports.zig");
 pub const json5 = @import("./json5.zig");
 pub const jsx = @import("./jsx.zig");

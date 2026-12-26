@@ -6,6 +6,7 @@ const aliases = @import("resolver").aliases;
 const class_names = @import("./class_names.zig");
 const modules = @import("./modules.zig");
 const decorators = @import("./decorators.zig");
+const define = @import("./define.zig");
 const jsx = @import("./jsx.zig");
 const minify = @import("./minify.zig");
 const react_compiler = @import("./react_compiler/mod.zig");
@@ -33,6 +34,7 @@ pub const PipelineConfig = struct {
     legacy_decorator: bool = false,
     decorator_metadata: bool = false,
     treat_const_enum_as_enum: bool = false,
+    defines: []const define.DefineEntry = &.{},
     aliases_cfg: aliases.AliasConfig = .{},
     paths_cfg: paths.FullPathsConfig = .{},
     remove_comments: bool = true,
@@ -67,6 +69,7 @@ pub fn run(
     if (cfg.jsx and (!strip_ran or strip_saw_jsx)) try jsx.transformJsx(arena, alloc, cfg.jsx_cfg, program_id);
     if (cfg.react_refresh) try react_refresh.transformFastRefresh(arena, alloc, cfg.src_file, program_id);
     if (cfg.react_compiler_19) try react_compiler.transformReact19(arena, alloc, program_id);
+    if (cfg.defines.len > 0) try define.applyDefines(arena, alloc, cfg.defines);
     if (cfg.minify) try minify.minifyProgram(arena, alloc, program_id);
     if (cfg.esmodule_interop and cfg.has_module_specifiers) {
         try modules.transformEsmInterop(arena, alloc, io, cfg.src_file, cfg.import_interop, program_id);

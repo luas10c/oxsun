@@ -10,6 +10,7 @@ const aliases = resolver.aliases;
 
 pub const Target = enum { es2020, es2022, es2024, esnext };
 pub const PathAlias = aliases.PathAlias;
+pub const DefineEntry = transform.define.DefineEntry;
 pub const ParserSyntax = enum { typescript, ecmascript };
 
 pub const ParserConfig = struct {
@@ -69,6 +70,7 @@ pub const Config = struct {
     emit_declaration_only: bool = false,
     allow_js: bool = false,
     paths: []const PathAlias = &.{},
+    defines: []const DefineEntry = &.{},
 };
 
 pub const TsCompilerOptions = struct {

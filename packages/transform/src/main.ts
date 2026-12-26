@@ -32,7 +32,10 @@ export interface TransformOptions {
     }
     target?: 'es2020' | 'es2022' | 'es2024' | 'esnext'
     declaration?: boolean
+    emitDeclarationOnly?: boolean
     check?: boolean
+    baseUrl?: string
+    paths?: Record<string, string | string[]>
   }
   module?: {
     type?: 'esm'
@@ -40,8 +43,12 @@ export interface TransformOptions {
     noInterop?: boolean
   }
   sourcemap?: boolean
+  inlineSourceMap?: boolean
+  inlineSources?: boolean
+  keepImportAttributes?: boolean
   minify?: boolean
   removeComments?: boolean
+  define?: Record<string, string>
 }
 
 export interface TransformDiagnostic {

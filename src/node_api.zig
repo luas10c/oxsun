@@ -74,6 +74,10 @@ pub extern fn napi_create_function(env: napi_env, utf8name: [*c]const u8, length
 pub extern fn napi_get_null(env: napi_env, result: *napi_value) napi_status;
 pub extern fn napi_get_named_property(env: napi_env, object: napi_value, utf8name: [*c]const u8, result: *napi_value) napi_status;
 pub extern fn napi_set_named_property(env: napi_env, object: napi_value, utf8name: [*c]const u8, value: napi_value) napi_status;
+pub extern fn napi_get_property_names(env: napi_env, object: napi_value, result: *napi_value) napi_status;
+pub extern fn napi_get_array_length(env: napi_env, value: napi_value, result: *u32) napi_status;
+pub extern fn napi_get_element(env: napi_env, object: napi_value, index: u32, result: *napi_value) napi_status;
+pub extern fn napi_is_array(env: napi_env, value: napi_value, result: *bool) napi_status;
 pub extern fn napi_set_element(env: napi_env, object: napi_value, index: u32, value: napi_value) napi_status;
 pub extern fn napi_throw_error(env: napi_env, code: [*c]const u8, msg: [*c]const u8) napi_status;
 pub extern fn napi_create_promise(env: napi_env, deferred: *napi_deferred, promise: *napi_value) napi_status;

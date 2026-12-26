@@ -367,7 +367,7 @@ pub fn compileWithArena(
         !cfg.check and !cfg.remove_comments and !cfg.transform.treat_const_enum_as_enum and
         !cfg.transform.react.refresh and
         (cfg.transform.react.compiler == null or !cfg.transform.react.compiler.?.enabled) and
-        cfg.paths.len == 0 and cfg.base_url == null)
+        cfg.paths.len == 0 and cfg.base_url == null and cfg.defines.len == 0)
     {
         const fast_code: ?[]u8 = if (!cfg.parser.jsx)
             if (typescript)
@@ -476,6 +476,7 @@ pub fn compileWithArena(
         .legacy_decorator = cfg.transform.legacy_decorator,
         .decorator_metadata = cfg.transform.decorator_metadata,
         .treat_const_enum_as_enum = cfg.transform.treat_const_enum_as_enum,
+        .defines = cfg.defines,
         .aliases_cfg = .{
             .aliases = cfg.paths,
             .src_file = filename,

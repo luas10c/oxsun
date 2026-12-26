@@ -88,19 +88,130 @@ fn getStringProp(env: napi_env, obj: napi_value, name: [:0]const u8, alloc: std.
     return getArgString(env, v, alloc) catch null;
 }
 
-fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned: *std.ArrayListUnmanaged([]u8)) config.Config {
+fn parsePaths(
+    env: napi_env,
+    obj: napi_value,
+    alloc: std.mem.Allocator,
+    owned_strings: *std.ArrayListUnmanaged([]u8),
+    owned_paths: *std.ArrayListUnmanaged(config.PathAlias),
+) void {
+    var ty: c.napi_valuetype = undefined;
+    if (!ok(c.napi_typeof(env, obj, &ty)) or ty != c.napi_object) return;
+
+    var keys: napi_value = null;
+    if (!ok(c.napi_get_property_names(env, obj, &keys))) return;
+    var len: u32 = 0;
+    if (!ok(c.napi_get_array_length(env, keys, &len))) return;
+
+    var i: u32 = 0;
+    while (i < len) : (i += 1) {
+        var key_val: napi_value = null;
+        if (!ok(c.napi_get_element(env, keys, i, &key_val))) continue;
+        const key = getArgString(env, key_val, alloc) catch continue;
+        defer key.deinit(alloc);
+
+        var entry_val: napi_value = null;
+        if (!ok(c.napi_get_named_property(env, obj, @ptrCast(key.bytes.ptr), &entry_val))) continue;
+
+        var is_arr: bool = false;
+        var target_val: napi_value = entry_val;
+        if (ok(c.napi_is_array(env, entry_val, &is_arr)) and is_arr) {
+            var arr_len: u32 = 0;
+            if (!ok(c.napi_get_array_length(env, entry_val, &arr_len)) or arr_len == 0) continue;
+            if (!ok(c.napi_get_element(env, entry_val, 0, &target_val))) continue;
+        }
+        const target = getArgString(env, target_val, alloc) catch continue;
+        defer target.deinit(alloc);
+
+        const is_wildcard = std.mem.indexOfScalar(u8, key.bytes, '*') != null;
+        const raw_prefix = if (is_wildcard)
+            key.bytes[0 .. std.mem.indexOfScalar(u8, key.bytes, '*').?]
+        else
+            key.bytes;
+        const raw_repl = if (std.mem.indexOfScalar(u8, target.bytes, '*')) |star|
+            target.bytes[0..star]
+        else
+            target.bytes;
+
+        const prefix = dupeRecorded(alloc, raw_prefix, owned_strings) orelse continue;
+        const repl = dupeRecorded(alloc, raw_repl, owned_strings) orelse continue;
+        owned_paths.append(alloc, .{
+            .prefix = prefix,
+            .replacement = repl,
+            .is_wildcard = is_wildcard,
+        }) catch {};
+    }
+}
+
+fn parseDefines(
+    env: napi_env,
+    obj: napi_value,
+    alloc: std.mem.Allocator,
+    owned_strings: *std.ArrayListUnmanaged([]u8),
+    owned_defines: *std.ArrayListUnmanaged(config.DefineEntry),
+) void {
+    var ty: c.napi_valuetype = undefined;
+    if (!ok(c.napi_typeof(env, obj, &ty)) or ty != c.napi_object) return;
+
+    var keys: napi_value = null;
+    if (!ok(c.napi_get_property_names(env, obj, &keys))) return;
+    var len: u32 = 0;
+    if (!ok(c.napi_get_array_length(env, keys, &len))) return;
+
+    var i: u32 = 0;
+    while (i < len) : (i += 1) {
+        var key_val: napi_value = null;
+        if (!ok(c.napi_get_element(env, keys, i, &key_val))) continue;
+        const key = getArgString(env, key_val, alloc) catch continue;
+        defer key.deinit(alloc);
+
+        var val_node: napi_value = null;
+        if (!ok(c.napi_get_named_property(env, obj, @ptrCast(key.bytes.ptr), &val_node))) continue;
+        const val = getArgString(env, val_node, alloc) catch continue;
+        defer val.deinit(alloc);
+
+        const k = dupeRecorded(alloc, key.bytes, owned_strings) orelse continue;
+        const v = dupeRecorded(alloc, val.bytes, owned_strings) orelse continue;
+        owned_defines.append(alloc, .{ .key = k, .value = v }) catch {};
+    }
+}
+
+fn parseOptions(
+    env: napi_env,
+    val: napi_value,
+    alloc: std.mem.Allocator,
+    owned: *std.ArrayListUnmanaged([]u8),
+    owned_paths: *std.ArrayListUnmanaged(config.PathAlias),
+    owned_defines: *std.ArrayListUnmanaged(config.DefineEntry),
+) config.Config {
     var cfg = config.Config{};
     var ty: c.napi_valuetype = undefined;
     if (!ok(c.napi_typeof(env, val, &ty)) or ty != c.napi_object) return cfg;
 
     if (getBoolProp(env, val, "sourcemap")) |sm| cfg.source_maps = sm;
+    if (getBoolProp(env, val, "inlineSourceMap")) |ism| cfg.inline_source_map = ism;
+    if (getBoolProp(env, val, "inlineSources")) |isrc| cfg.inline_sources = isrc;
+    if (getBoolProp(env, val, "keepImportAttributes")) |kia| cfg.keep_import_attributes = kia;
     if (getBoolProp(env, val, "minify")) |m| cfg.minify = m;
     if (getBoolProp(env, val, "removeComments")) |rc| cfg.remove_comments = rc;
+    if (getProp(env, val, "define")) |def_obj| {
+        parseDefines(env, def_obj, alloc, owned, owned_defines);
+        cfg.defines = owned_defines.items;
+    }
 
     if (getProp(env, val, "jsc")) |jsc| {
         if (getBoolProp(env, jsc, "declaration")) |d| cfg.declaration = d;
+        if (getBoolProp(env, jsc, "emitDeclarationOnly")) |edo| cfg.emit_declaration_only = edo;
         if (getBoolProp(env, jsc, "check")) |chk| cfg.check = chk;
         if (getBoolProp(env, jsc, "keepClassNames")) |kcn| cfg.keep_class_names = kcn;
+        if (getStringProp(env, jsc, "baseUrl", alloc)) |bu| {
+            defer bu.deinit(alloc);
+            if (dupeRecorded(alloc, bu.bytes, owned)) |d| cfg.base_url = d;
+        }
+        if (getProp(env, jsc, "paths")) |paths_obj| {
+            parsePaths(env, paths_obj, alloc, owned, owned_paths);
+            cfg.paths = owned_paths.items;
+        }
         if (getStringProp(env, jsc, "target", alloc)) |t| {
             defer t.deinit(alloc);
             if (std.mem.eql(u8, t.bytes, "es2020")) cfg.target = .es2020 else if (std.mem.eql(u8, t.bytes, "es2022")) cfg.target = .es2022 else if (std.mem.eql(u8, t.bytes, "es2024")) cfg.target = .es2024 else if (std.mem.eql(u8, t.bytes, "esnext")) cfg.target = .esnext;
@@ -262,12 +373,16 @@ const ParsedArgs = struct {
     source: OwnedString,
     cfg: config.Config,
     owned_cfg_strings: [][]u8 = &.{},
+    owned_paths: []config.PathAlias = &.{},
+    owned_defines: []config.DefineEntry = &.{},
 
     fn deinit(self: ParsedArgs, alloc: std.mem.Allocator) void {
         self.filename.deinit(alloc);
         self.source.deinit(alloc);
         for (self.owned_cfg_strings) |s| alloc.free(s);
         alloc.free(self.owned_cfg_strings);
+        alloc.free(self.owned_paths);
+        alloc.free(self.owned_defines);
     }
 };
 
@@ -338,14 +453,25 @@ fn parseArgs(env: napi_env, info: c.napi_callback_info, alloc: std.mem.Allocator
         for (owned_strings.items) |s| alloc.free(s);
         owned_strings.deinit(alloc);
     }
+    var owned_paths = std.ArrayListUnmanaged(config.PathAlias).empty;
+    errdefer owned_paths.deinit(alloc);
+    var owned_defines = std.ArrayListUnmanaged(config.DefineEntry).empty;
+    errdefer owned_defines.deinit(alloc);
     var cfg = config.Config{};
-    if (argc > 2 and argv[2] != null) cfg = parseOptions(env, argv[2], alloc, &owned_strings);
+    if (argc > 2 and argv[2] != null) cfg = parseOptions(env, argv[2], alloc, &owned_strings, &owned_paths, &owned_defines);
+
+    const paths_slice = try owned_paths.toOwnedSlice(alloc);
+    cfg.paths = paths_slice;
+    const defines_slice = try owned_defines.toOwnedSlice(alloc);
+    cfg.defines = defines_slice;
 
     return .{
         .filename = filename_owned,
         .source = source_owned,
         .cfg = cfg,
         .owned_cfg_strings = try owned_strings.toOwnedSlice(alloc),
+        .owned_paths = paths_slice,
+        .owned_defines = defines_slice,
     };
 }
 
@@ -381,6 +507,8 @@ const AsyncBox = struct {
     source: OwnedString,
     cfg: config.Config,
     owned_cfg_strings: [][]u8 = &.{},
+    owned_paths: []config.PathAlias = &.{},
+    owned_defines: []config.DefineEntry = &.{},
     read_file: bool = false,
     deferred: c.napi_deferred,
     work: c.napi_async_work = null,
@@ -392,6 +520,8 @@ const AsyncBox = struct {
         self.source.deinit(alloc);
         for (self.owned_cfg_strings) |s| alloc.free(s);
         alloc.free(self.owned_cfg_strings);
+        alloc.free(self.owned_paths);
+        alloc.free(self.owned_defines);
     }
 };
 
@@ -419,14 +549,25 @@ fn parseFileArgs(env: napi_env, info: c.napi_callback_info, alloc: std.mem.Alloc
         for (owned_strings.items) |s| alloc.free(s);
         owned_strings.deinit(alloc);
     }
+    var owned_paths = std.ArrayListUnmanaged(config.PathAlias).empty;
+    errdefer owned_paths.deinit(alloc);
+    var owned_defines = std.ArrayListUnmanaged(config.DefineEntry).empty;
+    errdefer owned_defines.deinit(alloc);
     var cfg = config.Config{};
-    if (argc > 1 and argv[1] != null) cfg = parseOptions(env, argv[1], alloc, &owned_strings);
+    if (argc > 1 and argv[1] != null) cfg = parseOptions(env, argv[1], alloc, &owned_strings, &owned_paths, &owned_defines);
+
+    const paths_slice = try owned_paths.toOwnedSlice(alloc);
+    cfg.paths = paths_slice;
+    const defines_slice = try owned_defines.toOwnedSlice(alloc);
+    cfg.defines = defines_slice;
 
     return .{
         .filename = filename_owned,
         .source = .{ .bytes = "", .alloc_len = 0 },
         .cfg = cfg,
         .owned_cfg_strings = try owned_strings.toOwnedSlice(alloc),
+        .owned_paths = paths_slice,
+        .owned_defines = defines_slice,
     };
 }
 
@@ -544,6 +685,8 @@ fn queueAsync(env: napi_env, args: ParsedArgs, read_file: bool, resource: []cons
         .source = args.source,
         .cfg = args.cfg,
         .owned_cfg_strings = args.owned_cfg_strings,
+        .owned_paths = args.owned_paths,
+        .owned_defines = args.owned_defines,
         .read_file = read_file,
         .deferred = deferred,
     };
