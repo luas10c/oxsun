@@ -641,6 +641,66 @@ pub const Lexer = struct {
         return re_tok;
     }
 
+    fn isValidRegexPattern(pattern: []const u8) bool {
+        var i: usize = 0;
+        var in_class = false;
+        while (i < pattern.len) : (i += 1) {
+            const c = pattern[i];
+            if (c == '\\') {
+                i += 1;
+                if (i >= pattern.len) return false;
+                continue;
+            }
+            if (c == '[') {
+                in_class = true;
+                continue;
+            }
+            if (c == ']' and in_class) {
+                in_class = false;
+                continue;
+            }
+            if (in_class) continue;
+            if (c == '(' and i + 1 < pattern.len and pattern[i + 1] == '?') {
+                i += 2;
+                if (i >= pattern.len) return false;
+                const ch = pattern[i];
+                if (ch == ':' or ch == '=' or ch == '!' or ch == '<') continue;
+                // ES2025 RegExp modifier group: (?add-remove:...)
+                var add_mask: u8 = 0;
+                var rem_mask: u8 = 0;
+                var in_rem = false;
+                var saw_colon = false;
+                while (i < pattern.len) : (i += 1) {
+                    const m = pattern[i];
+                    if (m == ':') {
+                        saw_colon = true;
+                        break;
+                    }
+                    if (m == '-') {
+                        if (in_rem) return false;
+                        in_rem = true;
+                        continue;
+                    }
+                    const bit: u8 = switch (m) {
+                        'i' => 1 << 0,
+                        'm' => 1 << 1,
+                        's' => 1 << 2,
+                        else => return false,
+                    };
+                    if (in_rem) {
+                        if ((rem_mask & bit) != 0 or (add_mask & bit) != 0) return false;
+                        rem_mask |= bit;
+                    } else {
+                        if ((add_mask & bit) != 0) return false;
+                        add_mask |= bit;
+                    }
+                }
+                if (!saw_colon or (add_mask == 0 and rem_mask == 0)) return false;
+            }
+        }
+        return true;
+    }
+
     fn readRegex(self: *Lexer) Token {
         const start = self.pos;
         const sl = self.line;
@@ -653,6 +713,9 @@ pub const Lexer = struct {
             const c = self.src[self.pos];
             if (c == '\\') {
                 if (self.pos + 1 < self.src.len) {
+                    const nc = self.src[self.pos + 1];
+                    if (nc == '\n' or nc == '\r') break;
+                    if (nc == 0xE2 and self.pos + 3 < self.src.len and self.src[self.pos + 2] == 0x80 and (self.src[self.pos + 3] == 0xA8 or self.src[self.pos + 3] == 0xA9)) break;
                     self.pos += 2;
                 } else {
                     self.pos += 1;
@@ -660,6 +723,7 @@ pub const Lexer = struct {
                 continue;
             }
             if (c == '\n' or c == '\r') break;
+            if (c == 0xE2 and self.pos + 2 < self.src.len and self.src[self.pos + 1] == 0x80 and (self.src[self.pos + 2] == 0xA8 or self.src[self.pos + 2] == 0xA9)) break;
             if (c == '[') {
                 in_class = true;
                 self.pos += 1;
@@ -671,13 +735,14 @@ pub const Lexer = struct {
                 continue;
             }
             if (c == '/' and !in_class) {
+                const pat_end = self.pos;
                 self.pos += 1;
                 closed = true;
                 const flags_start = self.pos;
                 while (self.pos < self.src.len and std.ascii.isAlphabetic(self.src[self.pos])) {
                     self.pos += 1;
                 }
-                if (!isValidRegexFlags(self.src[flags_start..self.pos])) {
+                if (!isValidRegexFlags(self.src[flags_start..self.pos]) or !isValidRegexPattern(self.src[start + 1 .. pat_end])) {
                     return .{
                         .kind = .invalid,
                         .span = self.spanFrom(start, sl, sc),
