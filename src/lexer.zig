@@ -32,7 +32,12 @@ pub const Lexer = struct {
     pub fn init(src: []const u8) Lexer {
         var start_pos: u32 = 0;
         if (std.mem.startsWith(u8, src, "#!")) {
-            while (start_pos < src.len and src[start_pos] != '\n') start_pos += 1;
+            while (start_pos < src.len) {
+                const c = src[start_pos];
+                if (c == '\n' or c == '\r') break;
+                if (c == 0xE2 and start_pos + 2 < src.len and src[start_pos + 1] == 0x80 and (src[start_pos + 2] == 0xA8 or src[start_pos + 2] == 0xA9)) break;
+                start_pos += 1;
+            }
         }
         return .{
             .src = src,

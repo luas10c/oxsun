@@ -57,7 +57,7 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     if (checkStmtList(arena, alloc, node.program.body, &scopes, false)) |err| return err;
     if (checkStrictNonSimpleParams(arena, alloc, is_strict)) |err| return err;
     if (checkClasses(arena, alloc, node.program.source_type == .module)) |err| return err;
-    if (checkObjectAccessors(arena)) |err| return err;
+    if (checkObjectAccessors(arena, alloc, is_strict)) |err| return err;
     if (checkSuperUsage(arena, alloc, program_id)) |err| return err;
     if (checkPrivateRefs(arena, alloc, program_id)) |err| return err;
     if (checkNewTarget(arena, program_id, false)) |err| return err;
@@ -608,7 +608,7 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator, is_module: bo
     return null;
 }
 
-fn checkObjectAccessors(arena: *const ast.Arena) ?Error {
+fn checkObjectAccessors(arena: *const ast.Arena, alloc: std.mem.Allocator, root_strict: bool) ?Error {
     for (arena.nodes.items, 0..) |n, idx| {
         if (n != .object_expr) continue;
         // Skip duplicate __proto__ check for destructuring assignment targets.
@@ -638,7 +638,6 @@ fn checkObjectAccessors(arena: *const ast.Arena) ?Error {
                 }
             },
             .method => |m| {
-                if (m.kind != .getter and m.kind != .setter) continue;
                 const fn_node = arena.get(m.value).*;
                 if (fn_node != .fn_expr) continue;
                 const f = fn_node.fn_expr;
@@ -649,6 +648,14 @@ fn checkObjectAccessors(arena: *const ast.Arena) ?Error {
                     if (f.params.len != 1 or arena.get(f.params[0]).* == .rest_elem) {
                         return .{ .span = f.span, .message = "Setter must have exactly one formal parameter" };
                     }
+                }
+                const fn_strict = root_strict or bodyHasUseStrict(arena, f.body);
+                if (fn_strict) {
+                    if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
+                    for (f.params) |pid| {
+                        if (checkStrictBindingPat(arena, pid)) |err| return err;
+                    }
+                    if (checkFunctionBody(arena, alloc, f.params, f.body, true, f.is_async, f.is_generator)) |err| return err;
                 }
             },
             else => {},
@@ -1205,6 +1212,14 @@ fn checkStmtList(
                             if (checkStrictBindingName(ident.name, ident.span)) |err| return err;
                         }
                         if (declareLexical(alloc, cur, ident.name, .class_decl, ident.span)) |err| return err;
+                    }
+                }
+            },
+            .import_decl => |im| {
+                for (im.specifiers) |sp| {
+                    if (arena.get(sp.local).* == .ident) {
+                        const ident = arena.get(sp.local).ident;
+                        if (declareLexical(alloc, cur, ident.name, .const_decl, ident.span)) |err| return err;
                     }
                 }
             },
