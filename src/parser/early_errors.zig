@@ -1,5 +1,6 @@
 const std = @import("std");
 const ast = @import("ast");
+const token_mod = @import("lexer").token;
 const NodeId = ast.NodeId;
 const Span = ast.Span;
 
@@ -15,19 +16,13 @@ const DeclKind = enum {
 
 const Scope = struct {
     is_fn_or_program: bool,
+    is_strict: bool,
     lexical: std.StringHashMapUnmanaged(DeclKind) = .empty,
     vars: std.StringHashMapUnmanaged(void) = .empty,
-    var_spans: std.ArrayListUnmanaged(VarEntry) = .empty,
-
-    const VarEntry = struct {
-        name: []const u8,
-        span: Span,
-    };
 
     fn deinit(self: *Scope, alloc: std.mem.Allocator) void {
         self.lexical.deinit(alloc);
         self.vars.deinit(alloc);
-        self.var_spans.deinit(alloc);
     }
 };
 
@@ -39,46 +34,197 @@ pub const Error = struct {
 pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) ?Error {
     const node = arena.get(program_id).*;
     if (node != .program) return null;
-    var root = Scope{ .is_fn_or_program = true };
+    const is_strict = node.program.source_type == .module or stmtsHaveUseStrict(arena, node.program.body);
+
+    var root = Scope{ .is_fn_or_program = true, .is_strict = is_strict };
     defer root.deinit(alloc);
     var scopes = std.ArrayListUnmanaged(*Scope).empty;
     defer scopes.deinit(alloc);
     scopes.append(alloc, &root) catch return null;
-    if (checkStmtList(arena, alloc, node.program.body, &scopes)) |err| return err;
-    return checkStrictNonSimpleParams(arena, alloc);
+
+    if (checkStmtList(arena, alloc, node.program.body, &scopes, false)) |err| return err;
+    if (checkStrictNonSimpleParams(arena, alloc, is_strict)) |err| return err;
+    if (checkClasses(arena, alloc)) |err| return err;
+    return null;
 }
 
-fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
+fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
+    for (arena.nodes.items) |n| {
+        const body: []const ast.ClassMember = switch (n) {
+            .class_decl => |c| c.body,
+            .class_expr => |c| c.body,
+            else => continue,
+        };
+        if (checkClassPrivateMembers(arena, alloc, body)) |err| return err;
+    }
+    return null;
+}
+
+const PrivateSlot = packed struct(u8) {
+    has_getter: bool = false,
+    has_setter: bool = false,
+    has_other: bool = false,
+    is_static: bool = false,
+    _pad: u4 = 0,
+};
+
+fn checkClassPrivateMembers(arena: *const ast.Arena, alloc: std.mem.Allocator, body: []const ast.ClassMember) ?Error {
+    var seen_instance = std.StringHashMapUnmanaged(PrivateSlot).empty;
+    defer seen_instance.deinit(alloc);
+    var seen_static = std.StringHashMapUnmanaged(PrivateSlot).empty;
+    defer seen_static.deinit(alloc);
+
+    for (body) |m| {
+        if (m.kind == .static_block) continue;
+        if (m.is_computed) continue;
+        const kn = arena.get(m.key).*;
+        if (kn != .ident) continue;
+        const name = kn.ident.name;
+        if (name.len == 0 or name[0] != '#') continue;
+
+        const map = if (m.is_static) &seen_static else &seen_instance;
+        var slot = map.get(name) orelse PrivateSlot{ .is_static = m.is_static };
+        switch (m.kind) {
+            .getter => {
+                if (slot.has_getter or slot.has_other) {
+                    return .{ .span = kn.ident.span, .message = "Private identifier has already been declared" };
+                }
+                slot.has_getter = true;
+            },
+            .setter => {
+                if (slot.has_setter or slot.has_other) {
+                    return .{ .span = kn.ident.span, .message = "Private identifier has already been declared" };
+                }
+                slot.has_setter = true;
+            },
+            else => {
+                if (slot.has_getter or slot.has_setter or slot.has_other) {
+                    return .{ .span = kn.ident.span, .message = "Private identifier has already been declared" };
+                }
+                slot.has_other = true;
+            },
+        }
+        map.put(alloc, name, slot) catch return null;
+    }
+    return null;
+}
+
+fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator, root_strict: bool) ?Error {
     for (arena.nodes.items) |n| {
         switch (n) {
             .fn_decl => |f| {
                 const non_simple = hasNonSimpleParams(arena, f.params, f.param_defaults);
-                if (bodyHasUseStrict(arena, f.body) and non_simple) {
+                const strict_body = bodyHasUseStrict(arena, f.body);
+                if (strict_body and non_simple) {
                     return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
                 }
-                if (non_simple or f.is_async or f.is_generator) {
+                const fn_strict = root_strict or strict_body;
+                if (non_simple or f.is_async or f.is_generator or fn_strict) {
                     if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
+                }
+                if (fn_strict) {
+                    for (f.params) |pid| {
+                        if (checkStrictBindingPat(arena, pid)) |err| return err;
+                    }
+                    if (f.id) |id| {
+                        if (arena.get(id).* == .ident) {
+                            if (checkStrictBindingName(arena.get(id).ident.name, arena.get(id).ident.span)) |err| return err;
+                        }
+                    }
                 }
             },
             .fn_expr => |f| {
                 const non_simple = hasNonSimpleParams(arena, f.params, f.param_defaults);
-                if (bodyHasUseStrict(arena, f.body) and non_simple) {
+                const strict_body = bodyHasUseStrict(arena, f.body);
+                if (strict_body and non_simple) {
                     return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
                 }
-                if (non_simple or f.is_async or f.is_generator) {
+                const fn_strict = root_strict or strict_body;
+                if (non_simple or f.is_async or f.is_generator or fn_strict) {
                     if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
                 }
-                if (checkFunctionBody(arena, alloc, f.params, f.body)) |err| return err;
+                if (fn_strict) {
+                    for (f.params) |pid| {
+                        if (checkStrictBindingPat(arena, pid)) |err| return err;
+                    }
+                    if (f.id) |id| {
+                        if (arena.get(id).* == .ident) {
+                            if (checkStrictBindingName(arena.get(id).ident.name, arena.get(id).ident.span)) |err| return err;
+                        }
+                    }
+                }
+                if (checkFunctionBody(arena, alloc, f.params, f.body, fn_strict)) |err| return err;
             },
             .arrow_fn => |f| {
-                if (bodyHasUseStrict(arena, f.body) and hasNonSimpleParams(arena, f.params, f.param_defaults)) {
+                const strict_body = bodyHasUseStrict(arena, f.body);
+                if (strict_body and hasNonSimpleParams(arena, f.params, f.param_defaults)) {
                     return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
                 }
                 if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
-                if (checkFunctionBody(arena, alloc, f.params, f.body)) |err| return err;
+                const fn_strict = root_strict or strict_body;
+                if (fn_strict) {
+                    for (f.params) |pid| {
+                        if (checkStrictBindingPat(arena, pid)) |err| return err;
+                    }
+                }
+                if (checkFunctionBody(arena, alloc, f.params, f.body, fn_strict)) |err| return err;
             },
             else => {},
         }
+    }
+    return null;
+}
+
+fn checkStrictBindingName(raw: []const u8, span: Span) ?Error {
+    var buf: [32]u8 = undefined;
+    const name = token_mod.decodeEscapedIdent(raw, &buf) orelse raw;
+    if (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments")) {
+        return .{ .span = span, .message = "Unexpected eval or arguments in strict mode" };
+    }
+    if (isStrictFutureReserved(name)) {
+        return .{ .span = span, .message = "Unexpected strict mode reserved word" };
+    }
+    return null;
+}
+
+fn isStrictFutureReserved(name: []const u8) bool {
+    return std.mem.eql(u8, name, "implements") or
+        std.mem.eql(u8, name, "interface") or
+        std.mem.eql(u8, name, "let") or
+        std.mem.eql(u8, name, "package") or
+        std.mem.eql(u8, name, "private") or
+        std.mem.eql(u8, name, "protected") or
+        std.mem.eql(u8, name, "public") or
+        std.mem.eql(u8, name, "static") or
+        std.mem.eql(u8, name, "yield");
+}
+
+fn checkStrictBindingPat(arena: *const ast.Arena, pat_id: NodeId) ?Error {
+    switch (arena.get(pat_id).*) {
+        .ident => |id| return checkStrictBindingName(id.name, id.span),
+        .assign_pat => |ap| return checkStrictBindingPat(arena, ap.left),
+        .rest_elem => |r| return checkStrictBindingPat(arena, r.argument),
+        .array_pat => |ap| {
+            for (ap.elements) |el| {
+                if (el) |eid| {
+                    if (checkStrictBindingPat(arena, eid)) |err| return err;
+                }
+            }
+            if (ap.rest) |r| return checkStrictBindingPat(arena, r);
+        },
+        .object_pat => |op| {
+            for (op.props) |p| switch (p) {
+                .assign => |a| {
+                    const target = a.value orelse a.key;
+                    if (checkStrictBindingPat(arena, target)) |err| return err;
+                },
+                .rest => |r| {
+                    if (checkStrictBindingPat(arena, r)) |err| return err;
+                },
+            };
+            if (op.rest) |r| return checkStrictBindingPat(arena, r);
+        },
+        else => {},
     }
     return null;
 }
@@ -149,7 +295,11 @@ fn hasNonSimpleParams(arena: *const ast.Arena, params: []const NodeId, defaults:
 fn bodyHasUseStrict(arena: *const ast.Arena, body_id: NodeId) bool {
     const body = arena.get(body_id).*;
     if (body != .block) return false;
-    for (body.block.body) |sid| {
+    return stmtsHaveUseStrict(arena, body.block.body);
+}
+
+fn stmtsHaveUseStrict(arena: *const ast.Arena, stmts: []const NodeId) bool {
+    for (stmts) |sid| {
         const stmt = arena.get(sid).*;
         if (stmt != .expr_stmt) return false;
         const expr = arena.get(stmt.expr_stmt.expr).*;
@@ -166,6 +316,7 @@ fn checkStmtList(
     alloc: std.mem.Allocator,
     stmts: []const NodeId,
     scopes: *std.ArrayListUnmanaged(*Scope),
+    in_fn: bool,
 ) ?Error {
     const cur = scopes.items[scopes.items.len - 1];
 
@@ -204,9 +355,9 @@ fn checkStmtList(
         }
     }
 
-    // Pass 2: recurse into nested blocks and functions.
+    // Pass 2: recurse into nested blocks, statements, and expressions.
     for (stmts) |sid| {
-        if (checkStmt(arena, alloc, sid, scopes)) |err| return err;
+        if (checkStmt(arena, alloc, sid, scopes, in_fn)) |err| return err;
     }
     return null;
 }
@@ -216,23 +367,46 @@ fn checkStmt(
     alloc: std.mem.Allocator,
     sid: NodeId,
     scopes: *std.ArrayListUnmanaged(*Scope),
+    in_fn: bool,
 ) ?Error {
+    const cur = scopes.items[scopes.items.len - 1];
     switch (arena.get(sid).*) {
+        .return_stmt => |r| {
+            if (!in_fn) return .{ .span = r.span, .message = "Illegal return statement" };
+            if (cur.is_strict) {
+                if (r.argument) |arg| return checkStrictExpr(arena, arg);
+            }
+        },
+        .expr_stmt => |e| {
+            if (cur.is_strict) return checkStrictExpr(arena, e.expr);
+        },
+        .var_decl => |v| {
+            if (cur.is_strict) {
+                for (v.declarators) |d| {
+                    if (d.init) |init_id| {
+                        if (checkStrictExpr(arena, init_id)) |err| return err;
+                    }
+                }
+            }
+        },
         .block => |b| {
-            var block_scope = Scope{ .is_fn_or_program = false };
+            var block_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict };
             defer block_scope.deinit(alloc);
             scopes.append(alloc, &block_scope) catch return null;
-            const err = checkStmtList(arena, alloc, b.body, scopes);
+            const err = checkStmtList(arena, alloc, b.body, scopes, in_fn);
             _ = scopes.pop();
             return err;
         },
         .if_stmt => |s| {
-            if (checkStmt(arena, alloc, s.consequent, scopes)) |err| return err;
-            if (s.alternate) |alt| return checkStmt(arena, alloc, alt, scopes);
+            if (cur.is_strict) {
+                if (checkStrictExpr(arena, s.cond)) |err| return err;
+            }
+            if (checkStmt(arena, alloc, s.consequent, scopes, in_fn)) |err| return err;
+            if (s.alternate) |alt| return checkStmt(arena, alloc, alt, scopes, in_fn);
         },
-        .while_stmt => |s| return checkStmt(arena, alloc, s.body, scopes),
+        .while_stmt => |s| return checkStmt(arena, alloc, s.body, scopes, in_fn),
         .for_stmt => |s| {
-            var for_scope = Scope{ .is_fn_or_program = false };
+            var for_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict };
             defer for_scope.deinit(alloc);
             scopes.append(alloc, &for_scope) catch return null;
             var err: ?Error = null;
@@ -249,35 +423,37 @@ fn checkStmt(
                         err = checkPatBinding(arena, alloc, d.id, kind, &for_scope, scopes);
                         if (err != null) break;
                     }
+                } else if (cur.is_strict) {
+                    err = checkStrictExpr(arena, init_id);
                 }
             }
-            if (err == null) err = checkStmt(arena, alloc, s.body, scopes);
+            if (err == null) err = checkStmt(arena, alloc, s.body, scopes, in_fn);
             _ = scopes.pop();
             return err;
         },
         .try_stmt => |t| {
-            if (checkStmt(arena, alloc, t.block, scopes)) |err| return err;
+            if (checkStmt(arena, alloc, t.block, scopes, in_fn)) |err| return err;
             if (t.handler) |h| {
-                var catch_scope = Scope{ .is_fn_or_program = false };
+                var catch_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict };
                 defer catch_scope.deinit(alloc);
                 scopes.append(alloc, &catch_scope) catch return null;
                 var err: ?Error = null;
                 if (h.param) |p| {
                     err = checkPatBinding(arena, alloc, p, .let_decl, &catch_scope, scopes);
                 }
-                if (err == null) err = checkStmt(arena, alloc, h.body, scopes);
+                if (err == null) err = checkStmt(arena, alloc, h.body, scopes, in_fn);
                 _ = scopes.pop();
                 if (err != null) return err;
             }
-            if (t.finalizer) |f| return checkStmt(arena, alloc, f, scopes);
+            if (t.finalizer) |f| return checkStmt(arena, alloc, f, scopes, in_fn);
         },
-        .labeled_stmt => |l| return checkStmt(arena, alloc, l.body, scopes),
+        .labeled_stmt => |l| return checkStmt(arena, alloc, l.body, scopes, in_fn),
         .switch_stmt => |sw| {
-            var sw_scope = Scope{ .is_fn_or_program = false };
+            var sw_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict };
             defer sw_scope.deinit(alloc);
             scopes.append(alloc, &sw_scope) catch return null;
             for (sw.cases) |c| {
-                if (checkStmtList(arena, alloc, c.body, scopes)) |err| {
+                if (checkStmtList(arena, alloc, c.body, scopes, in_fn)) |err| {
                     _ = scopes.pop();
                     return err;
                 }
@@ -285,17 +461,72 @@ fn checkStmt(
             _ = scopes.pop();
         },
         .fn_decl => |f| {
-            return checkFunctionBody(arena, alloc, f.params, f.body);
+            const fn_strict = cur.is_strict or bodyHasUseStrict(arena, f.body);
+            return checkFunctionBody(arena, alloc, f.params, f.body, fn_strict);
         },
         else => {},
     }
     return null;
 }
 
-fn checkFunctionBody(arena: *const ast.Arena, alloc: std.mem.Allocator, params: []const NodeId, body_id: NodeId) ?Error {
+fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
+    switch (arena.get(id).*) {
+        .assign_expr => |a| {
+            if (checkStrictAssignTarget(arena, a.left)) |err| return err;
+            return checkStrictExpr(arena, a.right);
+        },
+        .update_expr => |u| return checkStrictAssignTarget(arena, u.argument),
+        .seq_expr => |s| {
+            for (s.exprs) |eid| {
+                if (checkStrictExpr(arena, eid)) |err| return err;
+            }
+        },
+        else => {},
+    }
+    return null;
+}
+
+fn checkStrictAssignTarget(arena: *const ast.Arena, id: NodeId) ?Error {
+    switch (arena.get(id).*) {
+        .ident => |ident| {
+            var buf: [32]u8 = undefined;
+            const name = token_mod.decodeEscapedIdent(ident.name, &buf) orelse ident.name;
+            if (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments")) {
+                return .{ .span = ident.span, .message = "Unexpected eval or arguments in strict mode" };
+            }
+        },
+        .object_expr => |o| {
+            for (o.props) |p| switch (p) {
+                .shorthand => |k| if (checkStrictAssignTarget(arena, k)) |err| return err,
+                .kv => |kv| if (checkStrictAssignTarget(arena, kv.value)) |err| return err,
+                .spread => |v| if (checkStrictAssignTarget(arena, v)) |err| return err,
+                .method => {},
+            };
+        },
+        .array_expr => |a| {
+            for (a.elements) |el| {
+                if (el) |eid| {
+                    if (checkStrictAssignTarget(arena, eid)) |err| return err;
+                }
+            }
+        },
+        .spread_elem => |s| return checkStrictAssignTarget(arena, s.argument),
+        .assign_expr => |ae| return checkStrictAssignTarget(arena, ae.left),
+        else => {},
+    }
+    return null;
+}
+
+fn checkFunctionBody(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    params: []const NodeId,
+    body_id: NodeId,
+    is_strict: bool,
+) ?Error {
     const body = arena.get(body_id).*;
     if (body != .block) return null;
-    var fn_scope = Scope{ .is_fn_or_program = true };
+    var fn_scope = Scope{ .is_fn_or_program = true, .is_strict = is_strict };
     defer fn_scope.deinit(alloc);
     var scopes = std.ArrayListUnmanaged(*Scope).empty;
     defer scopes.deinit(alloc);
@@ -303,7 +534,7 @@ fn checkFunctionBody(arena: *const ast.Arena, alloc: std.mem.Allocator, params: 
     for (params) |pid| {
         if (checkPatBinding(arena, alloc, pid, .param, &fn_scope, &scopes)) |_| {}
     }
-    return checkStmtList(arena, alloc, body.block.body, &scopes);
+    return checkStmtList(arena, alloc, body.block.body, &scopes, true);
 }
 
 fn checkPatBinding(
@@ -316,6 +547,9 @@ fn checkPatBinding(
 ) ?Error {
     switch (arena.get(pat_id).*) {
         .ident => |id| {
+            if (cur.is_strict and kind != .param) {
+                if (checkStrictBindingName(id.name, id.span)) |err| return err;
+            }
             if (kind == .var_decl) {
                 return declareVar(alloc, scopes, id.name, id.span);
             }
@@ -360,14 +594,14 @@ fn declareLexical(
     span: Span,
 ) ?Error {
     if (scope.lexical.get(name)) |prev| {
-        // Two plain function declarations may coexist in non-strict script mode.
-        if (prev == .fn_decl and kind == .fn_decl) return null;
+        // Two plain function declarations may coexist only in non-strict script mode.
+        if (!scope.is_strict and prev == .fn_decl and kind == .fn_decl) return null;
         // Function declaration may shadow a parameter in non-strict mode.
-        if (prev == .param and kind == .fn_decl) return null;
+        if (!scope.is_strict and prev == .param and kind == .fn_decl) return null;
         return .{ .span = span, .message = "Identifier has already been declared" };
     }
     if (scope.vars.contains(name)) {
-        if (kind == .fn_decl) return null;
+        if (!scope.is_strict and kind == .fn_decl) return null;
         return .{ .span = span, .message = "Identifier has already been declared" };
     }
     scope.lexical.put(alloc, name, kind) catch return null;
@@ -380,7 +614,6 @@ fn declareVar(
     name: []const u8,
     span: Span,
 ) ?Error {
-    // Hoist up to the enclosing function/program scope, checking every intermediate lexical scope.
     var idx = scopes.items.len;
     while (idx > 0) {
         idx -= 1;
