@@ -48,6 +48,212 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     if (checkStrictNonSimpleParams(arena, alloc, is_strict)) |err| return err;
     if (checkClasses(arena, alloc)) |err| return err;
     if (checkSuperUsage(arena, alloc, program_id)) |err| return err;
+    if (checkPrivateRefs(arena, alloc, program_id)) |err| return err;
+    return null;
+}
+
+fn checkPrivateRefs(arena: *const ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) ?Error {
+    var env = std.ArrayListUnmanaged(std.StringHashMapUnmanaged(void)).empty;
+    defer {
+        for (env.items) |*m| m.deinit(alloc);
+        env.deinit(alloc);
+    }
+    return checkPrivateRefsNode(arena, alloc, program_id, &env);
+}
+
+fn privateEnvContains(env: *const std.ArrayListUnmanaged(std.StringHashMapUnmanaged(void)), name: []const u8) bool {
+    var i = env.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (env.items[i].contains(name)) return true;
+    }
+    return false;
+}
+
+fn checkPrivateRefsNode(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    id: NodeId,
+    env: *std.ArrayListUnmanaged(std.StringHashMapUnmanaged(void)),
+) ?Error {
+    switch (arena.get(id).*) {
+        .program => |p| {
+            for (p.body) |sid| if (checkPrivateRefsNode(arena, alloc, sid, env)) |err| return err;
+        },
+        .block => |b| {
+            for (b.body) |sid| if (checkPrivateRefsNode(arena, alloc, sid, env)) |err| return err;
+        },
+        .expr_stmt => |e| return checkPrivateRefsNode(arena, alloc, e.expr, env),
+        .return_stmt => |r| if (r.argument) |a| return checkPrivateRefsNode(arena, alloc, a, env),
+        .throw_stmt => |t| return checkPrivateRefsNode(arena, alloc, t.argument, env),
+        .if_stmt => |s| {
+            if (checkPrivateRefsNode(arena, alloc, s.cond, env)) |err| return err;
+            if (checkPrivateRefsNode(arena, alloc, s.consequent, env)) |err| return err;
+            if (s.alternate) |a| return checkPrivateRefsNode(arena, alloc, a, env);
+        },
+        .while_stmt => |s| {
+            if (checkPrivateRefsNode(arena, alloc, s.cond, env)) |err| return err;
+            return checkPrivateRefsNode(arena, alloc, s.body, env);
+        },
+        .for_stmt => |s| {
+            if (s.init) |i| if (checkPrivateRefsNode(arena, alloc, i, env)) |err| return err;
+            if (s.cond) |c| if (checkPrivateRefsNode(arena, alloc, c, env)) |err| return err;
+            if (s.update) |u| if (checkPrivateRefsNode(arena, alloc, u, env)) |err| return err;
+            return checkPrivateRefsNode(arena, alloc, s.body, env);
+        },
+        .try_stmt => |t| {
+            if (checkPrivateRefsNode(arena, alloc, t.block, env)) |err| return err;
+            if (t.handler) |h| if (checkPrivateRefsNode(arena, alloc, h.body, env)) |err| return err;
+            if (t.finalizer) |f| return checkPrivateRefsNode(arena, alloc, f, env);
+        },
+        .labeled_stmt => |l| return checkPrivateRefsNode(arena, alloc, l.body, env),
+        .switch_stmt => |sw| {
+            if (checkPrivateRefsNode(arena, alloc, sw.disc, env)) |err| return err;
+            for (sw.cases) |c| {
+                if (c.cond) |cond| if (checkPrivateRefsNode(arena, alloc, cond, env)) |err| return err;
+                for (c.body) |sid| if (checkPrivateRefsNode(arena, alloc, sid, env)) |err| return err;
+            }
+        },
+        .var_decl => |v| {
+            for (v.declarators) |d| {
+                if (d.init) |i| if (checkPrivateRefsNode(arena, alloc, i, env)) |err| return err;
+            }
+        },
+        .export_decl => |e| switch (e.kind) {
+            .decl => |d| return checkPrivateRefsNode(arena, alloc, d, env),
+            .default_decl => |d| return checkPrivateRefsNode(arena, alloc, d, env),
+            .default_expr => |d| return checkPrivateRefsNode(arena, alloc, d, env),
+            else => {},
+        },
+        .fn_decl => |f| {
+            for (f.param_defaults) |md| if (md) |d| if (checkPrivateRefsNode(arena, alloc, d, env)) |err| return err;
+            return checkPrivateRefsNode(arena, alloc, f.body, env);
+        },
+        .fn_expr => |f| {
+            for (f.param_defaults) |md| if (md) |d| if (checkPrivateRefsNode(arena, alloc, d, env)) |err| return err;
+            return checkPrivateRefsNode(arena, alloc, f.body, env);
+        },
+        .arrow_fn => |a| {
+            for (a.param_defaults) |md| if (md) |d| if (checkPrivateRefsNode(arena, alloc, d, env)) |err| return err;
+            return checkPrivateRefsNode(arena, alloc, a.body, env);
+        },
+        .class_decl => |c| return checkPrivateRefsClass(arena, alloc, c.super_class, c.body, env),
+        .class_expr => |c| return checkPrivateRefsClass(arena, alloc, c.super_class, c.body, env),
+        .member_expr => |m| {
+            if (!m.computed) {
+                const pn = arena.get(m.prop).*;
+                if (pn == .ident and pn.ident.name.len > 0 and pn.ident.name[0] == '#' and
+                    std.mem.indexOfScalar(u8, pn.ident.name, '\\') == null)
+                {
+                    if (!privateEnvContains(env, pn.ident.name)) {
+                        return .{ .span = pn.ident.span, .message = "Private field must be declared in an enclosing class" };
+                    }
+                }
+            } else {
+                if (checkPrivateRefsNode(arena, alloc, m.prop, env)) |err| return err;
+            }
+            return checkPrivateRefsNode(arena, alloc, m.object, env);
+        },
+        .call_expr => |c| {
+            if (checkPrivateRefsNode(arena, alloc, c.callee, env)) |err| return err;
+            for (c.args) |arg| if (checkPrivateRefsNode(arena, alloc, arg.expr, env)) |err| return err;
+        },
+        .new_expr => |n| {
+            if (checkPrivateRefsNode(arena, alloc, n.callee, env)) |err| return err;
+            for (n.args) |arg| if (checkPrivateRefsNode(arena, alloc, arg.expr, env)) |err| return err;
+        },
+        .binary_expr => |b| {
+            if (checkPrivateRefsNode(arena, alloc, b.left, env)) |err| return err;
+            return checkPrivateRefsNode(arena, alloc, b.right, env);
+        },
+        .unary_expr => |u| return checkPrivateRefsNode(arena, alloc, u.argument, env),
+        .update_expr => |u| return checkPrivateRefsNode(arena, alloc, u.argument, env),
+        .assign_expr => |a| {
+            if (checkPrivateRefsNode(arena, alloc, a.left, env)) |err| return err;
+            return checkPrivateRefsNode(arena, alloc, a.right, env);
+        },
+        .cond_expr => |c| {
+            if (checkPrivateRefsNode(arena, alloc, c.cond, env)) |err| return err;
+            if (checkPrivateRefsNode(arena, alloc, c.consequent, env)) |err| return err;
+            return checkPrivateRefsNode(arena, alloc, c.alternate, env);
+        },
+        .array_expr => |a| {
+            for (a.elements) |el| if (el) |eid| if (checkPrivateRefsNode(arena, alloc, eid, env)) |err| return err;
+        },
+        .object_expr => |o| {
+            for (o.props) |p| switch (p) {
+                .shorthand => |k| if (checkPrivateRefsNode(arena, alloc, k, env)) |err| return err,
+                .kv => |kv| {
+                    if (kv.computed) if (checkPrivateRefsNode(arena, alloc, kv.key, env)) |err| return err;
+                    if (checkPrivateRefsNode(arena, alloc, kv.value, env)) |err| return err;
+                },
+                .spread => |v| if (checkPrivateRefsNode(arena, alloc, v, env)) |err| return err,
+                .method => |m| {
+                    if (m.computed) if (checkPrivateRefsNode(arena, alloc, m.key, env)) |err| return err;
+                    if (checkPrivateRefsNode(arena, alloc, m.value, env)) |err| return err;
+                },
+            };
+        },
+        .seq_expr => |s| {
+            for (s.exprs) |eid| if (checkPrivateRefsNode(arena, alloc, eid, env)) |err| return err;
+        },
+        .spread_elem => |s| return checkPrivateRefsNode(arena, alloc, s.argument, env),
+        .await_expr => |a| return checkPrivateRefsNode(arena, alloc, a.argument, env),
+        .yield_expr => |y| if (y.argument) |a| return checkPrivateRefsNode(arena, alloc, a, env),
+        .template_lit => |t| {
+            for (t.exprs) |eid| if (checkPrivateRefsNode(arena, alloc, eid, env)) |err| return err;
+        },
+        else => {},
+    }
+    return null;
+}
+
+fn checkPrivateRefsClass(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    super_class: ?NodeId,
+    body: []const ast.ClassMember,
+    env: *std.ArrayListUnmanaged(std.StringHashMapUnmanaged(void)),
+) ?Error {
+    // Heritage clause is evaluated in the OUTER private environment.
+    if (super_class) |sc| {
+        if (checkPrivateRefsNode(arena, alloc, sc, env)) |err| return err;
+    }
+    var declared = std.StringHashMapUnmanaged(void).empty;
+    var has_escaped_private = false;
+    for (body) |m| {
+        if (m.kind == .static_block or m.is_computed) continue;
+        const kn = arena.get(m.key).*;
+        if (kn == .ident and kn.ident.name.len > 0 and kn.ident.name[0] == '#') {
+            if (std.mem.indexOfScalar(u8, kn.ident.name, '\\') != null) {
+                has_escaped_private = true;
+            }
+            declared.put(alloc, kn.ident.name, {}) catch {
+                declared.deinit(alloc);
+                return null;
+            };
+        }
+    }
+    if (has_escaped_private) {
+        declared.deinit(alloc);
+        return null;
+    }
+    env.append(alloc, declared) catch {
+        declared.deinit(alloc);
+        return null;
+    };
+    defer {
+        var popped = env.pop().?;
+        popped.deinit(alloc);
+    }
+    for (body) |m| {
+        if (m.is_computed) {
+            if (checkPrivateRefsNode(arena, alloc, m.key, env)) |err| return err;
+        }
+        if (m.value) |v| {
+            if (checkPrivateRefsNode(arena, alloc, v, env)) |err| return err;
+        }
+    }
     return null;
 }
 
@@ -310,6 +516,9 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
                     }
                     if ((m.kind == .field or m.kind == .auto_accessor) and std.mem.eql(u8, kn.ident.name, "constructor")) {
                         return .{ .span = kn.ident.span, .message = "Classes may not have a field named 'constructor'" };
+                    }
+                    if (!m.is_static and (m.kind == .getter or m.kind == .setter) and std.mem.eql(u8, kn.ident.name, "constructor")) {
+                        return .{ .span = kn.ident.span, .message = "Class constructor may not be an accessor" };
                     }
                 }
             }
