@@ -49,12 +49,29 @@ pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
     }
     if (ops.isAssignOp(self.cur.kind)) {
         const op = self.cur.kind;
+        if (!isValidAssignTarget(self.arena, left, op == .eq, self.opts.typescript)) {
+            return self.reportError(left_span(self.arena, left), "Invalid left-hand side in assignment");
+        }
         self.advance();
         const right = try self.parseAssign();
         const sp = left_span(self.arena, left);
         return try self.arena.push(.{ .assign_expr = .{ .left = left, .op = ops.toAssignOp(op), .right = right, .span = sp } });
     }
     return left;
+}
+
+fn isValidAssignTarget(arena: *const @import("ast").Arena, id: @import("ast").NodeId, is_simple_eq: bool, is_ts: bool) bool {
+    return switch (arena.get(id).*) {
+        .ident => true,
+        .undefined_ref => true,
+        .member_expr => |m| !m.optional,
+        .object_expr, .object_pat, .array_expr, .array_pat => is_simple_eq,
+        .ts_as_expr => |e| is_ts and isValidAssignTarget(arena, e.expr, is_simple_eq, is_ts),
+        .ts_satisfies => |e| is_ts and isValidAssignTarget(arena, e.expr, is_simple_eq, is_ts),
+        .ts_non_null => |e| is_ts and isValidAssignTarget(arena, e.expr, is_simple_eq, is_ts),
+        .ts_type_assert => |e| is_ts and isValidAssignTarget(arena, e.expr, is_simple_eq, is_ts),
+        else => false,
+    };
 }
 pub fn parseCond(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
     return self.parseCondInner(min_prec);
