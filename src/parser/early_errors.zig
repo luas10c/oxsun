@@ -17,6 +17,8 @@ const DeclKind = enum {
 const Scope = struct {
     is_fn_or_program: bool,
     is_strict: bool,
+    in_async: bool = false,
+    in_gen: bool = false,
     lexical: std.StringHashMapUnmanaged(DeclKind) = .empty,
     vars: std.StringHashMapUnmanaged(void) = .empty,
 
@@ -80,7 +82,7 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
                         if (checkStrictBindingPat(arena, pid)) |err| return err;
                         if (checkContextBindingPat(arena, pid, f.is_async, f.is_generator)) |err| return err;
                     }
-                    if (checkFunctionBody(arena, alloc, f.params, f.body, true)) |err| return err;
+                    if (checkFunctionBody(arena, alloc, f.params, f.body, true, f.is_async, f.is_generator)) |err| return err;
                 }
             }
         }
@@ -323,7 +325,7 @@ fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator,
                         }
                     }
                 }
-                if (checkFunctionBody(arena, alloc, f.params, f.body, fn_strict)) |err| return err;
+                if (checkFunctionBody(arena, alloc, f.params, f.body, fn_strict, f.is_async, f.is_generator)) |err| return err;
             },
             .arrow_fn => |f| {
                 const strict_body = bodyHasUseStrict(arena, f.body);
@@ -340,7 +342,7 @@ fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator,
                         if (checkStrictBindingPat(arena, pid)) |err| return err;
                     }
                 }
-                if (checkFunctionBody(arena, alloc, f.params, f.body, fn_strict)) |err| return err;
+                if (checkFunctionBody(arena, alloc, f.params, f.body, fn_strict, f.is_async, false)) |err| return err;
             },
             else => {},
         }
@@ -566,7 +568,7 @@ fn checkStmt(
             }
         },
         .block => |b| {
-            var block_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict };
+            var block_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict, .in_async = cur.in_async, .in_gen = cur.in_gen };
             defer block_scope.deinit(alloc);
             scopes.append(alloc, &block_scope) catch return null;
             const err = checkStmtList(arena, alloc, b.body, scopes, in_fn);
@@ -590,7 +592,7 @@ fn checkStmt(
         },
         .for_stmt => |s| {
             if (checkSingleStmtDecl(arena, s.body, cur.is_strict)) |err| return err;
-            var for_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict };
+            var for_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict, .in_async = cur.in_async, .in_gen = cur.in_gen };
             defer for_scope.deinit(alloc);
             scopes.append(alloc, &for_scope) catch return null;
             var err: ?Error = null;
@@ -618,7 +620,7 @@ fn checkStmt(
         .try_stmt => |t| {
             if (checkStmt(arena, alloc, t.block, scopes, in_fn)) |err| return err;
             if (t.handler) |h| {
-                var catch_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict };
+                var catch_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict, .in_async = cur.in_async, .in_gen = cur.in_gen };
                 defer catch_scope.deinit(alloc);
                 scopes.append(alloc, &catch_scope) catch return null;
                 var err: ?Error = null;
@@ -633,7 +635,7 @@ fn checkStmt(
         },
         .labeled_stmt => |l| return checkStmt(arena, alloc, l.body, scopes, in_fn),
         .switch_stmt => |sw| {
-            var sw_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict };
+            var sw_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict, .in_async = cur.in_async, .in_gen = cur.in_gen };
             defer sw_scope.deinit(alloc);
             scopes.append(alloc, &sw_scope) catch return null;
             for (sw.cases) |c| {
@@ -646,7 +648,7 @@ fn checkStmt(
         },
         .fn_decl => |f| {
             const fn_strict = cur.is_strict or bodyHasUseStrict(arena, f.body);
-            return checkFunctionBody(arena, alloc, f.params, f.body, fn_strict);
+            return checkFunctionBody(arena, alloc, f.params, f.body, fn_strict, f.is_async, f.is_generator);
         },
         else => {},
     }
@@ -679,6 +681,36 @@ fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
             for (s.exprs) |eid| {
                 if (checkStrictExpr(arena, eid)) |err| return err;
             }
+        },
+        .binary_expr => |b| {
+            if (checkStrictExpr(arena, b.left)) |err| return err;
+            return checkStrictExpr(arena, b.right);
+        },
+        .unary_expr => |u| return checkStrictExpr(arena, u.argument),
+        .cond_expr => |c| {
+            if (checkStrictExpr(arena, c.cond)) |err| return err;
+            if (checkStrictExpr(arena, c.consequent)) |err| return err;
+            return checkStrictExpr(arena, c.alternate);
+        },
+        .call_expr => |c| {
+            if (checkStrictExpr(arena, c.callee)) |err| return err;
+            for (c.args) |arg| {
+                if (checkStrictExpr(arena, arg.expr)) |err| return err;
+            }
+        },
+        .array_expr => |a| {
+            for (a.elements) |el| {
+                if (el) |eid| {
+                    if (checkStrictExpr(arena, eid)) |err| return err;
+                }
+            }
+        },
+        .object_expr => |o| {
+            for (o.props) |p| switch (p) {
+                .kv => |kv| if (checkStrictExpr(arena, kv.value)) |err| return err,
+                .spread => |v| if (checkStrictExpr(arena, v)) |err| return err,
+                else => {},
+            };
         },
         else => {},
     }
@@ -722,10 +754,12 @@ fn checkFunctionBody(
     params: []const NodeId,
     body_id: NodeId,
     is_strict: bool,
+    in_async: bool,
+    in_gen: bool,
 ) ?Error {
     const body = arena.get(body_id).*;
     if (body != .block) return null;
-    var fn_scope = Scope{ .is_fn_or_program = true, .is_strict = is_strict };
+    var fn_scope = Scope{ .is_fn_or_program = true, .is_strict = is_strict, .in_async = in_async, .in_gen = in_gen };
     defer fn_scope.deinit(alloc);
     var scopes = std.ArrayListUnmanaged(*Scope).empty;
     defer scopes.deinit(alloc);
@@ -748,6 +782,9 @@ fn checkPatBinding(
         .ident => |id| {
             if (cur.is_strict and kind != .param) {
                 if (checkStrictBindingName(id.name, id.span)) |err| return err;
+            }
+            if ((cur.in_async or cur.in_gen) and kind != .param) {
+                if (checkContextBindingPat(arena, pat_id, cur.in_async, cur.in_gen)) |err| return err;
             }
             if (kind == .var_decl) {
                 return declareVar(alloc, scopes, id.name, id.span);
