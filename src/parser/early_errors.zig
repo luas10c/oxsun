@@ -47,6 +47,231 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     if (checkStmtList(arena, alloc, node.program.body, &scopes, false)) |err| return err;
     if (checkStrictNonSimpleParams(arena, alloc, is_strict)) |err| return err;
     if (checkClasses(arena, alloc)) |err| return err;
+    if (checkSuperUsage(arena, alloc, program_id)) |err| return err;
+    return null;
+}
+
+fn checkSuperUsage(arena: *const ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) ?Error {
+    // Track nodes that legally own `super.prop` / `super()` so we can check all others in O(N).
+    var method_nodes = std.AutoHashMapUnmanaged(u32, void).empty;
+    defer method_nodes.deinit(alloc);
+    var derived_ctors = std.AutoHashMapUnmanaged(u32, void).empty;
+    defer derived_ctors.deinit(alloc);
+
+    for (arena.nodes.items) |n| {
+        switch (n) {
+            .class_decl => |c| {
+                const has_super = c.super_class != null;
+                for (c.body) |m| {
+                    if (m.kind == .method or m.kind == .getter or m.kind == .setter or m.kind == .constructor) {
+                        if (m.value) |vid| {
+                            method_nodes.put(alloc, vid, {}) catch return null;
+                            if (m.kind == .constructor and has_super) {
+                                derived_ctors.put(alloc, vid, {}) catch return null;
+                            }
+                        }
+                    } else if (m.kind == .static_block) {
+                        if (m.value) |vid| method_nodes.put(alloc, vid, {}) catch return null;
+                    }
+                }
+            },
+            .class_expr => |c| {
+                const has_super = c.super_class != null;
+                for (c.body) |m| {
+                    if (m.kind == .method or m.kind == .getter or m.kind == .setter or m.kind == .constructor) {
+                        if (m.value) |vid| {
+                            method_nodes.put(alloc, vid, {}) catch return null;
+                            if (m.kind == .constructor and has_super) {
+                                derived_ctors.put(alloc, vid, {}) catch return null;
+                            }
+                        }
+                    } else if (m.kind == .static_block) {
+                        if (m.value) |vid| method_nodes.put(alloc, vid, {}) catch return null;
+                    }
+                }
+            },
+            .object_expr => |o| {
+                for (o.props) |p| switch (p) {
+                    .method => |m| method_nodes.put(alloc, m.value, {}) catch return null,
+                    else => {},
+                };
+            },
+            else => {},
+        }
+    }
+
+    return checkSuperNode(arena, program_id, &method_nodes, &derived_ctors, false, false);
+}
+
+fn checkSuperNode(
+    arena: *const ast.Arena,
+    id: NodeId,
+    method_nodes: *const std.AutoHashMapUnmanaged(u32, void),
+    derived_ctors: *const std.AutoHashMapUnmanaged(u32, void),
+    allow_super_prop: bool,
+    allow_super_call: bool,
+) ?Error {
+    switch (arena.get(id).*) {
+        .program => |p| {
+            for (p.body) |sid| {
+                if (checkSuperNode(arena, sid, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            }
+        },
+        .block => |b| {
+            for (b.body) |sid| {
+                if (checkSuperNode(arena, sid, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            }
+        },
+        .expr_stmt => |e| return checkSuperNode(arena, e.expr, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+        .return_stmt => |r| if (r.argument) |a| return checkSuperNode(arena, a, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+        .throw_stmt => |t| return checkSuperNode(arena, t.argument, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+        .if_stmt => |s| {
+            if (checkSuperNode(arena, s.cond, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            if (checkSuperNode(arena, s.consequent, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            if (s.alternate) |a| return checkSuperNode(arena, a, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .while_stmt => |s| {
+            if (checkSuperNode(arena, s.cond, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            return checkSuperNode(arena, s.body, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .for_stmt => |s| {
+            if (s.init) |i| if (checkSuperNode(arena, i, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            if (s.cond) |c| if (checkSuperNode(arena, c, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            if (s.update) |u| if (checkSuperNode(arena, u, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            return checkSuperNode(arena, s.body, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .try_stmt => |t| {
+            if (checkSuperNode(arena, t.block, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            if (t.handler) |h| if (checkSuperNode(arena, h.body, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            if (t.finalizer) |f| return checkSuperNode(arena, f, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .labeled_stmt => |l| return checkSuperNode(arena, l.body, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+        .switch_stmt => |sw| {
+            if (checkSuperNode(arena, sw.disc, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            for (sw.cases) |c| {
+                if (c.cond) |cond| if (checkSuperNode(arena, cond, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+                for (c.body) |sid| if (checkSuperNode(arena, sid, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            }
+        },
+        .var_decl => |v| {
+            for (v.declarators) |d| {
+                if (d.init) |i| if (checkSuperNode(arena, i, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            }
+        },
+        .export_decl => |e| switch (e.kind) {
+            .decl => |d| return checkSuperNode(arena, d, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+            .default_decl => |d| return checkSuperNode(arena, d, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+            .default_expr => |d| return checkSuperNode(arena, d, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+            else => {},
+        },
+        .fn_decl => |f| {
+            // Regular function declaration always resets `super` permissions.
+            for (f.params) |p| if (checkSuperNode(arena, p, method_nodes, derived_ctors, false, false)) |err| return err;
+            for (f.param_defaults) |md| if (md) |d| if (checkSuperNode(arena, d, method_nodes, derived_ctors, false, false)) |err| return err;
+            return checkSuperNode(arena, f.body, method_nodes, derived_ctors, false, false);
+        },
+        .fn_expr => |f| {
+            const is_method = method_nodes.contains(id);
+            const is_derived_ctor = derived_ctors.contains(id);
+            const sp = is_method;
+            const sc = is_derived_ctor;
+            for (f.params) |p| if (checkSuperNode(arena, p, method_nodes, derived_ctors, sp, sc)) |err| return err;
+            for (f.param_defaults) |md| if (md) |d| if (checkSuperNode(arena, d, method_nodes, derived_ctors, sp, sc)) |err| return err;
+            return checkSuperNode(arena, f.body, method_nodes, derived_ctors, sp, sc);
+        },
+        .arrow_fn => |a| {
+            // Arrow functions inherit `super` permissions from enclosing scope.
+            for (a.params) |p| if (checkSuperNode(arena, p, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            for (a.param_defaults) |md| if (md) |d| if (checkSuperNode(arena, d, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            return checkSuperNode(arena, a.body, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .class_decl => |c| {
+            if (c.super_class) |sc| if (checkSuperNode(arena, sc, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            for (c.body) |m| {
+                if (m.is_computed) if (checkSuperNode(arena, m.key, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+                if (m.value) |v| {
+                    const allow_sp = m.kind == .field or m.kind == .auto_accessor or m.kind == .static_block;
+                    if (checkSuperNode(arena, v, method_nodes, derived_ctors, allow_sp, false)) |err| return err;
+                }
+            }
+        },
+        .class_expr => |c| {
+            if (c.super_class) |sc| if (checkSuperNode(arena, sc, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            for (c.body) |m| {
+                if (m.is_computed) if (checkSuperNode(arena, m.key, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+                if (m.value) |v| {
+                    const allow_sp = m.kind == .field or m.kind == .auto_accessor or m.kind == .static_block;
+                    if (checkSuperNode(arena, v, method_nodes, derived_ctors, allow_sp, false)) |err| return err;
+                }
+            }
+        },
+        .object_expr => |o| {
+            for (o.props) |p| switch (p) {
+                .shorthand => |k| if (checkSuperNode(arena, k, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err,
+                .kv => |kv| {
+                    if (kv.computed) if (checkSuperNode(arena, kv.key, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+                    if (checkSuperNode(arena, kv.value, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+                },
+                .spread => |v| if (checkSuperNode(arena, v, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err,
+                .method => |m| {
+                    if (m.computed) if (checkSuperNode(arena, m.key, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+                    if (checkSuperNode(arena, m.value, method_nodes, derived_ctors, true, false)) |err| return err;
+                },
+            };
+        },
+        .call_expr => |c| {
+            const callee = arena.get(c.callee).*;
+            if (callee == .ident and std.mem.eql(u8, callee.ident.name, "super")) {
+                if (!allow_super_call) {
+                    return .{ .span = c.span, .message = "'super' call unexpected here" };
+                }
+            } else if (checkSuperNode(arena, c.callee, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            for (c.args) |arg| {
+                if (checkSuperNode(arena, arg.expr, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            }
+        },
+        .member_expr => |m| {
+            const obj = arena.get(m.object).*;
+            if (obj == .ident and std.mem.eql(u8, obj.ident.name, "super")) {
+                if (!allow_super_prop) {
+                    return .{ .span = m.span, .message = "'super' keyword unexpected here" };
+                }
+            } else if (checkSuperNode(arena, m.object, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            if (m.computed) return checkSuperNode(arena, m.prop, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .binary_expr => |b| {
+            if (checkSuperNode(arena, b.left, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            return checkSuperNode(arena, b.right, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .unary_expr => |u| return checkSuperNode(arena, u.argument, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+        .update_expr => |u| return checkSuperNode(arena, u.argument, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+        .assign_expr => |a| {
+            if (checkSuperNode(arena, a.left, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            return checkSuperNode(arena, a.right, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .cond_expr => |c| {
+            if (checkSuperNode(arena, c.cond, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            if (checkSuperNode(arena, c.consequent, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            return checkSuperNode(arena, c.alternate, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .array_expr => |a| {
+            for (a.elements) |el| if (el) |eid| if (checkSuperNode(arena, eid, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+        },
+        .seq_expr => |s| {
+            for (s.exprs) |eid| if (checkSuperNode(arena, eid, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+        },
+        .spread_elem => |s| return checkSuperNode(arena, s.argument, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+        .await_expr => |a| return checkSuperNode(arena, a.argument, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+        .yield_expr => |y| if (y.argument) |a| return checkSuperNode(arena, a, method_nodes, derived_ctors, allow_super_prop, allow_super_call),
+        .template_lit => |t| {
+            for (t.exprs) |eid| if (checkSuperNode(arena, eid, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+        },
+        .new_expr => |n| {
+            if (checkSuperNode(arena, n.callee, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            for (n.args) |arg| if (checkSuperNode(arena, arg.expr, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+        },
+        else => {},
+    }
     return null;
 }
 
