@@ -519,6 +519,34 @@ pub const Lexer = struct {
         };
     }
 
+    fn isValidRegexFlags(flags: []const u8) bool {
+        var seen: u8 = 0;
+        var has_u = false;
+        var has_v = false;
+        for (flags) |ch| {
+            const bit: u8 = switch (ch) {
+                'd' => 1 << 0,
+                'g' => 1 << 1,
+                'i' => 1 << 2,
+                'm' => 1 << 3,
+                's' => 1 << 4,
+                'u' => blk: {
+                    has_u = true;
+                    break :blk 1 << 5;
+                },
+                'v' => blk: {
+                    has_v = true;
+                    break :blk 1 << 6;
+                },
+                'y' => 1 << 7,
+                else => return false,
+            };
+            if (seen & bit != 0) return false;
+            seen |= bit;
+        }
+        return !(has_u and has_v);
+    }
+
     fn readRegex(self: *Lexer) Token {
         const start = self.pos;
         const sl = self.line;
@@ -551,8 +579,16 @@ pub const Lexer = struct {
             if (c == '/' and !in_class) {
                 self.pos += 1;
                 closed = true;
+                const flags_start = self.pos;
                 while (self.pos < self.src.len and std.ascii.isAlphabetic(self.src[self.pos])) {
                     self.pos += 1;
+                }
+                if (!isValidRegexFlags(self.src[flags_start..self.pos])) {
+                    return .{
+                        .kind = .invalid,
+                        .span = self.spanFrom(start, sl, sc),
+                        .raw = self.src[start..self.pos],
+                    };
                 }
                 break;
             }
