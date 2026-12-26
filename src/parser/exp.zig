@@ -65,16 +65,64 @@ pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
 
 fn isValidAssignTarget(arena: *const @import("ast").Arena, id: @import("ast").NodeId, is_simple_eq: bool, is_ts: bool) bool {
     return switch (arena.get(id).*) {
-        .ident => true,
+        .ident => |ident| is_ts or !@import("lexer").token.isEscapedReservedWord(ident.name),
         .undefined_ref => true,
         .member_expr => |m| !m.optional,
-        .object_expr, .object_pat, .array_expr, .array_pat => is_simple_eq,
+        .object_pat, .array_pat => is_simple_eq,
+        .object_expr => |o| is_simple_eq and isValidObjectAssignTarget(arena, o, is_ts),
+        .array_expr => |a| is_simple_eq and isValidArrayAssignTarget(arena, a, is_ts),
         .ts_as_expr => |e| is_ts and isValidAssignTarget(arena, e.expr, is_simple_eq, is_ts),
         .ts_satisfies => |e| is_ts and isValidAssignTarget(arena, e.expr, is_simple_eq, is_ts),
         .ts_non_null => |e| is_ts and isValidAssignTarget(arena, e.expr, is_simple_eq, is_ts),
         .ts_type_assert => |e| is_ts and isValidAssignTarget(arena, e.expr, is_simple_eq, is_ts),
         else => false,
     };
+}
+
+fn isValidObjectAssignTarget(arena: *const @import("ast").Arena, o: @import("ast").ObjectExpr, is_ts: bool) bool {
+    for (o.props, 0..) |prop, idx| {
+        switch (prop) {
+            .shorthand => |key| {
+                if (!isValidAssignTarget(arena, key, true, is_ts)) return false;
+            },
+            .kv => |kv| {
+                const v = arena.get(kv.value).*;
+                if (v == .assign_expr) {
+                    if (v.assign_expr.op != .eq) return false;
+                    if (!isValidAssignTarget(arena, v.assign_expr.left, true, is_ts)) return false;
+                } else if (!isValidAssignTarget(arena, kv.value, true, is_ts)) {
+                    return false;
+                }
+            },
+            .spread => |val| {
+                if (idx + 1 != o.props.len) return false;
+                if (!isValidAssignTarget(arena, val, false, is_ts)) return false;
+            },
+            .method => return false,
+        }
+    }
+    return true;
+}
+
+fn isValidArrayAssignTarget(arena: *const @import("ast").Arena, a: @import("ast").ArrayExpr, is_ts: bool) bool {
+    for (a.elements, 0..) |maybe_el, idx| {
+        const el_id = maybe_el orelse continue;
+        const el = arena.get(el_id).*;
+        switch (el) {
+            .spread_elem => |s| {
+                if (idx + 1 != a.elements.len) return false;
+                if (!isValidAssignTarget(arena, s.argument, true, is_ts)) return false;
+            },
+            .assign_expr => |ae| {
+                if (ae.op != .eq) return false;
+                if (!isValidAssignTarget(arena, ae.left, true, is_ts)) return false;
+            },
+            else => {
+                if (!isValidAssignTarget(arena, el_id, true, is_ts)) return false;
+            },
+        }
+    }
+    return true;
 }
 pub fn parseCond(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
     return self.parseCondInner(min_prec);
