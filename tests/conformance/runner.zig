@@ -286,11 +286,29 @@ fn parseTest262Meta(src: []const u8) Test262Meta {
 
 fn checkBabelMeta(io: std.Io, alloc: std.mem.Allocator, full_path: []const u8) ExpectedOutcome {
     const dir = std.fs.path.dirname(full_path) orelse return .valid;
-    const opt_path = std.fs.path.join(alloc, &.{ dir, "options.json" }) catch return .valid;
-    defer alloc.free(opt_path);
-    const data = std.Io.Dir.cwd().readFileAlloc(io, opt_path, alloc, std.Io.Limit.limited(64 * 1024)) catch return .valid;
-    defer alloc.free(data);
-    if (std.mem.indexOf(u8, data, "\"throws\"") != null) return .invalid_parse;
+    if (std.fs.path.join(alloc, &.{ dir, "options.json" })) |opt_path| {
+        defer alloc.free(opt_path);
+        if (std.Io.Dir.cwd().readFileAlloc(io, opt_path, alloc, std.Io.Limit.limited(64 * 1024))) |data| {
+            defer alloc.free(data);
+            if (std.mem.indexOf(u8, data, "\"throws\"") != null) return .invalid_parse;
+        } else |_| {}
+    } else |_| {}
+    if (std.fs.path.join(alloc, &.{ dir, "output.json" })) |out_path| {
+        defer alloc.free(out_path);
+        if (std.Io.Dir.cwd().readFileAlloc(io, out_path, alloc, std.Io.Limit.limited(256 * 1024))) |data| {
+            defer alloc.free(data);
+            if (std.mem.indexOf(u8, data, "\"errors\": [") != null or
+                std.mem.indexOf(u8, data, "\"errors\":[") != null)
+            {
+                // Empty errors array means valid; non-empty means expected parse error.
+                if (std.mem.indexOf(u8, data, "\"errors\": []") == null and
+                    std.mem.indexOf(u8, data, "\"errors\":[]") == null)
+                {
+                    return .invalid_parse;
+                }
+            }
+        } else |_| {}
+    } else |_| {}
     return .valid;
 }
 

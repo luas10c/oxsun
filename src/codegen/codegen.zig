@@ -1469,7 +1469,7 @@ pub const Codegen = struct {
     }
 
     fn genNew(self: *Codegen, n: ast.NewExpr) !void {
-        const wrap = self.calleeNeedsParens(n.callee);
+        const wrap = self.calleeNeedsParens(n.callee) or self.arena.get(n.callee).* == .import_call;
         try self.w("new ");
         if (wrap) try self.w("(");
         try self.gen(n.callee);
