@@ -191,6 +191,9 @@ pub fn bracketFollowedByMemberEnd(self: *Parser) bool {
 
 pub fn parseDecoratorList(self: *Parser) anyerror![]@import("ast").NodeId {
     if (self.cur.kind == .at) self.saw_decorators = true;
+    const saved_in_decorator = self.in_decorator;
+    self.in_decorator = true;
+    defer self.in_decorator = saved_in_decorator;
     var decorators = std.ArrayListUnmanaged(@import("ast").NodeId).empty;
     while (self.cur.kind == .at) {
         self.advance();
@@ -224,21 +227,21 @@ pub fn ltStartsTypeArgsCall(self: *Parser) bool {
                 depth -= 1;
                 if (depth == 0) {
                     const n = lx.next().kind;
-                    return n == .lparen or n == .template_no_sub or n == .template_head;
+                    return n == .lparen or n == .template_no_sub or n == .template_head or (self.in_decorator and n == .rparen);
                 }
             },
             .gt2, .gt2_eq => {
                 depth -= @min(depth, 2);
                 if (depth == 0) {
                     const n = lx.next().kind;
-                    return n == .lparen or n == .template_no_sub or n == .template_head;
+                    return n == .lparen or n == .template_no_sub or n == .template_head or (self.in_decorator and n == .rparen);
                 }
             },
             .gt3, .gt3_eq => {
                 depth -= @min(depth, 3);
                 if (depth == 0) {
                     const n = lx.next().kind;
-                    return n == .lparen or n == .template_no_sub or n == .template_head;
+                    return n == .lparen or n == .template_no_sub or n == .template_head or (self.in_decorator and n == .rparen);
                 }
             },
             .eof => return false,

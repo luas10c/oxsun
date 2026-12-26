@@ -55,6 +55,7 @@ pub const Parser = struct {
     saw_decorators: bool = false,
     in_return_type: bool = false,
     decorator_stop_at_computed: bool = false,
+    in_decorator: bool = false,
     no_in_operator: bool = false,
     saw_imports: bool = false,
     saw_module_specifier: bool = false,

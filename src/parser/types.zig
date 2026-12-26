@@ -218,7 +218,7 @@ pub fn skipType(self: *Parser) void {
             if (k == .arrow and prev_kind == .rparen and self.in_return_type and initial_paren_closed) break;
             if (!expecting_operand and k == .lbrace) break;
             if (!expecting_operand and ops.isStatementStartKind(k)) break;
-            if (!expecting_operand and (k == .kw_readonly or k == .kw_accessor)) break;
+            if (!expecting_operand and (k == .kw_readonly or k == .kw_accessor or k == .at)) break;
             if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByColon()) break;
             if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByMethodParams()) break;
             if (!expecting_operand and k == .ident and !asserts_mode) break;
