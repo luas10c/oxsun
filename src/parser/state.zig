@@ -279,7 +279,23 @@ pub const Parser = struct {
             try body.insert(self.alloc, 0, import_id);
         }
         const span = @import("ast").Span{ .start = 0, .end = @intCast(self.src.len) };
-        return try self.arena.pushProgram(.{ .body = try body.toOwnedSlice(self.alloc), .source_type = self.opts.source_type, .span = span });
+        const program_id = try self.arena.pushProgram(.{ .body = try body.toOwnedSlice(self.alloc), .source_type = self.opts.source_type, .span = span });
+        if (!self.opts.typescript and self.parse_error_count == 0) {
+            if (@import("./early_errors.zig").checkProgram(self.arena, self.alloc, program_id)) |ee| {
+                self.parse_error_count += 1;
+                const lc = lexer_mod.token.lineColAt(self.src, ee.span.start);
+                self.diags.add(self.alloc, .{
+                    .severity = .err,
+                    .message = ee.message,
+                    .filename = self.filename,
+                    .line = lc.line,
+                    .col = lc.col,
+                    .source_line = sourceLineAt(self.src, ee.span.start),
+                    .len = @max(ee.span.len(), 1),
+                }) catch {};
+            }
+        }
+        return program_id;
     }
 
     pub fn recover(self: *Parser) void {
