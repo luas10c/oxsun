@@ -94,10 +94,13 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned:
     if (!ok(c.napi_typeof(env, val, &ty)) or ty != c.napi_object) return cfg;
 
     if (getBoolProp(env, val, "sourcemap")) |sm| cfg.source_maps = sm;
+    if (getBoolProp(env, val, "minify")) |m| cfg.minify = m;
+    if (getBoolProp(env, val, "removeComments")) |rc| cfg.remove_comments = rc;
 
     if (getProp(env, val, "jsc")) |jsc| {
         if (getBoolProp(env, jsc, "declaration")) |d| cfg.declaration = d;
         if (getBoolProp(env, jsc, "check")) |chk| cfg.check = chk;
+        if (getBoolProp(env, jsc, "keepClassNames")) |kcn| cfg.keep_class_names = kcn;
         if (getStringProp(env, jsc, "target", alloc)) |t| {
             defer t.deinit(alloc);
             if (std.mem.eql(u8, t.bytes, "es2020")) cfg.target = .es2020 else if (std.mem.eql(u8, t.bytes, "es2022")) cfg.target = .es2022 else if (std.mem.eql(u8, t.bytes, "es2024")) cfg.target = .es2024 else if (std.mem.eql(u8, t.bytes, "esnext")) cfg.target = .esnext;
@@ -120,6 +123,7 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned:
         if (getProp(env, jsc, "transform")) |tr| {
             if (getBoolProp(env, tr, "legacyDecorator")) |legacy| cfg.transform.legacy_decorator = legacy;
             if (getBoolProp(env, tr, "decoratorMetadata")) |meta| cfg.transform.decorator_metadata = meta;
+            if (getBoolProp(env, tr, "treatConstEnumAsEnum")) |tce| cfg.transform.treat_const_enum_as_enum = tce;
             if (getProp(env, tr, "react")) |react| {
                 if (getStringProp(env, react, "runtime", alloc)) |rt| {
                     defer rt.deinit(alloc);
@@ -160,6 +164,12 @@ fn parseOptions(env: napi_env, val: napi_value, alloc: std.mem.Allocator, owned:
     }
 
     if (getProp(env, val, "module")) |module| {
+        if (getStringProp(env, module, "type", alloc)) |mt| {
+            defer mt.deinit(alloc);
+            if (std.mem.eql(u8, mt.bytes, "esm")) {
+                cfg.module.target = .esm;
+            }
+        }
         if (getBoolProp(env, module, "strict")) |strict| cfg.module.strict = strict;
         if (getBoolProp(env, module, "noInterop")) |no_interop| cfg.module.es_module_interop = !no_interop;
     }

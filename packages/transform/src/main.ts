@@ -20,10 +20,11 @@ export interface TransformOptions {
     transform?: {
       treatConstEnumAsEnum?: boolean
       react?: {
-        runtime?: 'classic' | 'automatic'
+        runtime?: 'classic' | 'automatic' | 'automatic_dev' | 'jsxdev'
         factory?: string
         fragment?: string
         importSource?: string
+        refresh?: boolean
         compiler?: boolean | { enabled?: boolean; target?: '17' | '18' | '19' }
       }
       legacyDecorator?: boolean
@@ -39,6 +40,8 @@ export interface TransformOptions {
     noInterop?: boolean
   }
   sourcemap?: boolean
+  minify?: boolean
+  removeComments?: boolean
 }
 
 export interface TransformDiagnostic {

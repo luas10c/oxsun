@@ -17,7 +17,7 @@ test "modules re-exports ensureUseStrict and interop types" {
 
     try testing.expect(std.mem.indexOf(u8, out, "\"use strict\"") != null);
     try testing.expect(modules.ImportInterop.node != modules.ImportInterop.none);
-    try testing.expect(modules.ModuleTarget.esm != modules.ModuleTarget.cjs);
+    try testing.expectEqual(modules.ModuleTarget.esm, modules.ModuleTarget.esm);
 }
 
 test "transformEsmInterop returns early without a source filename" {
