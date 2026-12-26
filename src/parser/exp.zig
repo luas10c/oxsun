@@ -332,6 +332,17 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
                 expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = true, .optional = true, .span = sp } });
                 continue;
             }
+            if (self.opts.typescript and self.cur.kind == .lt and self.ltStartsTypeArgsCall()) {
+                in_optional_chain = true;
+                self.skipTypeParams();
+                if (self.cur.kind == .lparen) {
+                    self.advance();
+                    const args = try self.parseArguments();
+                    const sp = expr_span(self.arena, expr);
+                    expr = try self.arena.pushCallExpr(.{ .callee = expr, .args = args, .optional = true, .span = sp });
+                }
+                continue;
+            }
             if (self.cur.kind == .lparen) {
                 self.advance();
                 const args = try self.parseArguments();

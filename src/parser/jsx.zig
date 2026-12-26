@@ -129,6 +129,13 @@ pub fn skipTypeTokens(lx: *lexer_mod.Lexer, stop_at_final_arrow: bool) usize {
                 break;
             }
             if (stop_at_final_arrow and k == .arrow and prev_kind == .rparen and initial_paren_closed) {
+                var sub = lx.*;
+                _ = skipTypeTokens(&sub, false);
+                if (sub.next().kind == .arrow) {
+                    expecting = true;
+                    end = tok.span.end;
+                    continue;
+                }
                 lx.peeked = tok;
                 break;
             }

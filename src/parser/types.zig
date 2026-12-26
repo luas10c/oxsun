@@ -215,7 +215,11 @@ pub fn skipType(self: *Parser) void {
             if ((k == .kw_as or k == .kw_satisfies) and !expecting_operand) break;
             if (k == .question) pending_conditional = true;
             if (k == .arrow and prev_kind != .rparen) break;
-            if (k == .arrow and prev_kind == .rparen and self.in_return_type and initial_paren_closed) break;
+            if (k == .arrow and prev_kind == .rparen and self.in_return_type and initial_paren_closed) {
+                var sub = self.lx;
+                _ = jsx_helpers.skipTypeTokens(&sub, false);
+                if (sub.next().kind != .arrow) break;
+            }
             if (!expecting_operand and k == .lbrace) break;
             if (!expecting_operand and ops.isStatementStartKind(k)) break;
             if (!expecting_operand and (k == .kw_readonly or k == .kw_accessor or k == .at)) break;
