@@ -58,6 +58,7 @@ pub const Parser = struct {
     no_in_operator: bool = false,
     saw_imports: bool = false,
     saw_module_specifier: bool = false,
+    last_paren_expr: u32 = std.math.maxInt(u32),
 
     pub fn init(src: []const u8, filename: []const u8, node_arena: *@import("ast").Arena, alloc: std.mem.Allocator, diags: *diagnostics.DiagnosticList, opts: ParseOptions) Parser {
         var p = Parser{

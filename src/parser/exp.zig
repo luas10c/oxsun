@@ -181,6 +181,30 @@ pub fn parseBinaryInner(self: *Parser, min_prec: u8) anyerror!@import("ast").Nod
         self.advance();
         const next_min: u8 = if (op == .star2) prec else prec + 1;
         const right = try self.parseBinary(next_min);
+        if (!self.opts.typescript) {
+            const is_op_nullish = op == .question2;
+            const is_op_logical = op == .amp2 or op == .pipe2;
+            if (is_op_nullish or is_op_logical) {
+                if (left != self.last_paren_expr and self.arena.get(left).* == .binary_expr) {
+                    const lop = self.arena.get(left).binary_expr.op;
+                    if (is_op_nullish and (lop == .amp2 or lop == .pipe2)) {
+                        return self.reportError(expr_span(self.arena, left), "Cannot mix '??' with '&&' or '||' without parentheses");
+                    }
+                    if (is_op_logical and lop == .question2) {
+                        return self.reportError(expr_span(self.arena, left), "Cannot mix '??' with '&&' or '||' without parentheses");
+                    }
+                }
+                if (right != self.last_paren_expr and self.arena.get(right).* == .binary_expr) {
+                    const rop = self.arena.get(right).binary_expr.op;
+                    if (is_op_nullish and (rop == .amp2 or rop == .pipe2)) {
+                        return self.reportError(expr_span(self.arena, right), "Cannot mix '??' with '&&' or '||' without parentheses");
+                    }
+                    if (is_op_logical and rop == .question2) {
+                        return self.reportError(expr_span(self.arena, right), "Cannot mix '??' with '&&' or '||' without parentheses");
+                    }
+                }
+            }
+        }
         const sp = expr_span(self.arena, left);
         left = try self.arena.push(.{ .binary_expr = .{ .op = ops.toBinOp(op), .left = left, .right = right, .span = sp } });
     }
@@ -823,11 +847,16 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
     }
 
     if (has_rest or items.items.len == 0) return error.ParseError;
-    if (items.items.len == 1) return items.items[0];
-    return try self.arena.push(.{ .seq_expr = .{
+    if (items.items.len == 1) {
+        self.last_paren_expr = items.items[0];
+        return items.items[0];
+    }
+    const seq_id = try self.arena.push(.{ .seq_expr = .{
         .exprs = try items.toOwnedSlice(self.alloc),
         .span = sp0,
     } });
+    self.last_paren_expr = seq_id;
+    return seq_id;
 }
 
 pub fn parseIdentExpr(self: *Parser) anyerror!@import("ast").NodeId {

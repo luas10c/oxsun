@@ -256,6 +256,7 @@ const CappedAllocator = struct {
 const Test262Meta = struct {
     expected: ExpectedOutcome = .valid,
     is_module: bool = false,
+    only_strict: bool = false,
 };
 
 fn parseTest262Meta(src: []const u8) Test262Meta {
@@ -277,6 +278,7 @@ fn parseTest262Meta(src: []const u8) Test262Meta {
         const line_end = std.mem.indexOfScalarPos(u8, fm, fl_idx, '\n') orelse fm.len;
         const fl_line = fm[fl_idx..line_end];
         if (std.mem.indexOf(u8, fl_line, "module") != null) meta.is_module = true;
+        if (std.mem.indexOf(u8, fl_line, "onlyStrict") != null) meta.only_strict = true;
     }
 
     return meta;
@@ -487,11 +489,18 @@ const WorkerCtx = struct {
             if (self.args.parse) {
                 var expected: ExpectedOutcome = .unknown;
                 var source_type: ast.SourceType = .module;
+                var strict_src: ?[]u8 = null;
+                defer if (strict_src) |s| self.backing.free(s);
+                var parse_src: []const u8 = src;
                 switch (self.suite_kind) {
                     .test262 => {
                         const meta = parseTest262Meta(src);
                         expected = meta.expected;
                         source_type = if (meta.is_module) .module else .script;
+                        if (meta.only_strict and !meta.is_module) {
+                            strict_src = std.mem.concat(self.backing, u8, &.{ "\"use strict\";\n", src }) catch null;
+                            if (strict_src) |s| parse_src = s;
+                        }
                     },
                     .babel => {
                         expected = checkBabelMeta(self.io, self.backing, full);
@@ -501,7 +510,7 @@ const WorkerCtx = struct {
                     },
                 }
 
-                const pr = runParseAndTranspile(&arena, &capped, self.io, src, full, source_type, self.args.transpile);
+                const pr = runParseAndTranspile(&arena, &capped, self.io, parse_src, full, source_type, self.args.transpile);
                 if (pr.oom) {
                     self.stats.oom_capped += 1;
                     self.recordSample(&self.oom_samples, full);

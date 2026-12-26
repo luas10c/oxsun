@@ -47,6 +47,7 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     if (checkStmtList(arena, alloc, node.program.body, &scopes, false)) |err| return err;
     if (checkStrictNonSimpleParams(arena, alloc, is_strict)) |err| return err;
     if (checkClasses(arena, alloc)) |err| return err;
+    if (checkObjectAccessors(arena)) |err| return err;
     if (checkSuperUsage(arena, alloc, program_id)) |err| return err;
     if (checkPrivateRefs(arena, alloc, program_id)) |err| return err;
     return null;
@@ -442,6 +443,12 @@ fn checkSuperNode(
                 if (!allow_super_prop) {
                     return .{ .span = m.span, .message = "'super' keyword unexpected here" };
                 }
+                if (!m.computed) {
+                    const pn = arena.get(m.prop).*;
+                    if (pn == .ident and pn.ident.name.len > 0 and pn.ident.name[0] == '#') {
+                        return .{ .span = pn.ident.span, .message = "Private fields cannot be accessed on 'super'" };
+                    }
+                }
             } else if (checkSuperNode(arena, m.object, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
             if (m.computed) return checkSuperNode(arena, m.prop, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
         },
@@ -510,15 +517,31 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
             }
             if (!m.is_computed and m.kind != .static_block) {
                 const kn = arena.get(m.key).*;
-                if (kn == .ident) {
-                    if (m.is_static and std.mem.eql(u8, kn.ident.name, "prototype")) {
-                        return .{ .span = kn.ident.span, .message = "Classes may not have a static property named 'prototype'" };
+                const key_name: ?[]const u8 = switch (kn) {
+                    .ident => |id| id.name,
+                    .str_lit => |s| s.value,
+                    else => null,
+                };
+                const key_span: Span = kn.span();
+                if (key_name) |kname| {
+                    if (m.is_static and std.mem.eql(u8, kname, "prototype")) {
+                        return .{ .span = key_span, .message = "Classes may not have a static property named 'prototype'" };
                     }
-                    if ((m.kind == .field or m.kind == .auto_accessor) and std.mem.eql(u8, kn.ident.name, "constructor")) {
-                        return .{ .span = kn.ident.span, .message = "Classes may not have a field named 'constructor'" };
+                    if ((m.kind == .field or m.kind == .auto_accessor) and std.mem.eql(u8, kname, "constructor")) {
+                        return .{ .span = key_span, .message = "Classes may not have a field named 'constructor'" };
                     }
-                    if (!m.is_static and (m.kind == .getter or m.kind == .setter) and std.mem.eql(u8, kn.ident.name, "constructor")) {
-                        return .{ .span = kn.ident.span, .message = "Class constructor may not be an accessor" };
+                    if (!m.is_static and (m.kind == .getter or m.kind == .setter) and std.mem.eql(u8, kname, "constructor")) {
+                        return .{ .span = key_span, .message = "Class constructor may not be an accessor" };
+                    }
+                    if (!m.is_static and (m.kind == .method or m.kind == .constructor) and std.mem.eql(u8, kname, "constructor")) {
+                        if (m.value) |vid| {
+                            if (arena.get(vid).* == .fn_expr) {
+                                const f = arena.get(vid).fn_expr;
+                                if (f.is_generator or f.is_async) {
+                                    return .{ .span = key_span, .message = "Class constructor may not be a generator or async method" };
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -553,6 +576,30 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
                 }
             }
         }
+    }
+    return null;
+}
+
+fn checkObjectAccessors(arena: *const ast.Arena) ?Error {
+    for (arena.nodes.items) |n| {
+        if (n != .object_expr) continue;
+        for (n.object_expr.props) |p| switch (p) {
+            .method => |m| {
+                if (m.kind != .getter and m.kind != .setter) continue;
+                const fn_node = arena.get(m.value).*;
+                if (fn_node != .fn_expr) continue;
+                const f = fn_node.fn_expr;
+                if (m.kind == .getter and f.params.len != 0) {
+                    return .{ .span = f.span, .message = "Getter must not have any formal parameters" };
+                }
+                if (m.kind == .setter) {
+                    if (f.params.len != 1 or arena.get(f.params[0]).* == .rest_elem) {
+                        return .{ .span = f.span, .message = "Setter must have exactly one formal parameter" };
+                    }
+                }
+            },
+            else => {},
+        };
     }
     return null;
 }
