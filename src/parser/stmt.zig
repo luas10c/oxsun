@@ -72,7 +72,8 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
     }
     const is_let_stmt = self.cur.kind == .kw_let and switch (self.lx.peek().kind) {
         .semicolon, .eq, .comma, .rparen, .rbrace, .dot, .lparen, .question_dot, .plus, .minus, .plus2, .minus2 => false,
-        else => true,
+        .lbracket => true,
+        else => !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start),
     };
     if (self.cur.kind == .kw_var or is_let_stmt or self.cur.kind == .kw_const) {
         return self.parseVarDecl();

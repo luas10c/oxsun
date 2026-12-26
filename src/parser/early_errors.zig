@@ -56,6 +56,19 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
             else => continue,
         };
         if (checkClassPrivateMembers(arena, alloc, body)) |err| return err;
+        for (body) |m| {
+            if (m.value) |vid| {
+                if (arena.get(vid).* == .fn_expr) {
+                    const f = arena.get(vid).fn_expr;
+                    if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
+                    for (f.params) |pid| {
+                        if (checkStrictBindingPat(arena, pid)) |err| return err;
+                        if (checkContextBindingPat(arena, pid, f.is_async, f.is_generator)) |err| return err;
+                    }
+                    if (checkFunctionBody(arena, alloc, f.params, f.body, true)) |err| return err;
+                }
+            }
+        }
     }
     return null;
 }
@@ -109,6 +122,46 @@ fn checkClassPrivateMembers(arena: *const ast.Arena, alloc: std.mem.Allocator, b
     return null;
 }
 
+fn checkContextBindingPat(arena: *const ast.Arena, pat_id: NodeId, is_async: bool, is_gen: bool) ?Error {
+    if (!is_async and !is_gen) return null;
+    switch (arena.get(pat_id).*) {
+        .ident => |id| {
+            var buf: [32]u8 = undefined;
+            const name = token_mod.decodeEscapedIdent(id.name, &buf) orelse id.name;
+            if (is_async and std.mem.eql(u8, name, "await")) {
+                return .{ .span = id.span, .message = "Cannot use 'await' as a binding identifier in an async function" };
+            }
+            if (is_gen and std.mem.eql(u8, name, "yield")) {
+                return .{ .span = id.span, .message = "Cannot use 'yield' as a binding identifier in a generator function" };
+            }
+        },
+        .assign_pat => |ap| return checkContextBindingPat(arena, ap.left, is_async, is_gen),
+        .rest_elem => |r| return checkContextBindingPat(arena, r.argument, is_async, is_gen),
+        .array_pat => |ap| {
+            for (ap.elements) |el| {
+                if (el) |eid| {
+                    if (checkContextBindingPat(arena, eid, is_async, is_gen)) |err| return err;
+                }
+            }
+            if (ap.rest) |r| return checkContextBindingPat(arena, r, is_async, is_gen);
+        },
+        .object_pat => |op| {
+            for (op.props) |p| switch (p) {
+                .assign => |a| {
+                    const target = a.value orelse a.key;
+                    if (checkContextBindingPat(arena, target, is_async, is_gen)) |err| return err;
+                },
+                .rest => |r| {
+                    if (checkContextBindingPat(arena, r, is_async, is_gen)) |err| return err;
+                },
+            };
+            if (op.rest) |r| return checkContextBindingPat(arena, r, is_async, is_gen);
+        },
+        else => {},
+    }
+    return null;
+}
+
 fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator, root_strict: bool) ?Error {
     for (arena.nodes.items) |n| {
         switch (n) {
@@ -121,6 +174,9 @@ fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator,
                 const fn_strict = root_strict or strict_body;
                 if (non_simple or f.is_async or f.is_generator or fn_strict) {
                     if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
+                }
+                for (f.params) |pid| {
+                    if (checkContextBindingPat(arena, pid, f.is_async, f.is_generator)) |err| return err;
                 }
                 if (fn_strict) {
                     for (f.params) |pid| {
@@ -143,6 +199,12 @@ fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator,
                 if (non_simple or f.is_async or f.is_generator or fn_strict) {
                     if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
                 }
+                for (f.params) |pid| {
+                    if (checkContextBindingPat(arena, pid, f.is_async, f.is_generator)) |err| return err;
+                }
+                if (f.id) |id| {
+                    if (checkContextBindingPat(arena, id, f.is_async, f.is_generator)) |err| return err;
+                }
                 if (fn_strict) {
                     for (f.params) |pid| {
                         if (checkStrictBindingPat(arena, pid)) |err| return err;
@@ -161,6 +223,9 @@ fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator,
                     return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
                 }
                 if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
+                for (f.params) |pid| {
+                    if (checkContextBindingPat(arena, pid, f.is_async, false)) |err| return err;
+                }
                 const fn_strict = root_strict or strict_body;
                 if (fn_strict) {
                     for (f.params) |pid| {
@@ -338,6 +403,9 @@ fn checkStmtList(
                 if (c.id) |id| {
                     if (arena.get(id).* == .ident) {
                         const ident = arena.get(id).ident;
+                        if (cur.is_strict) {
+                            if (checkStrictBindingName(ident.name, ident.span)) |err| return err;
+                        }
                         if (declareLexical(alloc, cur, ident.name, .class_decl, ident.span)) |err| return err;
                     }
                 }
@@ -401,11 +469,19 @@ fn checkStmt(
             if (cur.is_strict) {
                 if (checkStrictExpr(arena, s.cond)) |err| return err;
             }
+            if (checkSingleStmtDecl(arena, s.consequent, cur.is_strict)) |err| return err;
             if (checkStmt(arena, alloc, s.consequent, scopes, in_fn)) |err| return err;
-            if (s.alternate) |alt| return checkStmt(arena, alloc, alt, scopes, in_fn);
+            if (s.alternate) |alt| {
+                if (checkSingleStmtDecl(arena, alt, cur.is_strict)) |err| return err;
+                return checkStmt(arena, alloc, alt, scopes, in_fn);
+            }
         },
-        .while_stmt => |s| return checkStmt(arena, alloc, s.body, scopes, in_fn),
+        .while_stmt => |s| {
+            if (checkSingleStmtDecl(arena, s.body, cur.is_strict)) |err| return err;
+            return checkStmt(arena, alloc, s.body, scopes, in_fn);
+        },
         .for_stmt => |s| {
+            if (checkSingleStmtDecl(arena, s.body, cur.is_strict)) |err| return err;
             var for_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict };
             defer for_scope.deinit(alloc);
             scopes.append(alloc, &for_scope) catch return null;
@@ -467,6 +543,21 @@ fn checkStmt(
         else => {},
     }
     return null;
+}
+
+fn checkSingleStmtDecl(arena: *const ast.Arena, sid: NodeId, is_strict: bool) ?Error {
+    return switch (arena.get(sid).*) {
+        .class_decl => |c| .{ .span = c.span, .message = "Lexical declaration cannot appear in a single-statement context" },
+        .var_decl => |v| if (v.kind != .@"var")
+            .{ .span = v.span, .message = "Lexical declaration cannot appear in a single-statement context" }
+        else
+            null,
+        .fn_decl => |f| if (is_strict or f.is_async or f.is_generator)
+            .{ .span = f.span, .message = "Function declaration cannot appear in a single-statement context" }
+        else
+            null,
+        else => null,
+    };
 }
 
 fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
