@@ -294,6 +294,27 @@ fn checkBabelMeta(io: std.Io, alloc: std.mem.Allocator, full_path: []const u8) E
     return .valid;
 }
 
+fn checkTsMeta(io: std.Io, alloc: std.mem.Allocator, full_path: []const u8) ExpectedOutcome {
+    const marker = "/tests/cases/";
+    const m_idx = std.mem.indexOf(u8, full_path, marker) orelse return .unknown;
+    const prefix = full_path[0..m_idx];
+    const base = std.fs.path.basename(full_path);
+    const stem = if (std.mem.endsWith(u8, base, ".d.ts"))
+        base[0 .. base.len - 5]
+    else if (std.mem.lastIndexOfScalar(u8, base, '.')) |dot|
+        base[0..dot]
+    else
+        base;
+    const err_name = std.mem.concat(alloc, u8, &.{ stem, ".errors.txt" }) catch return .unknown;
+    defer alloc.free(err_name);
+    const err_path = std.fs.path.join(alloc, &.{ prefix, "tests/baselines/reference", err_name }) catch return .unknown;
+    defer alloc.free(err_path);
+    const data = std.Io.Dir.cwd().readFileAlloc(io, err_path, alloc, std.Io.Limit.limited(256 * 1024)) catch return .valid;
+    defer alloc.free(data);
+    if (std.mem.indexOf(u8, data, "error TS1") != null) return .invalid_parse;
+    return .valid;
+}
+
 const ParseOutcome = struct {
     ok: bool = false,
     oom: bool = false,
@@ -506,7 +527,7 @@ const WorkerCtx = struct {
                         expected = checkBabelMeta(self.io, self.backing, full);
                     },
                     .ts => {
-                        expected = .unknown;
+                        expected = checkTsMeta(self.io, self.backing, full);
                     },
                 }
 
