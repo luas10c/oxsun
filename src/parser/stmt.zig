@@ -861,6 +861,8 @@ pub fn parseForStmt(self: *Parser) anyerror!@import("ast").NodeId {
                     if (vd.kind != .@"var" and vd.declarators[0].init != null) {
                         return self.reportError(self.cur.span, "for-in/for-of loop variable declaration may not have an initializer");
                     }
+                } else if (!@import("./exp.zig").isValidAssignTarget(self.arena, inode, true, self.opts.typescript)) {
+                    return self.reportError(expr_span(self.arena, inode), "Invalid left-hand side in for-in/for-of loop");
                 }
             }
         }

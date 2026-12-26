@@ -339,6 +339,9 @@ pub fn parseFnParams(self: *Parser) anyerror!FnParams {
                 _ = try self.parseTsType();
             }
             if (self.cur.kind == .eq) {
+                if (!self.opts.typescript) {
+                    return self.reportError(self.cur.span, "Rest parameter may not have a default initializer");
+                }
                 self.advance();
                 _ = try self.parseAssign();
             }
@@ -346,6 +349,9 @@ pub fn parseFnParams(self: *Parser) anyerror!FnParams {
             try decorators.append(self.alloc, param_decorators);
             try access.append(self.alloc, param_access);
             try readonly.append(self.alloc, param_readonly);
+            if (self.cur.kind == .comma and !self.opts.typescript) {
+                return self.reportError(self.cur.span, "Rest parameter must be last formal parameter");
+            }
             if (!self.eat(.comma)) break;
             continue;
         }

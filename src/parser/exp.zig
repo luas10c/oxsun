@@ -63,9 +63,9 @@ pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
     return left;
 }
 
-fn isValidAssignTarget(arena: *const @import("ast").Arena, id: @import("ast").NodeId, is_simple_eq: bool, is_ts: bool) bool {
+pub fn isValidAssignTarget(arena: *const @import("ast").Arena, id: @import("ast").NodeId, is_simple_eq: bool, is_ts: bool) bool {
     return switch (arena.get(id).*) {
-        .ident => |ident| is_ts or !@import("lexer").token.isEscapedReservedWord(ident.name),
+        .ident => |ident| !std.mem.eql(u8, ident.name, "this") and (is_ts or !@import("lexer").token.isEscapedReservedWord(ident.name)),
         .undefined_ref => true,
         .member_expr => |m| !m.optional,
         .object_pat, .array_pat => is_simple_eq,
