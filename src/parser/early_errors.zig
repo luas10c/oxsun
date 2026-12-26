@@ -667,9 +667,9 @@ fn checkObjectAccessors(arena: *const ast.Arena, alloc: std.mem.Allocator, root_
                         return .{ .span = f.span, .message = "Setter must have exactly one formal parameter" };
                     }
                 }
+                if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
                 const fn_strict = root_strict or bodyHasUseStrict(arena, f.body);
                 if (fn_strict) {
-                    if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
                     for (f.params) |pid| {
                         if (checkStrictBindingPat(arena, pid)) |err| return err;
                     }
