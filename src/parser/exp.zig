@@ -757,7 +757,10 @@ pub fn parenFollowedByArrow(self: *Parser) bool {
 pub fn isArrowParamModifier(self: *Parser) bool {
     const is_mod = self.cur.kind == .kw_readonly or self.cur.kind == .kw_override or
         (self.cur.kind == .ident and (std.mem.eql(u8, self.cur.raw, "public") or std.mem.eql(u8, self.cur.raw, "private") or std.mem.eql(u8, self.cur.raw, "protected")));
-    return is_mod and ops.isParamNameStartKind(self.lx.peek().kind);
+    if (!is_mod) return false;
+    const next_kind = self.lx.peek().kind;
+    if (next_kind == .kw_as or next_kind == .kw_satisfies) return false;
+    return ops.isParamNameStartKind(next_kind);
 }
 
 pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").Span) anyerror!@import("ast").NodeId {

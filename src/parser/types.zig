@@ -250,6 +250,12 @@ pub fn skipType(self: *Parser) void {
             self.advance();
             continue;
         }
+        if (k == .lt2) {
+            depth += 2;
+            expecting_operand = true;
+            self.advance();
+            continue;
+        }
         if (k == .lparen or k == .lt or k == .lbracket or k == .lbrace) {
             depth += 1;
             expecting_operand = true;

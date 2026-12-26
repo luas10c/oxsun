@@ -284,32 +284,79 @@ fn parseTest262Meta(src: []const u8) Test262Meta {
     return meta;
 }
 
-fn checkBabelMeta(io: std.Io, alloc: std.mem.Allocator, full_path: []const u8) ExpectedOutcome {
-    const dir = std.fs.path.dirname(full_path) orelse return .valid;
-    if (std.fs.path.join(alloc, &.{ dir, "options.json" })) |opt_path| {
-        defer alloc.free(opt_path);
-        if (std.Io.Dir.cwd().readFileAlloc(io, opt_path, alloc, std.Io.Limit.limited(64 * 1024))) |data| {
-            defer alloc.free(data);
-            if (std.mem.indexOf(u8, data, "\"throws\"") != null) return .invalid_parse;
-        } else |_| {}
-    } else |_| {}
-    if (std.fs.path.join(alloc, &.{ dir, "output.json" })) |out_path| {
-        defer alloc.free(out_path);
-        if (std.Io.Dir.cwd().readFileAlloc(io, out_path, alloc, std.Io.Limit.limited(256 * 1024))) |data| {
-            defer alloc.free(data);
-            if (std.mem.indexOf(u8, data, "\"errors\": [") != null or
-                std.mem.indexOf(u8, data, "\"errors\":[") != null)
-            {
-                // Empty errors array means valid; non-empty means expected parse error.
-                if (std.mem.indexOf(u8, data, "\"errors\": []") == null and
-                    std.mem.indexOf(u8, data, "\"errors\":[]") == null)
-                {
-                    return .invalid_parse;
+const BabelMeta = struct {
+    expected: ExpectedOutcome = .valid,
+    source_type: ast.SourceType = .script,
+};
+
+fn checkBabelMeta(io: std.Io, alloc: std.mem.Allocator, full_path: []const u8) BabelMeta {
+    var meta = BabelMeta{};
+    const dir = std.fs.path.dirname(full_path) orelse return meta;
+
+    // Non-JS/TS Babel-only suites (Flow, experimental proposals, template placeholders,
+    // V8 intrinsics) are still parsed for crash/OOM safety, but excluded from JS/TS accuracy.
+    if (std.mem.indexOf(u8, full_path, "/test/fixtures/flow/") != null or
+        std.mem.indexOf(u8, full_path, "/test/fixtures/experimental/") != null or
+        std.mem.indexOf(u8, full_path, "/test/fixtures/placeholders/") != null or
+        std.mem.indexOf(u8, full_path, "/test/fixtures/v8intrinsic/") != null or
+        std.mem.indexOf(u8, full_path, "/test/fixtures/estree/flow/") != null)
+    {
+        meta.expected = .unknown;
+    }
+
+    // Walk up from fixture dir to test/fixtures inheriting options.json.
+    // Babel defaults sourceType to "script" unless overridden by options.json.
+    var cur: []const u8 = dir;
+    var depth: usize = 0;
+    var source_type_set = false;
+    while (depth < 8) : (depth += 1) {
+        if (std.fs.path.join(alloc, &.{ cur, "options.json" })) |opt_path| {
+            defer alloc.free(opt_path);
+            if (std.Io.Dir.cwd().readFileAlloc(io, opt_path, alloc, std.Io.Limit.limited(64 * 1024))) |data| {
+                defer alloc.free(data);
+                if (meta.expected != .unknown and depth == 0 and std.mem.indexOf(u8, data, "\"throws\"") != null) {
+                    meta.expected = .invalid_parse;
                 }
-            }
+                if (!source_type_set) {
+                    if (std.mem.indexOf(u8, data, "\"sourceType\"") != null) {
+                        if (std.mem.indexOf(u8, data, "\"module\"") != null) {
+                            meta.source_type = .module;
+                            source_type_set = true;
+                        } else if (std.mem.indexOf(u8, data, "\"script\"") != null or
+                            std.mem.indexOf(u8, data, "\"commonjs\"") != null)
+                        {
+                            meta.source_type = .script;
+                            source_type_set = true;
+                        }
+                    }
+                }
+            } else |_| {}
         } else |_| {}
-    } else |_| {}
-    return .valid;
+        if (std.mem.endsWith(u8, cur, "/fixtures") or std.mem.endsWith(u8, cur, "\\fixtures")) break;
+        const parent = std.fs.path.dirname(cur) orelse break;
+        if (parent.len == cur.len) break;
+        cur = parent;
+    }
+
+    if (meta.expected == .valid) {
+        if (std.fs.path.join(alloc, &.{ dir, "output.json" })) |out_path| {
+            defer alloc.free(out_path);
+            if (std.Io.Dir.cwd().readFileAlloc(io, out_path, alloc, std.Io.Limit.limited(256 * 1024))) |data| {
+                defer alloc.free(data);
+                if (std.mem.indexOf(u8, data, "\"errors\": [") != null or
+                    std.mem.indexOf(u8, data, "\"errors\":[") != null)
+                {
+                    // Empty errors array means valid; non-empty means expected parse error.
+                    if (std.mem.indexOf(u8, data, "\"errors\": []") == null and
+                        std.mem.indexOf(u8, data, "\"errors\":[]") == null)
+                    {
+                        meta.expected = .invalid_parse;
+                    }
+                }
+            } else |_| {}
+        } else |_| {}
+    }
+    return meta;
 }
 
 fn checkTsMeta(io: std.Io, alloc: std.mem.Allocator, full_path: []const u8) ExpectedOutcome {
@@ -542,7 +589,9 @@ const WorkerCtx = struct {
                         }
                     },
                     .babel => {
-                        expected = checkBabelMeta(self.io, self.backing, full);
+                        const meta = checkBabelMeta(self.io, self.backing, full);
+                        expected = meta.expected;
+                        source_type = meta.source_type;
                     },
                     .ts => {
                         expected = checkTsMeta(self.io, self.backing, full);
