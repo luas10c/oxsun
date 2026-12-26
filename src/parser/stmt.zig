@@ -162,6 +162,15 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         }
         if (self.cur.kind == .kw_default) {
             self.advance();
+            if (!self.opts.typescript) {
+                switch (self.cur.kind) {
+                    .kw_var, .kw_const, .kw_using => return self.reportError(self.cur.span, "Unexpected declaration after 'export default'"),
+                    .kw_let => if (self.lx.peek().kind != .semicolon and self.lx.peek().kind != .eof) {
+                        return self.reportError(self.cur.span, "Unexpected declaration after 'export default'");
+                    },
+                    else => {},
+                }
+            }
             const decl = if (self.cur.kind == .lbrace) blk: {
                 const esp = self.cur.span;
                 const expr = try self.parseAssign();

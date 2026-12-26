@@ -588,6 +588,12 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             if (self.arena.get(callee).* == .import_call) {
                 return self.reportError(sp0, "Cannot use 'new' with import()");
             }
+            if (!self.opts.typescript and self.arena.get(callee).* == .ident and
+                std.mem.eql(u8, self.arena.get(callee).ident.name, "await") and
+                self.awaitIsOperator())
+            {
+                return self.reportError(sp0, "Cannot use 'await' directly as operand of 'new'");
+            }
             while (self.cur.kind == .dot or self.cur.kind == .question_dot or self.cur.kind == .lbracket) {
                 if (self.cur.kind == .lbracket) {
                     self.advance(); // [

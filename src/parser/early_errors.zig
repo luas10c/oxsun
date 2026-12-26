@@ -1294,6 +1294,27 @@ fn checkStmtList(
                     }
                 }
             },
+            .export_decl => |ex| {
+                if (ex.kind == .default_decl) {
+                    const dn = arena.get(ex.kind.default_decl).*;
+                    if (dn == .fn_decl) {
+                        if (dn.fn_decl.id) |id| {
+                            if (arena.get(id).* == .ident) {
+                                const ident = arena.get(id).ident;
+                                const kind: DeclKind = if (dn.fn_decl.is_async or dn.fn_decl.is_generator) .fn_special else .fn_decl;
+                                if (declareLexical(alloc, cur, ident.name, kind, ident.span)) |err| return err;
+                            }
+                        }
+                    } else if (dn == .class_decl) {
+                        if (dn.class_decl.id) |id| {
+                            if (arena.get(id).* == .ident) {
+                                const ident = arena.get(id).ident;
+                                if (declareLexical(alloc, cur, ident.name, .class_decl, ident.span)) |err| return err;
+                            }
+                        }
+                    }
+                }
+            },
             .import_decl => |im| {
                 for (im.specifiers) |sp| {
                     if (arena.get(sp.local).* == .ident) {

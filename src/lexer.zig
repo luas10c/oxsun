@@ -684,6 +684,8 @@ pub const Lexer = struct {
         var in_class = false;
         var group_names: [32][]const u8 = undefined;
         var group_count: usize = 0;
+        var paren_kind: [64]u8 = undefined; // 0 = normal, 1 = lookahead, 2 = lookbehind
+        var paren_depth: usize = 0;
         while (i < pattern.len) : (i += 1) {
             const c = pattern[i];
             if (c == '\\') {
@@ -706,6 +708,14 @@ pub const Lexer = struct {
                     }
                     if (digits == 0 or j >= pattern.len or pattern[j] != '}' or val > 0x10FFFF) return false;
                     i = j;
+                } else if (has_u_or_v and esc == 'c') {
+                    if (i + 1 >= pattern.len or !std.ascii.isAlphabetic(pattern[i + 1])) return false;
+                    i += 1;
+                } else if (has_u_or_v and std.ascii.isAlphabetic(esc)) {
+                    switch (esc) {
+                        'b', 'B', 'c', 'd', 'D', 'f', 'k', 'n', 'p', 'P', 'r', 's', 'S', 't', 'u', 'v', 'w', 'W', 'x' => {},
+                        else => return false,
+                    }
                 }
                 continue;
             }
@@ -736,65 +746,89 @@ pub const Lexer = struct {
                 }
                 continue;
             }
-            if (c == '(' and i + 1 < pattern.len and pattern[i + 1] == '?') {
-                i += 2;
-                if (i >= pattern.len) return false;
-                const ch = pattern[i];
-                if (ch == ':' or ch == '=' or ch == '!') continue;
-                if (ch == '<') {
-                    if (i + 1 >= pattern.len) return false;
-                    if (pattern[i + 1] == '=' or pattern[i + 1] == '!') {
-                        i += 1;
-                        continue;
-                    }
-                    const nstart = i + 1;
-                    const nend = std.mem.indexOfScalarPos(u8, pattern, nstart, '>') orelse return false;
-                    const gname = pattern[nstart..nend];
-                    if (!isValidRegexGroupName(gname)) return false;
-                    for (group_names[0..group_count]) |prev| {
-                        if (std.mem.eql(u8, prev, gname)) return false;
-                    }
-                    if (group_count < group_names.len) {
-                        group_names[group_count] = gname;
-                        group_count += 1;
-                    }
-                    i = nend;
-                    continue;
-                }
-                // ES2025 RegExp modifier group: (?add-remove:...)
-                var add_mask: u8 = 0;
-                var rem_mask: u8 = 0;
-                var in_rem = false;
-                var saw_colon = false;
-                while (i < pattern.len) : (i += 1) {
-                    const m = pattern[i];
-                    if (m == ':') {
-                        saw_colon = true;
-                        break;
-                    }
-                    if (m == '-') {
-                        if (in_rem) return false;
-                        in_rem = true;
-                        continue;
-                    }
-                    const bit: u8 = switch (m) {
-                        'i' => 1 << 0,
-                        'm' => 1 << 1,
-                        's' => 1 << 2,
-                        else => return false,
-                    };
-                    if (in_rem) {
-                        if ((rem_mask & bit) != 0 or (add_mask & bit) != 0) return false;
-                        rem_mask |= bit;
+            if (c == '(') {
+                var pk: u8 = 0;
+                if (i + 1 < pattern.len and pattern[i + 1] == '?') {
+                    i += 2;
+                    if (i >= pattern.len) return false;
+                    const ch = pattern[i];
+                    if (ch == '=') {
+                        pk = 1;
+                    } else if (ch == '!') {
+                        pk = 1;
+                    } else if (ch == ':') {
+                        pk = 0;
+                    } else if (ch == '<') {
+                        if (i + 1 >= pattern.len) return false;
+                        if (pattern[i + 1] == '=' or pattern[i + 1] == '!') {
+                            pk = 2;
+                            i += 1;
+                        } else {
+                            const nstart = i + 1;
+                            const nend = std.mem.indexOfScalarPos(u8, pattern, nstart, '>') orelse return false;
+                            const gname = pattern[nstart..nend];
+                            if (!isValidRegexGroupName(gname)) return false;
+                            for (group_names[0..group_count]) |prev| {
+                                if (std.mem.eql(u8, prev, gname)) return false;
+                            }
+                            if (group_count < group_names.len) {
+                                group_names[group_count] = gname;
+                                group_count += 1;
+                            }
+                            i = nend;
+                        }
                     } else {
-                        if ((add_mask & bit) != 0) return false;
-                        add_mask |= bit;
+                        // ES2025 RegExp modifier group: (?add-remove:...)
+                        var add_mask: u8 = 0;
+                        var rem_mask: u8 = 0;
+                        var in_rem = false;
+                        var saw_colon = false;
+                        while (i < pattern.len) : (i += 1) {
+                            const m = pattern[i];
+                            if (m == ':') {
+                                saw_colon = true;
+                                break;
+                            }
+                            if (m == '-') {
+                                if (in_rem) return false;
+                                in_rem = true;
+                                continue;
+                            }
+                            const bit: u8 = switch (m) {
+                                'i' => 1 << 0,
+                                'm' => 1 << 1,
+                                's' => 1 << 2,
+                                else => return false,
+                            };
+                            if (in_rem) {
+                                if ((rem_mask & bit) != 0 or (add_mask & bit) != 0) return false;
+                                rem_mask |= bit;
+                            } else {
+                                if ((add_mask & bit) != 0) return false;
+                                add_mask |= bit;
+                            }
+                        }
+                        if (!saw_colon or (add_mask == 0 and rem_mask == 0)) return false;
                     }
                 }
-                if (!saw_colon or (add_mask == 0 and rem_mask == 0)) return false;
+                if (paren_depth < paren_kind.len) paren_kind[paren_depth] = pk;
+                paren_depth += 1;
+                continue;
+            }
+            if (c == ')') {
+                if (paren_depth == 0) return false;
+                paren_depth -= 1;
+                const pk = if (paren_depth < paren_kind.len) paren_kind[paren_depth] else 0;
+                if (pk != 0 and i + 1 < pattern.len) {
+                    const nxt = pattern[i + 1];
+                    if (nxt == '*' or nxt == '+' or nxt == '?' or nxt == '{') {
+                        if (pk == 2 or has_u_or_v) return false;
+                    }
+                }
+                continue;
             }
         }
-        return true;
+        return !in_class and paren_depth == 0;
     }
 
     fn readRegex(self: *Lexer) Token {
