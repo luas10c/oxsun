@@ -496,7 +496,7 @@ const WorkerCtx = struct {
                     .test262 => {
                         const meta = parseTest262Meta(src);
                         expected = meta.expected;
-                        source_type = if (meta.is_module) .module else .script;
+                        source_type = if (meta.is_module or (std.mem.endsWith(u8, full, "_FIXTURE.js") and std.mem.indexOf(u8, src, "/*---") == null)) .module else .script;
                         if (meta.only_strict and !meta.is_module) {
                             strict_src = std.mem.concat(self.backing, u8, &.{ "\"use strict\";\n", src }) catch null;
                             if (strict_src) |s| parse_src = s;

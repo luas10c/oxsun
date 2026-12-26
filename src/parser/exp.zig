@@ -705,6 +705,12 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 self.skipTypeParams();
                 return try self.parseUnary();
             }
+            if (!self.opts.typescript and switch (self.cur.kind) {
+                .invalid, .semicolon, .rbrace, .rparen, .rbracket, .colon, .comma, .eof => true,
+                else => false,
+            }) {
+                return self.reportError(self.cur.span, "Unexpected token");
+            }
             const raw = self.cur.raw;
             const sp = self.cur.span;
             self.advance();

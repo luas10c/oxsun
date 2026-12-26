@@ -36,7 +36,17 @@ pub const Error = struct {
 pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) ?Error {
     const node = arena.get(program_id).*;
     if (node != .program) return null;
-    const is_strict = node.program.source_type == .module or stmtsHaveUseStrict(arena, node.program.body);
+    const is_module = node.program.source_type == .module;
+    const is_strict = is_module or stmtsHaveUseStrict(arena, node.program.body);
+    if (!is_module) {
+        for (node.program.body) |sid| {
+            switch (arena.get(sid).*) {
+                .import_decl => |im| return .{ .span = im.span, .message = "Cannot use import statement outside a module" },
+                .export_decl => |ex| return .{ .span = ex.span, .message = "Cannot use export statement outside a module" },
+                else => {},
+            }
+        }
+    }
 
     var root = Scope{ .is_fn_or_program = true, .is_strict = is_strict };
     defer root.deinit(alloc);
