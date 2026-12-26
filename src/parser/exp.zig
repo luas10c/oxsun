@@ -372,8 +372,14 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 self.advance();
                 const prop = try self.parseIdentExpr();
                 const meta_id = try self.arena.push(.{ .import_meta = .{ .span = sp0 } });
-                if (std.mem.eql(u8, self.arena.get(prop).ident.name, "meta")) {
+                const prop_name = self.arena.get(prop).ident.name;
+                if (std.mem.eql(u8, prop_name, "meta")) {
                     return meta_id;
+                }
+                if (!self.opts.typescript and
+                    !((std.mem.eql(u8, prop_name, "source") or std.mem.eql(u8, prop_name, "defer")) and self.cur.kind == .lparen))
+                {
+                    return self.reportError(self.arena.get(prop).span(), "The only valid meta property for 'import' is 'import.meta'");
                 }
                 const sp = expr_span(self.arena, meta_id);
                 return try self.arena.push(.{ .member_expr = .{ .object = meta_id, .prop = prop, .computed = false, .optional = false, .span = sp } });
@@ -431,6 +437,9 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 return try self.arena.push(.{ .new_target = .{ .span = sp0 } });
             }
             var callee = try self.parsePrimary();
+            if (self.arena.get(callee).* == .import_call) {
+                return self.reportError(sp0, "Cannot use 'new' with import()");
+            }
             while (self.cur.kind == .dot or self.cur.kind == .question_dot or self.cur.kind == .lbracket) {
                 if (self.cur.kind == .lbracket) {
                     self.advance(); // [
@@ -440,6 +449,9 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                     callee = try self.arena.push(.{ .member_expr = .{ .object = callee, .prop = prop, .computed = true, .optional = false, .span = sp } });
                 } else {
                     const optional = self.cur.kind == .question_dot;
+                    if (optional) {
+                        return self.reportError(self.cur.span, "Optional chaining cannot appear in 'new' expression");
+                    }
                     self.advance();
                     const prop = try self.parseIdentExpr();
                     const sp = expr_span(self.arena, callee);
