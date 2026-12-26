@@ -536,7 +536,8 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
 
         var key: @import("ast").NodeId = 0;
         var is_constructor = false;
-        if (self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "constructor") and
+        if (!is_static and explicit_kind == null and
+            self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "constructor") and
             self.lx.peek().kind == .lparen)
         {
             is_constructor = true;
