@@ -377,7 +377,7 @@ pub fn parseVarDeclCore(self: *Parser, forced_kind: ?@import("ast").VarKind, is_
         if (self.cur.kind != .comma) break;
         self.advance();
     }
-    _ = self.eat(.semicolon);
+    try self.eatSemicolonOrASI();
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
     return try self.arena.pushVarDecl(.{
         .kind = vkind,
@@ -389,7 +389,7 @@ pub fn parseVarDeclCore(self: *Parser, forced_kind: ?@import("ast").VarKind, is_
 
 pub fn parseBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
     switch (self.cur.kind) {
-        .ident, .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => {
+        .ident, .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static, .kw_using => {
             const raw = self.cur.raw;
             const sp = self.cur.span;
             if (!self.opts.typescript and self.cur.kind == .ident and lexer_mod.token.isEscapedReservedWord(raw)) {
@@ -401,6 +401,9 @@ pub fn parseBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
         .lbrace => return self.parseObjectBindingPattern(),
         .lbracket => return self.parseArrayBindingPattern(),
         else => {
+            if (!self.opts.typescript and self.cur.kind != .kw_let) {
+                return self.reportError(self.cur.span, "Unexpected token");
+            }
             const name = ops.keywordName(self.cur.kind);
             if (name.len == 0) return error.ParseError;
             const sp = self.cur.span;

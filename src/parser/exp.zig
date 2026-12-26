@@ -939,7 +939,9 @@ pub fn parseObjectExpr(self: *Parser) anyerror!@import("ast").NodeId {
             if (!is_mod or !self.nextCanStartObjectMemberName()) break;
             self.advance();
         }
-        if (self.cur.kind == .kw_async and self.nextCanStartObjectMemberName()) {
+        if (self.cur.kind == .kw_async and self.nextCanStartObjectMemberName() and
+            !@import("lexer").token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start))
+        {
             is_async = true;
             self.advance();
         }

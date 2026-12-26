@@ -50,6 +50,7 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     if (checkObjectAccessors(arena)) |err| return err;
     if (checkSuperUsage(arena, alloc, program_id)) |err| return err;
     if (checkPrivateRefs(arena, alloc, program_id)) |err| return err;
+    if (checkNewTarget(arena, program_id, false)) |err| return err;
     return null;
 }
 
@@ -164,6 +165,16 @@ fn checkPrivateRefsNode(
             for (n.args) |arg| if (checkPrivateRefsNode(arena, alloc, arg.expr, env)) |err| return err;
         },
         .binary_expr => |b| {
+            if (b.op == .in) {
+                const ln = arena.get(b.left).*;
+                if (ln == .ident and ln.ident.name.len > 0 and ln.ident.name[0] == '#' and
+                    std.mem.indexOfScalar(u8, ln.ident.name, '\\') == null)
+                {
+                    if (!privateEnvContains(env, ln.ident.name)) {
+                        return .{ .span = ln.ident.span, .message = "Private field must be declared in an enclosing class" };
+                    }
+                }
+            }
             if (checkPrivateRefsNode(arena, alloc, b.left, env)) |err| return err;
             return checkPrivateRefsNode(arena, alloc, b.right, env);
         },
@@ -581,9 +592,34 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
 }
 
 fn checkObjectAccessors(arena: *const ast.Arena) ?Error {
-    for (arena.nodes.items) |n| {
+    for (arena.nodes.items, 0..) |n, idx| {
         if (n != .object_expr) continue;
+        // Skip duplicate __proto__ check for destructuring assignment targets.
+        var is_assign_lhs = false;
+        for (arena.nodes.items) |p| {
+            if (p == .assign_expr and p.assign_expr.op == .eq and p.assign_expr.left == @as(u32, @intCast(idx))) {
+                is_assign_lhs = true;
+                break;
+            }
+        }
+        var has_proto_kv = false;
         for (n.object_expr.props) |p| switch (p) {
+            .kv => |kv| {
+                if (!is_assign_lhs and !kv.computed) {
+                    const kn = arena.get(kv.key).*;
+                    const is_proto = switch (kn) {
+                        .ident => |id| std.mem.eql(u8, id.name, "__proto__"),
+                        .str_lit => |s| std.mem.eql(u8, s.value, "__proto__"),
+                        else => false,
+                    };
+                    if (is_proto) {
+                        if (has_proto_kv) {
+                            return .{ .span = kn.span(), .message = "Duplicate __proto__ fields are not allowed in object literals" };
+                        }
+                        has_proto_kv = true;
+                    }
+                }
+            },
             .method => |m| {
                 if (m.kind != .getter and m.kind != .setter) continue;
                 const fn_node = arena.get(m.value).*;
@@ -600,6 +636,109 @@ fn checkObjectAccessors(arena: *const ast.Arena) ?Error {
             },
             else => {},
         };
+    }
+    return null;
+}
+
+fn checkNewTarget(arena: *const ast.Arena, id: NodeId, allow: bool) ?Error {
+    switch (arena.get(id).*) {
+        .new_target => |nt| if (!allow) return .{ .span = nt.span, .message = "new.target expression is not allowed here" },
+        .program => |p| for (p.body) |sid| if (checkNewTarget(arena, sid, false)) |err| return err,
+        .block => |b| for (b.body) |sid| if (checkNewTarget(arena, sid, allow)) |err| return err,
+        .expr_stmt => |e| return checkNewTarget(arena, e.expr, allow),
+        .return_stmt => |r| if (r.argument) |a| return checkNewTarget(arena, a, allow),
+        .throw_stmt => |t| return checkNewTarget(arena, t.argument, allow),
+        .if_stmt => |s| {
+            if (checkNewTarget(arena, s.cond, allow)) |err| return err;
+            if (checkNewTarget(arena, s.consequent, allow)) |err| return err;
+            if (s.alternate) |a| return checkNewTarget(arena, a, allow);
+        },
+        .while_stmt => |s| {
+            if (checkNewTarget(arena, s.cond, allow)) |err| return err;
+            return checkNewTarget(arena, s.body, allow);
+        },
+        .for_stmt => |s| {
+            if (s.init) |i| if (checkNewTarget(arena, i, allow)) |err| return err;
+            if (s.cond) |c| if (checkNewTarget(arena, c, allow)) |err| return err;
+            if (s.update) |u| if (checkNewTarget(arena, u, allow)) |err| return err;
+            return checkNewTarget(arena, s.body, allow);
+        },
+        .try_stmt => |t| {
+            if (checkNewTarget(arena, t.block, allow)) |err| return err;
+            if (t.handler) |h| if (checkNewTarget(arena, h.body, allow)) |err| return err;
+            if (t.finalizer) |f| return checkNewTarget(arena, f, allow);
+        },
+        .labeled_stmt => |l| return checkNewTarget(arena, l.body, allow),
+        .switch_stmt => |sw| {
+            if (checkNewTarget(arena, sw.disc, allow)) |err| return err;
+            for (sw.cases) |c| {
+                if (c.cond) |cond| if (checkNewTarget(arena, cond, allow)) |err| return err;
+                for (c.body) |sid| if (checkNewTarget(arena, sid, allow)) |err| return err;
+            }
+        },
+        .var_decl => |v| for (v.declarators) |d| if (d.init) |i| if (checkNewTarget(arena, i, allow)) |err| return err,
+        .export_decl => |e| switch (e.kind) {
+            .decl => |d| return checkNewTarget(arena, d, allow),
+            .default_decl => |d| return checkNewTarget(arena, d, allow),
+            .default_expr => |d| return checkNewTarget(arena, d, allow),
+            else => {},
+        },
+        .fn_decl, .fn_expr => return null, // creates new function scope where new.target is valid
+        .arrow_fn => |a| {
+            for (a.param_defaults) |md| if (md) |d| if (checkNewTarget(arena, d, allow)) |err| return err;
+            return checkNewTarget(arena, a.body, allow);
+        },
+        .class_decl => |c| {
+            if (c.super_class) |sc| if (checkNewTarget(arena, sc, allow)) |err| return err;
+            for (c.body) |m| if (m.is_computed) if (checkNewTarget(arena, m.key, allow)) |err| return err;
+        },
+        .class_expr => |c| {
+            if (c.super_class) |sc| if (checkNewTarget(arena, sc, allow)) |err| return err;
+            for (c.body) |m| if (m.is_computed) if (checkNewTarget(arena, m.key, allow)) |err| return err;
+        },
+        .call_expr => |c| {
+            if (checkNewTarget(arena, c.callee, allow)) |err| return err;
+            for (c.args) |arg| if (checkNewTarget(arena, arg.expr, allow)) |err| return err;
+        },
+        .new_expr => |n| {
+            if (checkNewTarget(arena, n.callee, allow)) |err| return err;
+            for (n.args) |arg| if (checkNewTarget(arena, arg.expr, allow)) |err| return err;
+        },
+        .member_expr => |m| {
+            if (checkNewTarget(arena, m.object, allow)) |err| return err;
+            if (m.computed) return checkNewTarget(arena, m.prop, allow);
+        },
+        .binary_expr => |b| {
+            if (checkNewTarget(arena, b.left, allow)) |err| return err;
+            return checkNewTarget(arena, b.right, allow);
+        },
+        .unary_expr => |u| return checkNewTarget(arena, u.argument, allow),
+        .update_expr => |u| return checkNewTarget(arena, u.argument, allow),
+        .assign_expr => |a| {
+            if (checkNewTarget(arena, a.left, allow)) |err| return err;
+            return checkNewTarget(arena, a.right, allow);
+        },
+        .cond_expr => |c| {
+            if (checkNewTarget(arena, c.cond, allow)) |err| return err;
+            if (checkNewTarget(arena, c.consequent, allow)) |err| return err;
+            return checkNewTarget(arena, c.alternate, allow);
+        },
+        .array_expr => |a| for (a.elements) |el| if (el) |eid| if (checkNewTarget(arena, eid, allow)) |err| return err,
+        .object_expr => |o| for (o.props) |p| switch (p) {
+            .shorthand => |k| if (checkNewTarget(arena, k, allow)) |err| return err,
+            .kv => |kv| {
+                if (kv.computed) if (checkNewTarget(arena, kv.key, allow)) |err| return err;
+                if (checkNewTarget(arena, kv.value, allow)) |err| return err;
+            },
+            .spread => |v| if (checkNewTarget(arena, v, allow)) |err| return err,
+            .method => |m| if (m.computed) if (checkNewTarget(arena, m.key, allow)) |err| return err,
+        },
+        .seq_expr => |s| for (s.exprs) |eid| if (checkNewTarget(arena, eid, allow)) |err| return err,
+        .spread_elem => |s| return checkNewTarget(arena, s.argument, allow),
+        .await_expr => |a| return checkNewTarget(arena, a.argument, allow),
+        .yield_expr => |y| if (y.argument) |a| return checkNewTarget(arena, a, allow),
+        .template_lit => |t| for (t.exprs) |eid| if (checkNewTarget(arena, eid, allow)) |err| return err,
+        else => {},
     }
     return null;
 }
