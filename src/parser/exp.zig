@@ -188,9 +188,13 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
         return try self.arena.push(.{ .await_expr = .{ .argument = arg, .span = sp } });
     }
     if (self.cur.kind == .kw_yield and self.yieldIsOperator()) {
+        const kw_end = self.cur.span.end;
         self.advance();
         var delegate = false;
         if (self.cur.kind == .star) {
+            if (@import("lexer").token.hasNewlineBetween(self.lx.src, kw_end, self.cur.span.start)) {
+                return self.reportError(self.cur.span, "Illegal newline before '*' in yield expression");
+            }
             delegate = true;
             self.advance();
         }

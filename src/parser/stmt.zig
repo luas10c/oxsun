@@ -42,6 +42,19 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         const nxt = self.lx.peek();
         if (nxt.kind == .colon) {
             const saved = self.cur;
+            if (!self.opts.typescript) {
+                var esc_buf: [32]u8 = undefined;
+                const lname = lexer_mod.token.decodeEscapedIdent(saved.raw, &esc_buf) orelse saved.raw;
+                if (lexer_mod.token.isEscapedReservedWord(saved.raw)) {
+                    return self.reportError(saved.span, "Keyword must not contain escaped characters");
+                }
+                if ((self.in_async_fn or self.await_ctx) and std.mem.eql(u8, lname, "await")) {
+                    return self.reportError(saved.span, "Cannot use 'await' as a label in an async context");
+                }
+                if (self.gen_ctx and std.mem.eql(u8, lname, "yield")) {
+                    return self.reportError(saved.span, "Cannot use 'yield' as a label in a generator function");
+                }
+            }
             self.advance(); // consume ident
             self.advance(); // consume colon
             const label_id = try self.arena.push(.{ .ident = .{ .name = saved.raw, .span = saved.span } });
