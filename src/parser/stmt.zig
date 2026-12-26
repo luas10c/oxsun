@@ -21,6 +21,10 @@ pub fn parseStatement(self: *Parser) anyerror!@import("ast").NodeId {
 pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
     if (self.cur.kind == .lbrace) return self.parseBlock();
     const start_pos = self.cur.span.start;
+    if (self.cur.kind == .semicolon) {
+        self.advance();
+        return try self.arena.push(.{ .empty_stmt = .{ .span = .{ .start = start_pos, .end = self.cur.span.start } } });
+    }
     if (self.opts.decorators and self.cur.kind == .at) {
         const decorators = try self.parseDecoratorList();
         if (self.cur.kind == .kw_class) return self.parseClassDeclStmtWithDecorators(decorators);
@@ -68,10 +72,10 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         return self.parseEnumDeclStmt(true);
     }
 
-    if (self.opts.typescript and self.cur.kind == .kw_using and !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start)) {
+    if (self.cur.kind == .kw_using and ops.isBindingNameKind(self.lx.peek().kind) and !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start)) {
         return self.parseVarDeclCore(.using, false);
     }
-    if (self.opts.typescript and self.cur.kind == .kw_await and
+    if (self.cur.kind == .kw_await and
         self.lx.peek().kind == .kw_using and
         !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start))
     {
@@ -129,7 +133,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         }
         return inner;
     }
-    if (self.cur.kind == .kw_import and self.lx.peek().kind != .lparen) {
+    if (self.cur.kind == .kw_import and self.lx.peek().kind != .lparen and self.lx.peek().kind != .dot) {
         return try self.parseImportDecl();
     }
     if (self.cur.kind == .kw_export) {
@@ -192,7 +196,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             }
             self.saw_module_specifier = true;
             const import_attributes = try self.parseImportAttributes();
-            _ = self.eat(.semicolon);
+            try self.eatSemicolonOrASI();
             const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
             return try self.arena.pushExportDecl(.{ .kind = .{ .all = .{ .exported = exported, .source = source_node, .is_type_only = is_type_only, .attributes = import_attributes.attributes, .attribute_syntax = import_attributes.syntax } }, .span = sp });
         }
@@ -245,7 +249,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             }
             if (source != null) self.saw_module_specifier = true;
             const import_attributes = try self.parseImportAttributes();
-            _ = self.eat(.semicolon);
+            try self.eatSemicolonOrASI();
             const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
             return try self.arena.pushExportDecl(.{ .kind = .{ .named = .{ .specifiers = try specifiers.toOwnedSlice(self.alloc), .source = source, .is_type_only = is_type_only, .attributes = import_attributes.attributes, .attribute_syntax = import_attributes.syntax } }, .span = sp });
         }
@@ -286,7 +290,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         {
             arg = try self.parseExpr();
         }
-        _ = self.eat(.semicolon);
+        try self.eatSemicolonOrASI();
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
         return try self.arena.push(.{ .return_stmt = .{ .argument = arg, .span = sp } });
     }
@@ -297,7 +301,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             return self.reportError(.{ .start = start_pos, .end = kw_end }, "Illegal newline after throw");
         }
         const arg = try self.parseExpr();
-        _ = self.eat(.semicolon);
+        try self.eatSemicolonOrASI();
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
         return try self.arena.push(.{ .throw_stmt = .{ .argument = arg, .span = sp } });
     }
@@ -311,20 +315,31 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         {
             label = try self.parseIdentExpr();
         }
-        _ = self.eat(.semicolon);
+        try self.eatSemicolonOrASI();
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
         return try self.arena.push(.{ .break_continue = .{ .is_break = is_break, .label = label, .span = sp } });
     }
     if (self.cur.kind == .kw_debugger) {
         self.advance();
-        _ = self.eat(.semicolon);
+        try self.eatSemicolonOrASI();
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
         return try self.arena.push(.{ .debugger_stmt = .{ .span = sp } });
+    }
+    if (self.cur.kind == .kw_with) {
+        self.advance();
+        try self.expect(.lparen);
+        const obj = try self.parseExpr();
+        try self.expect(.rparen);
+        const body = try self.parseStatement();
+        const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
+        const obj_stmt = try self.arena.push(.{ .expr_stmt = .{ .expr = obj, .span = expr_span(self.arena, obj) } });
+        const stmts = try self.alloc.dupe(@import("ast").NodeId, &.{ obj_stmt, body });
+        return try self.arena.push(.{ .block = .{ .body = stmts, .span = sp } });
     }
     if (self.cur.kind == .kw_try) return self.parseTryStmt();
     if (self.cur.kind == .kw_switch) return self.parseSwitchStmt();
     const expr = try self.parseExpr();
-    _ = self.eat(.semicolon);
+    try self.eatSemicolonOrASI();
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
     return try self.arena.push(.{ .expr_stmt = .{ .expr = expr, .span = sp } });
 }
@@ -633,7 +648,15 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
         equals_local = try self.arena.push(.{ .ident = .{ .name = "type", .span = self.cur.span } });
     }
 
-    const is_deferred = false;
+    var is_deferred = false;
+    if (self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "defer") and self.lx.peek().kind == .star) {
+        is_deferred = true;
+        self.advance();
+    } else if (self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "source") and
+        ops.isBindingNameKind(self.lx.peek().kind) and self.lx.peek().kind != .kw_from)
+    {
+        self.advance();
+    }
 
     var specifiers = std.ArrayListUnmanaged(@import("ast").ImportSpecifier).empty;
     defer specifiers.deinit(self.alloc);
@@ -650,7 +673,7 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
                 .is_type_only = is_type_only,
                 .span = self.arena.get(local).span(),
             });
-        } else if (self.cur.kind == .ident or self.cur.kind == .kw_default) {
+        } else if (ops.isBindingNameKind(self.cur.kind) or self.cur.kind == .kw_default) {
             const local = try self.parseBindingPattern();
             try specifiers.append(self.alloc, .{
                 .kind = .default,

@@ -160,6 +160,26 @@ pub const Lexer = struct {
                 return true;
             }
 
+            if (b0 == 0xE2 and b1 == 0x80 and (b2 >= 0x80 and b2 <= 0x8A or b2 == 0xAF)) {
+                self.pos += 3;
+                return true;
+            }
+
+            if (b0 == 0xE1 and b1 == 0x9A and b2 == 0x80) {
+                self.pos += 3;
+                return true;
+            }
+
+            if (b0 == 0xE2 and b1 == 0x81 and b2 == 0x9F) {
+                self.pos += 3;
+                return true;
+            }
+
+            if (b0 == 0xE3 and b1 == 0x80 and b2 == 0x80) {
+                self.pos += 3;
+                return true;
+            }
+
             if (b0 == 0xE2 and b1 == 0x80 and (b2 == 0xA8 or b2 == 0xA9)) {
                 self.pos += 3;
                 self.line += 1;
@@ -507,6 +527,12 @@ pub const Lexer = struct {
             .kw_this,
             .kw_super,
             .kw_import,
+            .kw_of,
+            .kw_from,
+            .kw_as,
+            .kw_get,
+            .kw_set,
+            .kw_static,
             .template_tail,
             .template_no_sub,
             .rparen,
@@ -545,6 +571,14 @@ pub const Lexer = struct {
             seen |= bit;
         }
         return !(has_u and has_v);
+    }
+
+    pub fn reLexRegex(self: *Lexer, start_pos: u32) Token {
+        self.pos = start_pos;
+        self.peeked = null;
+        const re_tok = self.readRegex();
+        self.last_kind = re_tok.kind;
+        return re_tok;
     }
 
     fn readRegex(self: *Lexer) Token {

@@ -484,9 +484,28 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 if (std.mem.eql(u8, prop_name, "meta")) {
                     return meta_id;
                 }
-                if (!self.opts.typescript and
-                    !((std.mem.eql(u8, prop_name, "source") or std.mem.eql(u8, prop_name, "defer")) and self.cur.kind == .lparen))
-                {
+                if ((std.mem.eql(u8, prop_name, "source") or std.mem.eql(u8, prop_name, "defer")) and self.cur.kind == .lparen) {
+                    self.saw_module_specifier = true;
+                    self.advance();
+                    const saved_no_in = self.no_in_operator;
+                    self.no_in_operator = false;
+                    defer self.no_in_operator = saved_no_in;
+                    if (self.cur.kind == .dotdotdot) {
+                        return self.reportError(self.cur.span, "Spread argument is not allowed in import call");
+                    }
+                    const source = try self.parseAssign();
+                    if (self.opts.typescript and self.eat(.comma) and self.cur.kind != .rparen) {
+                        _ = try self.parseAssign();
+                        _ = self.eat(.comma);
+                    }
+                    try self.expect(.rparen);
+                    return try self.arena.pushImportCall(.{
+                        .source = source,
+                        .attributes = &.{},
+                        .span = sp0,
+                    });
+                }
+                if (!self.opts.typescript) {
                     return self.reportError(self.arena.get(prop).span(), "The only valid meta property for 'import' is 'import.meta'");
                 }
                 const sp = expr_span(self.arena, meta_id);
@@ -575,6 +594,15 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             return try self.arena.pushNewExpr(.{ .callee = callee, .args = args, .span = sp0 });
         },
         .lparen => return self.parseParenExprOrArrow(false, sp0),
+        .slash, .slash_eq => {
+            const re_tok = self.lx.reLexRegex(sp0.start);
+            if (re_tok.kind != .regex) {
+                return self.reportError(re_tok.span, "Invalid regular expression literal");
+            }
+            self.cur = re_tok;
+            self.advance();
+            return try self.arena.push(.{ .regex_lit = .{ .raw = re_tok.raw, .span = re_tok.span } });
+        },
         .lbracket => {
             self.advance();
             var elems: std.ArrayListUnmanaged(?@import("ast").NodeId) = .empty;

@@ -59,6 +59,7 @@ pub const Parser = struct {
     saw_imports: bool = false,
     saw_module_specifier: bool = false,
     last_paren_expr: u32 = std.math.maxInt(u32),
+    prev_end: u32 = 0,
 
     pub fn init(src: []const u8, filename: []const u8, node_arena: *@import("ast").Arena, alloc: std.mem.Allocator, diags: *diagnostics.DiagnosticList, opts: ParseOptions) Parser {
         var p = Parser{
@@ -148,7 +149,16 @@ pub const Parser = struct {
             self.cur.kind = .eof;
             return;
         }
+        self.prev_end = self.cur.span.end;
         self.cur = self.lx.next();
+    }
+
+    pub fn eatSemicolonOrASI(self: *Parser) !void {
+        if (self.eat(.semicolon)) return;
+        if (self.opts.typescript) return;
+        if (self.cur.kind == .eof or self.cur.kind == .rbrace) return;
+        if (lexer_mod.token.hasNewlineBetween(self.lx.src, self.prev_end, self.cur.span.start)) return;
+        return self.reportError(self.cur.span, "Expected ';'");
     }
     pub fn eat(self: *Parser, k: lexer_mod.TokenKind) bool {
         if (self.cur.kind == k) {
