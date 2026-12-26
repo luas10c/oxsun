@@ -603,6 +603,11 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator, is_module: bo
                         if (checkStrictBindingPat(arena, pid)) |err| return err;
                         if (checkContextBindingPat(arena, pid, f.is_async, f.is_generator)) |err| return err;
                     }
+                    for (f.param_defaults) |md| {
+                        if (md) |d| {
+                            if (checkParamNoYieldAwait(arena, d, f.is_generator, f.is_async)) |err| return err;
+                        }
+                    }
                     if (checkFunctionBody(arena, alloc, f.params, f.body, true, f.is_async, f.is_generator)) |err| return err;
                 }
             }
@@ -657,6 +662,11 @@ fn checkObjectAccessors(arena: *const ast.Arena, alloc: std.mem.Allocator, root_
                     if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
                     for (f.params) |pid| {
                         if (checkStrictBindingPat(arena, pid)) |err| return err;
+                    }
+                    for (f.param_defaults) |md| {
+                        if (md) |d| {
+                            if (checkParamNoYieldAwait(arena, d, f.is_generator, f.is_async)) |err| return err;
+                        }
                     }
                     if (checkFunctionBody(arena, alloc, f.params, f.body, true, f.is_async, f.is_generator)) |err| return err;
                 }
@@ -1061,6 +1071,11 @@ fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator,
                 for (f.params) |pid| {
                     if (checkContextBindingPat(arena, pid, f.is_async, f.is_generator)) |err| return err;
                 }
+                for (f.param_defaults) |md| {
+                    if (md) |d| {
+                        if (checkParamNoYieldAwait(arena, d, f.is_generator, f.is_async)) |err| return err;
+                    }
+                }
                 if (f.id) |id| {
                     if (checkContextBindingPat(arena, id, f.is_async, f.is_generator)) |err| return err;
                 }
@@ -1309,17 +1324,17 @@ fn checkStmt(
         .return_stmt => |r| {
             if (!in_fn) return .{ .span = r.span, .message = "Illegal return statement" };
             if (cur.is_strict) {
-                if (r.argument) |arg| return checkStrictExpr(arena, arg);
+                if (r.argument) |arg| return checkStrictExpr(arena, arg, cur.in_gen);
             }
         },
         .expr_stmt => |e| {
-            if (cur.is_strict) return checkStrictExpr(arena, e.expr);
+            if (cur.is_strict) return checkStrictExpr(arena, e.expr, cur.in_gen);
         },
         .var_decl => |v| {
             if (cur.is_strict) {
                 for (v.declarators) |d| {
                     if (d.init) |init_id| {
-                        if (checkStrictExpr(arena, init_id)) |err| return err;
+                        if (checkStrictExpr(arena, init_id, cur.in_gen)) |err| return err;
                     }
                 }
             }
@@ -1334,7 +1349,7 @@ fn checkStmt(
         },
         .if_stmt => |s| {
             if (cur.is_strict) {
-                if (checkStrictExpr(arena, s.cond)) |err| return err;
+                if (checkStrictExpr(arena, s.cond, cur.in_gen)) |err| return err;
             }
             if (checkSingleStmtDecl(arena, s.consequent, cur.is_strict, true)) |err| return err;
             if (checkStmt(arena, alloc, s.consequent, scopes, in_fn)) |err| return err;
@@ -1345,16 +1360,16 @@ fn checkStmt(
         },
         .while_stmt => |s| {
             if (cur.is_strict) {
-                if (checkStrictExpr(arena, s.cond)) |err| return err;
+                if (checkStrictExpr(arena, s.cond, cur.in_gen)) |err| return err;
             }
             if (checkSingleStmtDecl(arena, s.body, cur.is_strict, false)) |err| return err;
             return checkStmt(arena, alloc, s.body, scopes, in_fn);
         },
         .throw_stmt => |t| {
-            if (cur.is_strict) return checkStrictExpr(arena, t.argument);
+            if (cur.is_strict) return checkStrictExpr(arena, t.argument, cur.in_gen);
         },
         .export_decl => |e| if (cur.is_strict) switch (e.kind) {
-            .default_expr => |d| return checkStrictExpr(arena, d),
+            .default_expr => |d| return checkStrictExpr(arena, d, cur.in_gen),
             .decl => |d| return checkStmt(arena, alloc, d, scopes, in_fn),
             .default_decl => |d| return checkStmt(arena, alloc, d, scopes, in_fn),
             else => {},
@@ -1379,13 +1394,13 @@ fn checkStmt(
                         if (err != null) break;
                     }
                 } else if (cur.is_strict) {
-                    err = checkStrictExpr(arena, init_id);
+                    err = checkStrictExpr(arena, init_id, cur.in_gen);
                 }
             }
             if (err == null and cur.is_strict) {
-                if (s.cond) |c| err = checkStrictExpr(arena, c);
+                if (s.cond) |c| err = checkStrictExpr(arena, c, cur.in_gen);
                 if (err == null) {
-                    if (s.update) |u| err = checkStrictExpr(arena, u);
+                    if (s.update) |u| err = checkStrictExpr(arena, u, cur.in_gen);
                 }
             }
             if (err == null) err = checkStmt(arena, alloc, s.body, scopes, in_fn);
@@ -1618,7 +1633,7 @@ fn checkUntaggedTemplates(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Er
     return null;
 }
 
-fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
+fn checkStrictExpr(arena: *const ast.Arena, id: NodeId, in_gen: bool) ?Error {
     switch (arena.get(id).*) {
         .num_lit => |nl| {
             if (nl.raw.len >= 2 and nl.raw[0] == '0' and std.ascii.isDigit(nl.raw[1])) {
@@ -1628,45 +1643,45 @@ fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
         .ident => |ident| {
             var buf: [32]u8 = undefined;
             const name = token_mod.decodeEscapedIdent(ident.name, &buf) orelse ident.name;
-            if (!std.mem.eql(u8, name, "yield") and isStrictFutureReserved(name)) {
+            if ((!in_gen or !std.mem.eql(u8, name, "yield")) and isStrictFutureReserved(name)) {
                 return .{ .span = ident.span, .message = "Unexpected strict mode reserved word" };
             }
         },
         .assign_expr => |a| {
-            if (checkStrictAssignTarget(arena, a.left)) |err| return err;
-            return checkStrictExpr(arena, a.right);
+            if (checkStrictAssignTarget(arena, a.left, in_gen)) |err| return err;
+            return checkStrictExpr(arena, a.right, in_gen);
         },
-        .update_expr => |u| return checkStrictAssignTarget(arena, u.argument),
+        .update_expr => |u| return checkStrictAssignTarget(arena, u.argument, in_gen),
         .seq_expr => |s| {
             for (s.exprs) |eid| {
-                if (checkStrictExpr(arena, eid)) |err| return err;
+                if (checkStrictExpr(arena, eid, in_gen)) |err| return err;
             }
         },
         .binary_expr => |b| {
-            if (checkStrictExpr(arena, b.left)) |err| return err;
-            return checkStrictExpr(arena, b.right);
+            if (checkStrictExpr(arena, b.left, in_gen)) |err| return err;
+            return checkStrictExpr(arena, b.right, in_gen);
         },
         .unary_expr => |u| {
             if (u.op == .delete and arena.get(u.argument).* == .ident) {
                 return .{ .span = u.span, .message = "Delete of an unqualified identifier in strict mode" };
             }
-            return checkStrictExpr(arena, u.argument);
+            return checkStrictExpr(arena, u.argument, in_gen);
         },
         .cond_expr => |c| {
-            if (checkStrictExpr(arena, c.cond)) |err| return err;
-            if (checkStrictExpr(arena, c.consequent)) |err| return err;
-            return checkStrictExpr(arena, c.alternate);
+            if (checkStrictExpr(arena, c.cond, in_gen)) |err| return err;
+            if (checkStrictExpr(arena, c.consequent, in_gen)) |err| return err;
+            return checkStrictExpr(arena, c.alternate, in_gen);
         },
         .call_expr => |c| {
-            if (checkStrictExpr(arena, c.callee)) |err| return err;
+            if (checkStrictExpr(arena, c.callee, in_gen)) |err| return err;
             for (c.args) |arg| {
-                if (checkStrictExpr(arena, arg.expr)) |err| return err;
+                if (checkStrictExpr(arena, arg.expr, in_gen)) |err| return err;
             }
         },
         .array_expr => |a| {
             for (a.elements) |el| {
                 if (el) |eid| {
-                    if (checkStrictExpr(arena, eid)) |err| return err;
+                    if (checkStrictExpr(arena, eid, in_gen)) |err| return err;
                 }
             }
         },
@@ -1682,8 +1697,8 @@ fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
                         }
                     }
                 },
-                .kv => |kv| if (checkStrictExpr(arena, kv.value)) |err| return err,
-                .spread => |v| if (checkStrictExpr(arena, v)) |err| return err,
+                .kv => |kv| if (checkStrictExpr(arena, kv.value, in_gen)) |err| return err,
+                .spread => |v| if (checkStrictExpr(arena, v, in_gen)) |err| return err,
                 else => {},
             };
         },
@@ -1692,7 +1707,7 @@ fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
     return null;
 }
 
-fn checkStrictAssignTarget(arena: *const ast.Arena, id: NodeId) ?Error {
+fn checkStrictAssignTarget(arena: *const ast.Arena, id: NodeId, in_gen: bool) ?Error {
     switch (arena.get(id).*) {
         .ident => |ident| {
             var buf: [32]u8 = undefined;
@@ -1703,23 +1718,23 @@ fn checkStrictAssignTarget(arena: *const ast.Arena, id: NodeId) ?Error {
         },
         .object_expr => |o| {
             for (o.props) |p| switch (p) {
-                .shorthand => |k| if (checkStrictAssignTarget(arena, k)) |err| return err,
-                .kv => |kv| if (checkStrictAssignTarget(arena, kv.value)) |err| return err,
-                .spread => |v| if (checkStrictAssignTarget(arena, v)) |err| return err,
+                .shorthand => |k| if (checkStrictAssignTarget(arena, k, in_gen)) |err| return err,
+                .kv => |kv| if (checkStrictAssignTarget(arena, kv.value, in_gen)) |err| return err,
+                .spread => |v| if (checkStrictAssignTarget(arena, v, in_gen)) |err| return err,
                 .method => {},
             };
         },
         .array_expr => |a| {
             for (a.elements) |el| {
                 if (el) |eid| {
-                    if (checkStrictAssignTarget(arena, eid)) |err| return err;
+                    if (checkStrictAssignTarget(arena, eid, in_gen)) |err| return err;
                 }
             }
         },
-        .spread_elem => |s| return checkStrictAssignTarget(arena, s.argument),
+        .spread_elem => |s| return checkStrictAssignTarget(arena, s.argument, in_gen),
         .assign_expr => |ae| {
-            if (checkStrictAssignTarget(arena, ae.left)) |err| return err;
-            return checkStrictExpr(arena, ae.right);
+            if (checkStrictAssignTarget(arena, ae.left, in_gen)) |err| return err;
+            return checkStrictExpr(arena, ae.right, in_gen);
         },
         else => {},
     }

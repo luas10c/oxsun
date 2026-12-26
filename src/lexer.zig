@@ -196,10 +196,11 @@ pub const Lexer = struct {
     }
 
     fn skipLineComment(self: *Lexer) void {
-        if (std.mem.indexOfScalarPos(u8, self.src, self.pos, '\n')) |idx| {
-            self.pos = @intCast(idx);
-        } else {
-            self.pos = @intCast(self.src.len);
+        while (self.pos < self.src.len) {
+            const c = self.src[self.pos];
+            if (c == '\n' or c == '\r') break;
+            if (c == 0xE2 and self.pos + 2 < self.src.len and self.src[self.pos + 1] == 0x80 and (self.src[self.pos + 2] == 0xA8 or self.src[self.pos + 2] == 0xA9)) break;
+            self.pos += 1;
         }
     }
 
