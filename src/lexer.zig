@@ -641,14 +641,71 @@ pub const Lexer = struct {
         return re_tok;
     }
 
-    fn isValidRegexPattern(pattern: []const u8) bool {
+    fn isValidRegexGroupName(name: []const u8) bool {
+        if (name.len == 0) return false;
+        var i: usize = 0;
+        while (i < name.len) {
+            const c = name[i];
+            if (c == '\\') {
+                if (i + 1 >= name.len or name[i + 1] != 'u') return false;
+                if (i + 2 < name.len and name[i + 2] == '{') {
+                    var j = i + 3;
+                    var val: u64 = 0;
+                    var digits: usize = 0;
+                    while (j < name.len and name[j] != '}') : (j += 1) {
+                        const h = std.fmt.charToDigit(name[j], 16) catch return false;
+                        if (val <= 0x10FFFF) val = val * 16 + h;
+                        digits += 1;
+                    }
+                    if (digits == 0 or j >= name.len or name[j] != '}' or val > 0x10FFFF) return false;
+                    i = j + 1;
+                } else {
+                    if (i + 6 > name.len) return false;
+                    for (name[i + 2 .. i + 6]) |h| {
+                        if (!std.ascii.isHex(h)) return false;
+                    }
+                    i += 6;
+                }
+                continue;
+            }
+            if (i == 0) {
+                if (!(std.ascii.isAlphabetic(c) or c == '_' or c == '$' or c >= 0x80)) return false;
+            } else {
+                if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c >= 0x80)) return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+
+    fn isValidRegexPattern(pattern: []const u8, has_u_or_v: bool) bool {
         var i: usize = 0;
         var in_class = false;
+        var group_names: [32][]const u8 = undefined;
+        var group_count: usize = 0;
         while (i < pattern.len) : (i += 1) {
             const c = pattern[i];
             if (c == '\\') {
                 i += 1;
                 if (i >= pattern.len) return false;
+                const esc = pattern[i];
+                if (esc == 'k' and i + 1 < pattern.len and pattern[i + 1] == '<') {
+                    const nstart = i + 2;
+                    const nend = std.mem.indexOfScalarPos(u8, pattern, nstart, '>') orelse return false;
+                    if (!isValidRegexGroupName(pattern[nstart..nend])) return false;
+                    i = nend;
+                } else if (has_u_or_v and esc == 'u' and i + 1 < pattern.len and pattern[i + 1] == '{') {
+                    var j = i + 2;
+                    var val: u64 = 0;
+                    var digits: usize = 0;
+                    while (j < pattern.len and pattern[j] != '}') : (j += 1) {
+                        const h = std.fmt.charToDigit(pattern[j], 16) catch return false;
+                        if (val <= 0x10FFFF) val = val * 16 + h;
+                        digits += 1;
+                    }
+                    if (digits == 0 or j >= pattern.len or pattern[j] != '}' or val > 0x10FFFF) return false;
+                    i = j;
+                }
                 continue;
             }
             if (c == '[') {
@@ -660,11 +717,49 @@ pub const Lexer = struct {
                 continue;
             }
             if (in_class) continue;
+            if (c == '{' and i + 1 < pattern.len and std.ascii.isDigit(pattern[i + 1])) {
+                var j = i + 1;
+                var min_val: u64 = 0;
+                while (j < pattern.len and std.ascii.isDigit(pattern[j])) : (j += 1) {
+                    if (min_val <= 1_000_000_000) min_val = min_val * 10 + (pattern[j] - '0');
+                }
+                if (j < pattern.len and pattern[j] == ',') {
+                    j += 1;
+                    if (j < pattern.len and std.ascii.isDigit(pattern[j])) {
+                        var max_val: u64 = 0;
+                        while (j < pattern.len and std.ascii.isDigit(pattern[j])) : (j += 1) {
+                            if (max_val <= 1_000_000_000) max_val = max_val * 10 + (pattern[j] - '0');
+                        }
+                        if (j < pattern.len and pattern[j] == '}' and min_val > max_val) return false;
+                    }
+                }
+                continue;
+            }
             if (c == '(' and i + 1 < pattern.len and pattern[i + 1] == '?') {
                 i += 2;
                 if (i >= pattern.len) return false;
                 const ch = pattern[i];
-                if (ch == ':' or ch == '=' or ch == '!' or ch == '<') continue;
+                if (ch == ':' or ch == '=' or ch == '!') continue;
+                if (ch == '<') {
+                    if (i + 1 >= pattern.len) return false;
+                    if (pattern[i + 1] == '=' or pattern[i + 1] == '!') {
+                        i += 1;
+                        continue;
+                    }
+                    const nstart = i + 1;
+                    const nend = std.mem.indexOfScalarPos(u8, pattern, nstart, '>') orelse return false;
+                    const gname = pattern[nstart..nend];
+                    if (!isValidRegexGroupName(gname)) return false;
+                    for (group_names[0..group_count]) |prev| {
+                        if (std.mem.eql(u8, prev, gname)) return false;
+                    }
+                    if (group_count < group_names.len) {
+                        group_names[group_count] = gname;
+                        group_count += 1;
+                    }
+                    i = nend;
+                    continue;
+                }
                 // ES2025 RegExp modifier group: (?add-remove:...)
                 var add_mask: u8 = 0;
                 var rem_mask: u8 = 0;
@@ -742,7 +837,9 @@ pub const Lexer = struct {
                 while (self.pos < self.src.len and std.ascii.isAlphabetic(self.src[self.pos])) {
                     self.pos += 1;
                 }
-                if (!isValidRegexFlags(self.src[flags_start..self.pos]) or !isValidRegexPattern(self.src[start + 1 .. pat_end])) {
+                const flags = self.src[flags_start..self.pos];
+                const has_u_or_v = std.mem.indexOfAny(u8, flags, "uv") != null;
+                if (!isValidRegexFlags(flags) or !isValidRegexPattern(self.src[start + 1 .. pat_end], has_u_or_v)) {
                     return .{
                         .kind = .invalid,
                         .span = self.spanFrom(start, sl, sc),

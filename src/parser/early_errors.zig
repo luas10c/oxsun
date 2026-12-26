@@ -62,6 +62,7 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     if (checkPrivateRefs(arena, alloc, program_id)) |err| return err;
     if (checkNewTarget(arena, program_id, false)) |err| return err;
     if (checkUntaggedTemplates(arena, alloc)) |err| return err;
+    if (checkStringEscapes(arena)) |err| return err;
     return null;
 }
 
@@ -1459,6 +1460,56 @@ fn checkSingleStmtDecl(arena: *const ast.Arena, sid: NodeId, is_strict: bool, al
             null,
         else => null,
     };
+}
+
+fn hasInvalidStringEscape(raw: []const u8) bool {
+    var i: usize = 0;
+    while (i < raw.len) : (i += 1) {
+        if (raw[i] != '\\') continue;
+        i += 1;
+        if (i >= raw.len) return true;
+        const c = raw[i];
+        switch (c) {
+            'x' => {
+                if (i + 2 >= raw.len or !std.ascii.isHex(raw[i + 1]) or !std.ascii.isHex(raw[i + 2])) return true;
+                i += 2;
+            },
+            'u' => {
+                if (i + 1 < raw.len and raw[i + 1] == '{') {
+                    var j = i + 2;
+                    var val: u64 = 0;
+                    var digits: usize = 0;
+                    while (j < raw.len and raw[j] != '}') : (j += 1) {
+                        const h = std.fmt.charToDigit(raw[j], 16) catch return true;
+                        if (val <= 0x10FFFF) val = val * 16 + h;
+                        digits += 1;
+                    }
+                    if (digits == 0 or j >= raw.len or raw[j] != '}' or val > 0x10FFFF) return true;
+                    i = j;
+                } else {
+                    if (i + 4 >= raw.len) return true;
+                    for (raw[i + 1 .. i + 5]) |h| {
+                        if (!std.ascii.isHex(h)) return true;
+                    }
+                    i += 4;
+                }
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
+fn checkStringEscapes(arena: *const ast.Arena) ?Error {
+    for (arena.nodes.items) |n| {
+        if (n != .str_lit) continue;
+        const raw = n.str_lit.raw;
+        const inner = if (raw.len >= 2) raw[1 .. raw.len - 1] else "";
+        if (hasInvalidStringEscape(inner)) {
+            return .{ .span = n.str_lit.span, .message = "Invalid escape sequence in string literal" };
+        }
+    }
+    return null;
 }
 
 fn hasInvalidTemplateEscape(raw: []const u8) bool {
