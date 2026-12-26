@@ -82,7 +82,9 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         var lk = self.lx;
         const using_tok = lk.next();
         const after_using = lk.next();
-        if (!lexer_mod.token.hasNewlineBetween(self.lx.src, using_tok.span.end, after_using.span.start)) {
+        if (ops.isBindingNameKind(after_using.kind) and
+            !lexer_mod.token.hasNewlineBetween(self.lx.src, using_tok.span.end, after_using.span.start))
+        {
             self.advance();
             return self.parseVarDeclCore(.using, true);
         }

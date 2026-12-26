@@ -585,7 +585,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 return try self.arena.push(.{ .new_target = .{ .span = sp0 } });
             }
             var callee = try self.parsePrimary();
-            if (self.arena.get(callee).* == .import_call) {
+            if (callee != self.last_paren_expr and self.arena.get(callee).* == .import_call) {
                 return self.reportError(sp0, "Cannot use 'new' with import()");
             }
             if (!self.opts.typescript and self.arena.get(callee).* == .ident and

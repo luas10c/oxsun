@@ -24,7 +24,7 @@ pub fn parseFnDeclStmt(self: *Parser, is_async: bool) anyerror!@import("ast").No
     defer self.restoreFunctionCtx(saved_ctx);
     var id: ?@import("ast").NodeId = null;
     if (ops.isBindingNameKind(self.cur.kind)) {
-        if (is_async and self.cur.kind == .kw_await) {
+        if (!self.opts.typescript and saved_ctx.await_ctx and self.cur.kind == .kw_await) {
             return self.reportError(self.cur.span, "Cannot use 'await' as an identifier in an async context");
         }
         id = try self.parseIdentExpr();
