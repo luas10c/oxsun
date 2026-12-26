@@ -50,14 +50,29 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
 
 fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
     for (arena.nodes.items) |n| {
+        const class_id_opt: ?NodeId = switch (n) {
+            .class_decl => |c| c.id,
+            .class_expr => |c| c.id,
+            else => continue,
+        };
         const body: []const ast.ClassMember = switch (n) {
             .class_decl => |c| c.body,
             .class_expr => |c| c.body,
-            else => continue,
+            else => unreachable,
         };
+        if (class_id_opt) |cid| {
+            if (arena.get(cid).* == .ident) {
+                const ident = arena.get(cid).ident;
+                if (checkStrictBindingName(ident.name, ident.span)) |err| return err;
+            }
+        }
         if (checkClassPrivateMembers(arena, alloc, body)) |err| return err;
         for (body) |m| {
-            if (m.value) |vid| {
+            if (m.kind == .field or m.kind == .auto_accessor) {
+                if (m.value) |vid| {
+                    if (checkFieldInitNoArgumentsOrSuperCall(arena, vid)) |err| return err;
+                }
+            } else if (m.value) |vid| {
                 if (arena.get(vid).* == .fn_expr) {
                     const f = arena.get(vid).fn_expr;
                     if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
@@ -69,6 +84,99 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
                 }
             }
         }
+    }
+    return null;
+}
+
+fn checkFieldInitNoArgumentsOrSuperCall(arena: *const ast.Arena, id: NodeId) ?Error {
+    switch (arena.get(id).*) {
+        .ident => |ident| {
+            var buf: [32]u8 = undefined;
+            const name = token_mod.decodeEscapedIdent(ident.name, &buf) orelse ident.name;
+            if (std.mem.eql(u8, name, "arguments")) {
+                return .{ .span = ident.span, .message = "'arguments' is not allowed in class field initializer" };
+            }
+        },
+        .fn_expr, .class_expr, .fn_decl, .class_decl => return null, // creates new scope
+        .arrow_fn => |a| {
+            for (a.params) |pid| {
+                if (checkFieldInitNoArgumentsOrSuperCall(arena, pid)) |err| return err;
+            }
+            for (a.param_defaults) |md| {
+                if (md) |did| {
+                    if (checkFieldInitNoArgumentsOrSuperCall(arena, did)) |err| return err;
+                }
+            }
+            return checkFieldInitNoArgumentsOrSuperCall(arena, a.body);
+        },
+        .block => |b| {
+            for (b.body) |sid| {
+                if (checkFieldInitNoArgumentsOrSuperCall(arena, sid)) |err| return err;
+            }
+        },
+        .expr_stmt => |e| return checkFieldInitNoArgumentsOrSuperCall(arena, e.expr),
+        .return_stmt => |r| if (r.argument) |arg| return checkFieldInitNoArgumentsOrSuperCall(arena, arg),
+        .binary_expr => |b| {
+            if (checkFieldInitNoArgumentsOrSuperCall(arena, b.left)) |err| return err;
+            return checkFieldInitNoArgumentsOrSuperCall(arena, b.right);
+        },
+        .unary_expr => |u| return checkFieldInitNoArgumentsOrSuperCall(arena, u.argument),
+        .update_expr => |u| return checkFieldInitNoArgumentsOrSuperCall(arena, u.argument),
+        .assign_expr => |a| {
+            if (checkFieldInitNoArgumentsOrSuperCall(arena, a.left)) |err| return err;
+            return checkFieldInitNoArgumentsOrSuperCall(arena, a.right);
+        },
+        .cond_expr => |c| {
+            if (checkFieldInitNoArgumentsOrSuperCall(arena, c.cond)) |err| return err;
+            if (checkFieldInitNoArgumentsOrSuperCall(arena, c.consequent)) |err| return err;
+            return checkFieldInitNoArgumentsOrSuperCall(arena, c.alternate);
+        },
+        .call_expr => |c| {
+            const callee = arena.get(c.callee).*;
+            if (callee == .ident and std.mem.eql(u8, callee.ident.name, "super")) {
+                return .{ .span = c.span, .message = "'super()' is not allowed in class field initializer" };
+            }
+            if (checkFieldInitNoArgumentsOrSuperCall(arena, c.callee)) |err| return err;
+            for (c.args) |arg| {
+                if (checkFieldInitNoArgumentsOrSuperCall(arena, arg.expr)) |err| return err;
+            }
+        },
+        .member_expr => |m| {
+            if (checkFieldInitNoArgumentsOrSuperCall(arena, m.object)) |err| return err;
+            if (m.computed) return checkFieldInitNoArgumentsOrSuperCall(arena, m.prop);
+        },
+        .array_expr => |a| {
+            for (a.elements) |el| {
+                if (el) |eid| {
+                    if (checkFieldInitNoArgumentsOrSuperCall(arena, eid)) |err| return err;
+                }
+            }
+        },
+        .object_expr => |o| {
+            for (o.props) |p| switch (p) {
+                .shorthand => |k| if (checkFieldInitNoArgumentsOrSuperCall(arena, k)) |err| return err,
+                .kv => |kv| {
+                    if (kv.computed) {
+                        if (checkFieldInitNoArgumentsOrSuperCall(arena, kv.key)) |err| return err;
+                    }
+                    if (checkFieldInitNoArgumentsOrSuperCall(arena, kv.value)) |err| return err;
+                },
+                .spread => |v| if (checkFieldInitNoArgumentsOrSuperCall(arena, v)) |err| return err,
+                .method => {},
+            };
+        },
+        .template_lit => |t| {
+            for (t.exprs) |eid| {
+                if (checkFieldInitNoArgumentsOrSuperCall(arena, eid)) |err| return err;
+            }
+        },
+        .spread_elem => |s| return checkFieldInitNoArgumentsOrSuperCall(arena, s.argument),
+        .seq_expr => |s| {
+            for (s.exprs) |eid| {
+                if (checkFieldInitNoArgumentsOrSuperCall(arena, eid)) |err| return err;
+            }
+        },
+        else => {},
     }
     return null;
 }
