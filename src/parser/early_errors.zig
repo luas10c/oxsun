@@ -927,6 +927,52 @@ fn checkClassPrivateMembers(arena: *const ast.Arena, alloc: std.mem.Allocator, b
     return null;
 }
 
+fn checkParamNoYieldAwait(arena: *const ast.Arena, id: NodeId, forbid_yield: bool, forbid_await: bool) ?Error {
+    if (!forbid_yield and !forbid_await) return null;
+    switch (arena.get(id).*) {
+        .yield_expr => |y| if (forbid_yield) return .{ .span = y.span, .message = "Yield expression not allowed in formal parameter" },
+        .await_expr => |a| if (forbid_await) return .{ .span = a.span, .message = "Await expression not allowed in formal parameter" },
+        .fn_decl, .fn_expr, .arrow_fn, .class_decl, .class_expr => return null,
+        .binary_expr => |b| {
+            if (checkParamNoYieldAwait(arena, b.left, forbid_yield, forbid_await)) |err| return err;
+            return checkParamNoYieldAwait(arena, b.right, forbid_yield, forbid_await);
+        },
+        .unary_expr => |u| return checkParamNoYieldAwait(arena, u.argument, forbid_yield, forbid_await),
+        .assign_expr => |a| {
+            if (checkParamNoYieldAwait(arena, a.left, forbid_yield, forbid_await)) |err| return err;
+            return checkParamNoYieldAwait(arena, a.right, forbid_yield, forbid_await);
+        },
+        .cond_expr => |c| {
+            if (checkParamNoYieldAwait(arena, c.cond, forbid_yield, forbid_await)) |err| return err;
+            if (checkParamNoYieldAwait(arena, c.consequent, forbid_yield, forbid_await)) |err| return err;
+            return checkParamNoYieldAwait(arena, c.alternate, forbid_yield, forbid_await);
+        },
+        .call_expr => |c| {
+            if (checkParamNoYieldAwait(arena, c.callee, forbid_yield, forbid_await)) |err| return err;
+            for (c.args) |arg| if (checkParamNoYieldAwait(arena, arg.expr, forbid_yield, forbid_await)) |err| return err;
+        },
+        .member_expr => |m| {
+            if (checkParamNoYieldAwait(arena, m.object, forbid_yield, forbid_await)) |err| return err;
+            if (m.computed) return checkParamNoYieldAwait(arena, m.prop, forbid_yield, forbid_await);
+        },
+        .array_expr => |a| for (a.elements) |el| if (el) |eid| if (checkParamNoYieldAwait(arena, eid, forbid_yield, forbid_await)) |err| return err,
+        .object_expr => |o| for (o.props) |p| switch (p) {
+            .shorthand => |k| if (checkParamNoYieldAwait(arena, k, forbid_yield, forbid_await)) |err| return err,
+            .kv => |kv| {
+                if (kv.computed) if (checkParamNoYieldAwait(arena, kv.key, forbid_yield, forbid_await)) |err| return err;
+                if (checkParamNoYieldAwait(arena, kv.value, forbid_yield, forbid_await)) |err| return err;
+            },
+            .spread => |v| if (checkParamNoYieldAwait(arena, v, forbid_yield, forbid_await)) |err| return err,
+            .method => |m| if (m.computed) if (checkParamNoYieldAwait(arena, m.key, forbid_yield, forbid_await)) |err| return err,
+        },
+        .seq_expr => |s| for (s.exprs) |eid| if (checkParamNoYieldAwait(arena, eid, forbid_yield, forbid_await)) |err| return err,
+        .spread_elem => |s| return checkParamNoYieldAwait(arena, s.argument, forbid_yield, forbid_await),
+        .template_lit => |t| for (t.exprs) |eid| if (checkParamNoYieldAwait(arena, eid, forbid_yield, forbid_await)) |err| return err,
+        else => {},
+    }
+    return null;
+}
+
 fn checkContextBindingPat(arena: *const ast.Arena, pat_id: NodeId, is_async: bool, is_gen: bool) ?Error {
     if (!is_async and !is_gen) return null;
     switch (arena.get(pat_id).*) {
@@ -982,6 +1028,11 @@ fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator,
                 }
                 for (f.params) |pid| {
                     if (checkContextBindingPat(arena, pid, f.is_async, f.is_generator)) |err| return err;
+                }
+                for (f.param_defaults) |md| {
+                    if (md) |d| {
+                        if (checkParamNoYieldAwait(arena, d, f.is_generator, f.is_async)) |err| return err;
+                    }
                 }
                 if (fn_strict) {
                     for (f.params) |pid| {
@@ -1411,6 +1462,13 @@ fn checkSingleStmtDecl(arena: *const ast.Arena, sid: NodeId, is_strict: bool, al
 
 fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
     switch (arena.get(id).*) {
+        .ident => |ident| {
+            var buf: [32]u8 = undefined;
+            const name = token_mod.decodeEscapedIdent(ident.name, &buf) orelse ident.name;
+            if (!std.mem.eql(u8, name, "yield") and isStrictFutureReserved(name)) {
+                return .{ .span = ident.span, .message = "Unexpected strict mode reserved word" };
+            }
+        },
         .assign_expr => |a| {
             if (checkStrictAssignTarget(arena, a.left)) |err| return err;
             return checkStrictExpr(arena, a.right);
@@ -1496,7 +1554,10 @@ fn checkStrictAssignTarget(arena: *const ast.Arena, id: NodeId) ?Error {
             }
         },
         .spread_elem => |s| return checkStrictAssignTarget(arena, s.argument),
-        .assign_expr => |ae| return checkStrictAssignTarget(arena, ae.left),
+        .assign_expr => |ae| {
+            if (checkStrictAssignTarget(arena, ae.left)) |err| return err;
+            return checkStrictExpr(arena, ae.right);
+        },
         else => {},
     }
     return null;
