@@ -43,7 +43,60 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     var scopes = std.ArrayListUnmanaged(*Scope).empty;
     defer scopes.deinit(alloc);
     scopes.append(alloc, &root) catch return null;
-    return checkStmtList(arena, alloc, node.program.body, &scopes);
+    if (checkStmtList(arena, alloc, node.program.body, &scopes)) |err| return err;
+    return checkStrictNonSimpleParams(arena);
+}
+
+fn checkStrictNonSimpleParams(arena: *const ast.Arena) ?Error {
+    for (arena.nodes.items) |n| {
+        switch (n) {
+            .fn_decl => |f| {
+                if (bodyHasUseStrict(arena, f.body) and hasNonSimpleParams(arena, f.params, f.param_defaults)) {
+                    return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
+                }
+            },
+            .fn_expr => |f| {
+                if (bodyHasUseStrict(arena, f.body) and hasNonSimpleParams(arena, f.params, f.param_defaults)) {
+                    return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
+                }
+            },
+            .arrow_fn => |f| {
+                if (bodyHasUseStrict(arena, f.body) and hasNonSimpleParams(arena, f.params, f.param_defaults)) {
+                    return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
+                }
+            },
+            else => {},
+        }
+    }
+    return null;
+}
+
+fn hasNonSimpleParams(arena: *const ast.Arena, params: []const NodeId, defaults: []const ?NodeId) bool {
+    for (defaults) |d| {
+        if (d != null) return true;
+    }
+    for (params) |pid| {
+        switch (arena.get(pid).*) {
+            .ident => {},
+            else => return true,
+        }
+    }
+    return false;
+}
+
+fn bodyHasUseStrict(arena: *const ast.Arena, body_id: NodeId) bool {
+    const body = arena.get(body_id).*;
+    if (body != .block) return false;
+    for (body.block.body) |sid| {
+        const stmt = arena.get(sid).*;
+        if (stmt != .expr_stmt) return false;
+        const expr = arena.get(stmt.expr_stmt.expr).*;
+        if (expr != .str_lit) return false;
+        if (std.mem.eql(u8, expr.str_lit.value, "use strict")) {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn checkStmtList(

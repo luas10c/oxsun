@@ -36,6 +36,9 @@ pub fn parseAssign(self: *Parser) anyerror!@import("ast").NodeId {
 pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
     const left = try self.parseCond(1);
     if (self.cur.kind == .arrow) {
+        if (@import("lexer").token.hasNewlineBetween(self.lx.src, expr_span(self.arena, left).end, self.cur.span.start)) {
+            return self.reportError(self.cur.span, "Illegal newline before arrow");
+        }
         self.advance();
         const saved_await_ctx = self.enterFunctionCtx(false, false);
         const body = self.parseArrowBody() catch |err| {
@@ -570,9 +573,12 @@ pub fn parenFollowedByArrow(self: *Parser) bool {
             .rparen => {
                 depth -= 1;
                 if (depth == 0) {
-                    const next = lx.next().kind;
-                    if (next == .arrow) return true;
-                    return self.opts.typescript and next == .colon;
+                    const rp_end = token.span.end;
+                    const next_tok = lx.next();
+                    if (next_tok.kind == .arrow) {
+                        return !@import("lexer").token.hasNewlineBetween(lx.src, rp_end, next_tok.span.start);
+                    }
+                    return self.opts.typescript and next_tok.kind == .colon;
                 }
             },
             .eof => return false,
