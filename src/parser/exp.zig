@@ -359,8 +359,19 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
         .ident => {
             const raw = self.cur.raw;
             const sp = self.cur.span;
-            if (!self.opts.typescript and @import("lexer").token.isEscapedReservedWord(raw)) {
-                return self.reportError(sp, "Keyword must not contain escaped characters");
+            if (!self.opts.typescript) {
+                var esc_buf: [32]u8 = undefined;
+                if (@import("lexer").token.decodeEscapedIdent(raw, &esc_buf)) |decoded| {
+                    if (@import("lexer").token.isEscapedReservedWord(raw)) {
+                        return self.reportError(sp, "Keyword must not contain escaped characters");
+                    }
+                    if (self.in_async_fn and std.mem.eql(u8, decoded, "await")) {
+                        return self.reportError(sp, "Keyword 'await' must not contain escaped characters");
+                    }
+                    if (self.gen_ctx and std.mem.eql(u8, decoded, "yield")) {
+                        return self.reportError(sp, "Keyword 'yield' must not contain escaped characters");
+                    }
+                }
             }
             self.advance();
             return try self.arena.push(.{ .ident = .{ .name = raw, .span = sp } });
@@ -547,21 +558,22 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
         .template_no_sub, .template_head => return self.parseTemplateLiteral(),
         .kw_async => {
             self.advance();
-            if (self.cur.kind == .kw_function) {
+            const no_nl = !@import("lexer").token.hasNewlineBetween(self.lx.src, sp0.end, self.cur.span.start);
+            if (no_nl and self.cur.kind == .kw_function) {
                 self.advance();
                 return self.parseFunctionExpression(true, sp0);
             }
-            if (self.opts.typescript and self.cur.kind == .lt) {
+            if (no_nl and self.opts.typescript and self.cur.kind == .lt) {
                 self.skipTypeParams();
                 if (self.cur.kind == .lparen and self.parenFollowedByArrow()) {
                     return self.parseParenExprOrArrow(true, sp0);
                 }
                 return try self.arena.push(.{ .ident = .{ .name = "async", .span = sp0 } });
             }
-            if (self.cur.kind == .lparen and self.parenFollowedByArrow()) {
+            if (no_nl and self.cur.kind == .lparen and self.parenFollowedByArrow()) {
                 return self.parseParenExprOrArrow(true, sp0);
             }
-            if ((self.cur.kind == .ident or self.cur.kind == .kw_of or self.cur.kind == .kw_await) and self.lx.peek().kind == .arrow) {
+            if (no_nl and (self.cur.kind == .ident or self.cur.kind == .kw_of or self.cur.kind == .kw_await) and self.lx.peek().kind == .arrow) {
                 if (self.cur.kind == .kw_await) {
                     return self.reportError(self.cur.span, "Cannot use 'await' as an identifier in an async context");
                 }

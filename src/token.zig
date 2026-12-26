@@ -278,13 +278,12 @@ pub fn lookupKeyword(s: []const u8) ?TokenKind {
     return kw_map.get(s);
 }
 
-pub fn isEscapedReservedWord(raw: []const u8) bool {
-    if (std.mem.indexOfScalar(u8, raw, '\\') == null) return false;
-    var buf: [32]u8 = undefined;
+pub fn decodeEscapedIdent(raw: []const u8, buf: *[32]u8) ?[]const u8 {
+    if (std.mem.indexOfScalar(u8, raw, '\\') == null) return null;
     var out_len: usize = 0;
     var i: usize = 0;
     while (i < raw.len) {
-        if (out_len >= buf.len) return false;
+        if (out_len >= buf.len) return null;
         if (raw[i] == '\\' and i + 1 < raw.len and raw[i + 1] == 'u') {
             i += 2;
             var code: u21 = 0;
@@ -292,22 +291,22 @@ pub fn isEscapedReservedWord(raw: []const u8) bool {
                 i += 1;
                 var digits: usize = 0;
                 while (i < raw.len and raw[i] != '}') : (i += 1) {
-                    const d = std.fmt.charToDigit(raw[i], 16) catch return false;
+                    const d = std.fmt.charToDigit(raw[i], 16) catch return null;
                     code = (code << 4) | d;
                     digits += 1;
-                    if (digits > 6 or code > 0x10FFFF) return false;
+                    if (digits > 6 or code > 0x10FFFF) return null;
                 }
-                if (digits == 0 or i >= raw.len) return false;
+                if (digits == 0 or i >= raw.len) return null;
                 i += 1;
             } else {
-                if (i + 4 > raw.len) return false;
+                if (i + 4 > raw.len) return null;
                 for (0..4) |_| {
-                    const d = std.fmt.charToDigit(raw[i], 16) catch return false;
+                    const d = std.fmt.charToDigit(raw[i], 16) catch return null;
                     code = (code << 4) | d;
                     i += 1;
                 }
             }
-            if (code >= 0x80) return false; // no ASCII keyword matches non-ASCII
+            if (code >= 0x80) return null;
             buf[out_len] = @intCast(code);
             out_len += 1;
         } else {
@@ -316,7 +315,13 @@ pub fn isEscapedReservedWord(raw: []const u8) bool {
             i += 1;
         }
     }
-    const kind = lookupKeyword(buf[0..out_len]) orelse return false;
+    return buf[0..out_len];
+}
+
+pub fn isEscapedReservedWord(raw: []const u8) bool {
+    var buf: [32]u8 = undefined;
+    const decoded = decodeEscapedIdent(raw, &buf) orelse return false;
+    const kind = lookupKeyword(decoded) orelse return false;
     return switch (kind) {
         .kw_break,
         .kw_case,
