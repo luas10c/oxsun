@@ -367,17 +367,92 @@ fn transformCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) nap
 }
 
 const AsyncBox = struct {
-    filename: []u8,
-    source: []u8,
+    filename: OwnedString,
+    source: OwnedString,
     cfg: config.Config,
+    owned_cfg_strings: [][]u8 = &.{},
+    read_file: bool = false,
     deferred: c.napi_deferred,
     work: c.napi_async_work = null,
     result: ?CompileResult = null,
     err_msg: ?[]u8 = null,
-    jsx_factory: ?[]u8 = null,
-    jsx_fragment: ?[]u8 = null,
-    jsx_import_source: ?[]u8 = null,
+
+    fn deinitOwned(self: *AsyncBox, alloc: std.mem.Allocator) void {
+        self.filename.deinit(alloc);
+        self.source.deinit(alloc);
+        for (self.owned_cfg_strings) |s| alloc.free(s);
+        alloc.free(self.owned_cfg_strings);
+    }
 };
+
+fn readSourceFile(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(getIo(), path, alloc, std.Io.Limit.limited(MAX_STRING_BYTES));
+}
+
+fn parseFileArgs(env: napi_env, info: c.napi_callback_info, alloc: std.mem.Allocator) ArgsError!ParsedArgs {
+    var argc: usize = 2;
+    var argv: [2]napi_value = .{ null, null };
+    var this: napi_value = null;
+    if (!ok(c.napi_get_cb_info(env, info, &argc, &argv, &this, null))) return error.NapiFailed;
+
+    if (argc == 0) return error.FilenameNotString;
+    const filename_owned = getArgString(env, argv[0], alloc) catch |err| switch (err) {
+        error.NotString => return error.FilenameNotString,
+        error.TooLarge => return error.FilenameTooLarge,
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NapiFailed => return error.NapiFailed,
+    };
+    errdefer filename_owned.deinit(alloc);
+
+    var owned_strings = std.ArrayListUnmanaged([]u8).empty;
+    errdefer {
+        for (owned_strings.items) |s| alloc.free(s);
+        owned_strings.deinit(alloc);
+    }
+    var cfg = config.Config{};
+    if (argc > 1 and argv[1] != null) cfg = parseOptions(env, argv[1], alloc, &owned_strings);
+
+    return .{
+        .filename = filename_owned,
+        .source = .{ .bytes = "", .alloc_len = 0 },
+        .cfg = cfg,
+        .owned_cfg_strings = try owned_strings.toOwnedSlice(alloc),
+    };
+}
+
+fn transformFileCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) napi_value {
+    const alloc = std.heap.c_allocator;
+
+    const args = parseFileArgs(env, info, alloc) catch |err| return throwError(env, argsErrorMessage(err));
+    defer args.deinit(alloc);
+
+    const source = readSourceFile(alloc, args.filename.bytes) catch |err| {
+        const msg = std.fmt.allocPrint(alloc, "transformFile: failed to read '{s}': {s}", .{ args.filename.bytes, @errorName(err) }) catch {
+            return throwError(env, "transformFile: failed to read file");
+        };
+        defer alloc.free(msg);
+        return throwErrorAlloc(env, alloc, msg);
+    };
+    defer alloc.free(source);
+
+    const result = core.compiler.compileWithArena(source, args.filename.bytes, args.cfg, getIo(), alloc, &tl_arena) catch |err| {
+        const msg = std.fmt.allocPrint(alloc, "transform failed: {s}", .{@errorName(err)}) catch {
+            return throwError(env, "transform failed");
+        };
+        defer alloc.free(msg);
+        return throwErrorAlloc(env, alloc, msg);
+    };
+
+    if (firstErrorMessage(alloc, result)) |msg| {
+        defer if (msg.len > 0) alloc.free(msg);
+        result.deinit(alloc);
+        return throwErrorAlloc(env, alloc, msg);
+    }
+    defer result.deinit(alloc);
+
+    return buildResultObject(env, args.filename.bytes, result) orelse
+        throwError(env, "transform: failed to create result");
+}
 
 fn rejectWith(env: napi_env, deferred: c.napi_deferred, msg: []const u8) void {
     const msg_val = createString(env, msg) orelse return;
@@ -390,7 +465,17 @@ fn asyncExecute(env: napi_env, data: ?*anyopaque) callconv(.c) void {
     _ = env;
     const box: *AsyncBox = @ptrCast(@alignCast(data.?));
     const alloc = std.heap.c_allocator;
-    box.result = core.compiler.compileWithArena(box.source, box.filename, box.cfg, getIo(), alloc, &tl_arena) catch |err| blk: {
+
+    if (box.read_file) {
+        const source = readSourceFile(alloc, box.filename.bytes) catch |err| {
+            box.err_msg = std.fmt.allocPrint(alloc, "transformFile: failed to read '{s}': {s}", .{ box.filename.bytes, @errorName(err) }) catch
+                (alloc.dupe(u8, "transformFile: failed to read file") catch null);
+            return;
+        };
+        box.source = .{ .bytes = source, .alloc_len = source.len };
+    }
+
+    box.result = core.compiler.compileWithArena(box.source.bytes, box.filename.bytes, box.cfg, getIo(), alloc, &tl_arena) catch |err| blk: {
         box.err_msg = std.fmt.allocPrint(alloc, "transform failed: {s}", .{@errorName(err)}) catch
             (alloc.dupe(u8, "transform failed") catch null);
         break :blk null;
@@ -401,11 +486,7 @@ fn asyncComplete(env: napi_env, status: c.napi_status, data: ?*anyopaque) callco
     const box: *AsyncBox = @ptrCast(@alignCast(data.?));
     const alloc = std.heap.c_allocator;
     defer {
-        alloc.free(box.filename);
-        alloc.free(box.source);
-        if (box.jsx_factory) |s| alloc.free(s);
-        if (box.jsx_fragment) |s| alloc.free(s);
-        if (box.jsx_import_source) |s| alloc.free(s);
+        box.deinitOwned(alloc);
         if (box.err_msg) |m| alloc.free(m);
         if (box.result) |r| r.deinit(alloc);
         if (box.work) |w| _ = c.napi_delete_async_work(env, w);
@@ -426,75 +507,64 @@ fn asyncComplete(env: napi_env, status: c.napi_status, data: ?*anyopaque) callco
         rejectWith(env, box.deferred, msg);
         return;
     }
-    const obj = buildResultObject(env, box.filename, result) orelse {
+    const obj = buildResultObject(env, box.filename.bytes, result) orelse {
         rejectWith(env, box.deferred, "transform: failed to create result");
         return;
     };
     _ = c.napi_resolve_deferred(env, box.deferred, obj);
 }
 
-fn transformAsyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) napi_value {
+fn queueAsync(env: napi_env, args: ParsedArgs, read_file: bool, resource: []const u8) napi_value {
     const alloc = std.heap.c_allocator;
-
-    const args = parseArgs(env, info, alloc) catch |err| return throwError(env, argsErrorMessage(err));
-    defer args.deinit(alloc);
 
     var deferred: c.napi_deferred = null;
     var promise: napi_value = null;
     if (!ok(c.napi_create_promise(env, &deferred, &promise))) {
+        args.deinit(alloc);
         return throwError(env, "transform: failed to create promise");
     }
 
     const box = alloc.create(AsyncBox) catch {
+        args.deinit(alloc);
         rejectWith(env, deferred, "transform: out of memory");
         return promise;
     };
     box.* = .{
-        .filename = alloc.dupe(u8, args.filename.bytes) catch {
-            alloc.destroy(box);
-            rejectWith(env, deferred, "transform: out of memory");
-            return promise;
-        },
-        .source = undefined,
+        .filename = args.filename,
+        .source = args.source,
         .cfg = args.cfg,
+        .owned_cfg_strings = args.owned_cfg_strings,
+        .read_file = read_file,
         .deferred = deferred,
     };
-    box.source = alloc.dupe(u8, args.source.bytes) catch {
-        alloc.free(box.filename);
-        alloc.destroy(box);
-        rejectWith(env, deferred, "transform: out of memory");
-        return promise;
-    };
-    box.jsx_factory = alloc.dupe(u8, args.cfg.transform.react.jsx_factory) catch null;
-    if (box.jsx_factory) |s| box.cfg.transform.react.jsx_factory = s;
-    box.jsx_fragment = alloc.dupe(u8, args.cfg.transform.react.jsx_fragment) catch null;
-    if (box.jsx_fragment) |s| box.cfg.transform.react.jsx_fragment = s;
-    box.jsx_import_source = alloc.dupe(u8, args.cfg.transform.react.jsx_import_source) catch null;
-    if (box.jsx_import_source) |s| box.cfg.transform.react.jsx_import_source = s;
 
-    const resource_name = createString(env, "transform") orelse null;
+    const resource_name = createString(env, resource) orelse null;
     if (!ok(c.napi_create_async_work(env, null, resource_name, asyncExecute, asyncComplete, box, &box.work))) {
-        alloc.free(box.filename);
-        alloc.free(box.source);
-        if (box.jsx_factory) |s| alloc.free(s);
-        if (box.jsx_fragment) |s| alloc.free(s);
-        if (box.jsx_import_source) |s| alloc.free(s);
+        box.deinitOwned(alloc);
         alloc.destroy(box);
         rejectWith(env, deferred, "transform: failed to create work");
         return promise;
     }
     if (!ok(c.napi_queue_async_work(env, box.work))) {
         _ = c.napi_delete_async_work(env, box.work);
-        alloc.free(box.filename);
-        alloc.free(box.source);
-        if (box.jsx_factory) |s| alloc.free(s);
-        if (box.jsx_fragment) |s| alloc.free(s);
-        if (box.jsx_import_source) |s| alloc.free(s);
+        box.deinitOwned(alloc);
         alloc.destroy(box);
         rejectWith(env, deferred, "transform: failed to queue work");
         return promise;
     }
     return promise;
+}
+
+fn transformAsyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) napi_value {
+    const alloc = std.heap.c_allocator;
+    const args = parseArgs(env, info, alloc) catch |err| return throwError(env, argsErrorMessage(err));
+    return queueAsync(env, args, false, "transform");
+}
+
+fn transformFileAsyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) napi_value {
+    const alloc = std.heap.c_allocator;
+    const args = parseFileArgs(env, info, alloc) catch |err| return throwError(env, argsErrorMessage(err));
+    return queueAsync(env, args, true, "transformFile");
 }
 
 export fn napi_register_module_v1(env: napi_env, exports: napi_value) callconv(.c) napi_value {
@@ -510,6 +580,20 @@ export fn napi_register_module_v1(env: napi_env, exports: napi_value) callconv(.
         return null;
     }
     if (!ok(c.napi_set_named_property(env, exports, "transformSync", sync_val))) {
+        return null;
+    }
+    var file_val: napi_value = null;
+    if (!ok(c.napi_create_function(env, "transformFile", c.NAPI_AUTO_LENGTH, transformFileAsyncCallback, null, &file_val))) {
+        return null;
+    }
+    if (!ok(c.napi_set_named_property(env, exports, "transformFile", file_val))) {
+        return null;
+    }
+    var file_sync_val: napi_value = null;
+    if (!ok(c.napi_create_function(env, "transformFileSync", c.NAPI_AUTO_LENGTH, transformFileCallback, null, &file_sync_val))) {
+        return null;
+    }
+    if (!ok(c.napi_set_named_property(env, exports, "transformFileSync", file_sync_val))) {
         return null;
     }
     return exports;

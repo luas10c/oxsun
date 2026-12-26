@@ -60,6 +60,8 @@ export interface TransformResult {
 type NativeBinding = {
   transform: (filename: string, sourceText: string, options?: TransformOptions) => Promise<TransformResult>
   transformSync: (filename: string, sourceText: string, options?: TransformOptions) => TransformResult
+  transformFile: (filename: string, options?: TransformOptions) => Promise<TransformResult>
+  transformFileSync: (filename: string, options?: TransformOptions) => TransformResult
 }
 
 function isMusl(): boolean {
@@ -122,3 +124,7 @@ const binding = loadBinding()
 export const { transform } = binding
 /// Runs compilation synchronously on the calling thread (no `await`).
 export const { transformSync } = binding
+/// Reads the file natively and runs compilation asynchronously on a libuv worker thread (requires `await`).
+export const { transformFile } = binding
+/// Reads the file natively and runs compilation synchronously on the calling thread (no `await`).
+export const { transformFileSync } = binding
