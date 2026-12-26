@@ -638,7 +638,7 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
                 self.advance();
                 value = try self.parseAssign();
             }
-            _ = self.eat(.semicolon);
+            try self.eatSemicolonOrASI();
         }
 
         try members.append(self.alloc, .{

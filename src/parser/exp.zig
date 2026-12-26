@@ -301,6 +301,7 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
 pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
     var expr = try self.parsePrimary();
     var flat_chain: u32 = 0;
+    var in_optional_chain = false;
     while (true) {
         flat_chain += 1;
         if (flat_chain > 2048) {
@@ -321,6 +322,7 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
                 expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = false, .optional = false, .span = sp } });
             } else break;
         } else if (self.cur.kind == .question_dot) {
+            in_optional_chain = true;
             self.advance();
             if (self.cur.kind == .lbracket) {
                 self.advance();
@@ -338,11 +340,15 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
                 continue;
             }
             if (self.cur.kind == .template_no_sub or self.cur.kind == .template_head) {
+                if (!self.opts.typescript) {
+                    return self.reportError(self.cur.span, "Invalid tagged template on optional chain");
+                }
                 const quasi = try self.parseTemplateLiteral();
                 const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .tagged_template = .{ .tag = expr, .quasi = quasi, .optional = true, .span = sp } });
                 continue;
             }
+            in_optional_chain = true;
             const prop = try self.parseIdentExpr();
             const sp = expr_span(self.arena, expr);
             expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = false, .optional = true, .span = sp } });
@@ -361,6 +367,9 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             const sp = expr_span(self.arena, expr);
             expr = try self.arena.pushCallExpr(.{ .callee = expr, .args = args, .optional = false, .span = sp });
         } else if (self.cur.kind == .template_no_sub or self.cur.kind == .template_head) {
+            if (!self.opts.typescript and in_optional_chain) {
+                return self.reportError(self.cur.span, "Invalid tagged template on optional chain");
+            }
             const quasi = try self.parseTemplateLiteral();
             const sp = expr_span(self.arena, expr);
             expr = try self.arena.push(.{ .tagged_template = .{ .tag = expr, .quasi = quasi, .span = sp } });
@@ -1030,7 +1039,10 @@ pub fn parseObjectExpr(self: *Parser) anyerror!@import("ast").NodeId {
                 .span = sp,
             } });
         } else {
-            if (!self.opts.typescript and !computed) {
+            if (!self.opts.typescript) {
+                if (computed) {
+                    return self.reportError(expr_span(self.arena, key), "Invalid shorthand property initializer");
+                }
                 switch (self.arena.get(key).*) {
                     .num_lit, .str_lit, .bool_lit, .null_lit => {
                         return self.reportError(expr_span(self.arena, key), "Invalid shorthand property initializer");

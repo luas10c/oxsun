@@ -46,7 +46,7 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
 
     if (checkStmtList(arena, alloc, node.program.body, &scopes, false)) |err| return err;
     if (checkStrictNonSimpleParams(arena, alloc, is_strict)) |err| return err;
-    if (checkClasses(arena, alloc)) |err| return err;
+    if (checkClasses(arena, alloc, node.program.source_type == .module)) |err| return err;
     if (checkObjectAccessors(arena)) |err| return err;
     if (checkSuperUsage(arena, alloc, program_id)) |err| return err;
     if (checkPrivateRefs(arena, alloc, program_id)) |err| return err;
@@ -499,7 +499,7 @@ fn checkSuperNode(
     return null;
 }
 
-fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
+fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator, is_module: bool) ?Error {
     for (arena.nodes.items) |n| {
         const class_id_opt: ?NodeId = switch (n) {
             .class_decl => |c| c.id,
@@ -515,6 +515,13 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
             if (arena.get(cid).* == .ident) {
                 const ident = arena.get(cid).ident;
                 if (checkStrictBindingName(ident.name, ident.span)) |err| return err;
+                if (is_module) {
+                    var buf: [32]u8 = undefined;
+                    const name = token_mod.decodeEscapedIdent(ident.name, &buf) orelse ident.name;
+                    if (std.mem.eql(u8, name, "await")) {
+                        return .{ .span = ident.span, .message = "Cannot use 'await' as a class name in a module" };
+                    }
+                }
             }
         }
         if (checkClassPrivateMembers(arena, alloc, body)) |err| return err;
