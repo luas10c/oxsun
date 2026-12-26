@@ -64,6 +64,16 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     if (checkUntaggedTemplates(arena, alloc)) |err| return err;
     if (checkStringEscapes(arena)) |err| return err;
     if (checkNestedModuleDecls(arena, program_id, true)) |err| return err;
+    if (checkBreakContinue(arena, alloc, program_id)) |err| return err;
+    if (checkDuplicateExports(arena, alloc, node.program.body)) |err| return err;
+    if (!is_module) {
+        for (node.program.body) |sid| {
+            const sn = arena.get(sid).*;
+            if (sn == .var_decl and sn.var_decl.is_await) {
+                return .{ .span = sn.var_decl.span, .message = "'await using' is not allowed at the top level of a script" };
+            }
+        }
+    }
     return null;
 }
 
@@ -1288,6 +1298,9 @@ fn checkStmtList(
                 for (im.specifiers) |sp| {
                     if (arena.get(sp.local).* == .ident) {
                         const ident = arena.get(sp.local).ident;
+                        if (cur.is_strict) {
+                            if (checkStrictBindingName(ident.name, ident.span)) |err| return err;
+                        }
                         if (declareLexical(alloc, cur, ident.name, .const_decl, ident.span)) |err| return err;
                     }
                 }
@@ -1516,6 +1529,150 @@ fn hasInvalidStringEscape(raw: []const u8) bool {
     return false;
 }
 
+fn checkDuplicateExports(arena: *const ast.Arena, alloc: std.mem.Allocator, body: []const NodeId) ?Error {
+    var seen = std.StringHashMapUnmanaged(void).empty;
+    defer seen.deinit(alloc);
+    for (body) |sid| {
+        const sn = arena.get(sid).*;
+        if (sn != .export_decl) continue;
+        switch (sn.export_decl.kind) {
+            .named => |n| {
+                for (n.specifiers) |sp| {
+                    const en = arena.get(sp.exported).*;
+                    const name: ?[]const u8 = switch (en) {
+                        .ident => |id| id.name,
+                        .str_lit => |s| s.value,
+                        else => null,
+                    };
+                    if (name) |nm| {
+                        if (seen.contains(nm)) return .{ .span = en.span(), .message = "Duplicate export" };
+                        seen.put(alloc, nm, {}) catch return null;
+                    }
+                }
+            },
+            .all => |a| {
+                if (a.exported) |exp_id| {
+                    const en = arena.get(exp_id).*;
+                    const name: ?[]const u8 = switch (en) {
+                        .ident => |id| id.name,
+                        .str_lit => |s| s.value,
+                        else => null,
+                    };
+                    if (name) |nm| {
+                        if (seen.contains(nm)) return .{ .span = en.span(), .message = "Duplicate export" };
+                        seen.put(alloc, nm, {}) catch return null;
+                    }
+                }
+            },
+            .default_decl, .default_expr => {
+                if (seen.contains("default")) return .{ .span = sn.export_decl.span, .message = "Duplicate export 'default'" };
+                seen.put(alloc, "default", {}) catch return null;
+            },
+            else => {},
+        }
+    }
+    return null;
+}
+
+const LabelInfo = struct {
+    name: []const u8,
+    is_loop: bool,
+};
+
+fn checkBreakContinue(arena: *const ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) ?Error {
+    var labels = std.ArrayListUnmanaged(LabelInfo).empty;
+    defer labels.deinit(alloc);
+    return checkBreakContinueNode(arena, alloc, program_id, 0, 0, &labels);
+}
+
+fn checkBreakContinueNode(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    id: NodeId,
+    loop_depth: u32,
+    switch_depth: u32,
+    labels: *std.ArrayListUnmanaged(LabelInfo),
+) ?Error {
+    switch (arena.get(id).*) {
+        .program => |p| for (p.body) |sid| if (checkBreakContinueNode(arena, alloc, sid, 0, 0, labels)) |err| return err,
+        .block => |b| for (b.body) |sid| if (checkBreakContinueNode(arena, alloc, sid, loop_depth, switch_depth, labels)) |err| return err,
+        .if_stmt => |s| {
+            if (checkBreakContinueNode(arena, alloc, s.consequent, loop_depth, switch_depth, labels)) |err| return err;
+            if (s.alternate) |a| return checkBreakContinueNode(arena, alloc, a, loop_depth, switch_depth, labels);
+        },
+        .while_stmt => |s| return checkBreakContinueNode(arena, alloc, s.body, loop_depth + 1, switch_depth, labels),
+        .for_stmt => |s| return checkBreakContinueNode(arena, alloc, s.body, loop_depth + 1, switch_depth, labels),
+        .switch_stmt => |sw| {
+            for (sw.cases) |c| {
+                for (c.body) |sid| if (checkBreakContinueNode(arena, alloc, sid, loop_depth, switch_depth + 1, labels)) |err| return err;
+            }
+        },
+        .try_stmt => |t| {
+            if (checkBreakContinueNode(arena, alloc, t.block, loop_depth, switch_depth, labels)) |err| return err;
+            if (t.handler) |h| if (checkBreakContinueNode(arena, alloc, h.body, loop_depth, switch_depth, labels)) |err| return err;
+            if (t.finalizer) |f| return checkBreakContinueNode(arena, alloc, f, loop_depth, switch_depth, labels);
+        },
+        .labeled_stmt => |l| {
+            const lname = arena.get(l.label).ident.name;
+            const body_node = arena.get(l.body).*;
+            const is_loop = body_node == .while_stmt or body_node == .for_stmt;
+            labels.append(alloc, .{ .name = lname, .is_loop = is_loop }) catch return null;
+            const err = checkBreakContinueNode(arena, alloc, l.body, loop_depth, switch_depth, labels);
+            _ = labels.pop();
+            return err;
+        },
+        .break_continue => |bc| {
+            if (bc.label) |lid| {
+                const lname = arena.get(lid).ident.name;
+                var found = false;
+                var is_loop = false;
+                var i = labels.items.len;
+                while (i > 0) {
+                    i -= 1;
+                    if (std.mem.eql(u8, labels.items[i].name, lname)) {
+                        found = true;
+                        is_loop = labels.items[i].is_loop;
+                        break;
+                    }
+                }
+                if (!found) {
+                    return .{ .span = bc.span, .message = "Undefined label" };
+                }
+                if (!bc.is_break and !is_loop) {
+                    return .{ .span = bc.span, .message = "Illegal continue statement: label does not denote an iteration statement" };
+                }
+            } else {
+                if (bc.is_break) {
+                    if (loop_depth == 0 and switch_depth == 0) {
+                        return .{ .span = bc.span, .message = "Illegal break statement" };
+                    }
+                } else {
+                    if (loop_depth == 0) {
+                        return .{ .span = bc.span, .message = "Illegal continue statement: no surrounding iteration statement" };
+                    }
+                }
+            }
+        },
+        .fn_decl => |f| {
+            var fn_labels = std.ArrayListUnmanaged(LabelInfo).empty;
+            defer fn_labels.deinit(alloc);
+            return checkBreakContinueNode(arena, alloc, f.body, 0, 0, &fn_labels);
+        },
+        .fn_expr => |f| {
+            var fn_labels = std.ArrayListUnmanaged(LabelInfo).empty;
+            defer fn_labels.deinit(alloc);
+            return checkBreakContinueNode(arena, alloc, f.body, 0, 0, &fn_labels);
+        },
+        .arrow_fn => |a| {
+            var fn_labels = std.ArrayListUnmanaged(LabelInfo).empty;
+            defer fn_labels.deinit(alloc);
+            return checkBreakContinueNode(arena, alloc, a.body, 0, 0, &fn_labels);
+        },
+        else => {},
+    }
+    return null;
+}
+
 fn checkNestedModuleDecls(arena: *const ast.Arena, id: NodeId, is_top_level: bool) ?Error {
     switch (arena.get(id).*) {
         .program => |p| for (p.body) |sid| if (checkNestedModuleDecls(arena, sid, true)) |err| return err,
@@ -1635,6 +1792,12 @@ fn checkUntaggedTemplates(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Er
 
 fn checkStrictExpr(arena: *const ast.Arena, id: NodeId, in_gen: bool) ?Error {
     switch (arena.get(id).*) {
+        .str_lit => |sl| {
+            const inner = if (sl.raw.len >= 2) sl.raw[1 .. sl.raw.len - 1] else "";
+            if (hasInvalidTemplateEscape(inner)) {
+                return .{ .span = sl.span, .message = "Octal escape sequences are not allowed in strict mode" };
+            }
+        },
         .num_lit => |nl| {
             if (nl.raw.len >= 2 and nl.raw[0] == '0' and std.ascii.isDigit(nl.raw[1])) {
                 return .{ .span = nl.span, .message = "Octal literals are not allowed in strict mode" };
