@@ -294,7 +294,25 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
             }
         }
         if (checkClassPrivateMembers(arena, alloc, body)) |err| return err;
+        var has_ctor = false;
         for (body) |m| {
+            if (m.kind == .constructor) {
+                if (has_ctor) {
+                    return .{ .span = m.span, .message = "A class may only have one constructor" };
+                }
+                has_ctor = true;
+            }
+            if (!m.is_computed and m.kind != .static_block) {
+                const kn = arena.get(m.key).*;
+                if (kn == .ident) {
+                    if (m.is_static and std.mem.eql(u8, kn.ident.name, "prototype")) {
+                        return .{ .span = kn.ident.span, .message = "Classes may not have a static property named 'prototype'" };
+                    }
+                    if ((m.kind == .field or m.kind == .auto_accessor) and std.mem.eql(u8, kn.ident.name, "constructor")) {
+                        return .{ .span = kn.ident.span, .message = "Classes may not have a field named 'constructor'" };
+                    }
+                }
+            }
             if (m.kind == .field or m.kind == .auto_accessor) {
                 if (m.value) |vid| {
                     if (checkFieldInitNoArgumentsOrSuperCall(arena, vid)) |err| return err;
@@ -425,10 +443,8 @@ const PrivateSlot = packed struct(u8) {
 };
 
 fn checkClassPrivateMembers(arena: *const ast.Arena, alloc: std.mem.Allocator, body: []const ast.ClassMember) ?Error {
-    var seen_instance = std.StringHashMapUnmanaged(PrivateSlot).empty;
-    defer seen_instance.deinit(alloc);
-    var seen_static = std.StringHashMapUnmanaged(PrivateSlot).empty;
-    defer seen_static.deinit(alloc);
+    var seen = std.StringHashMapUnmanaged(PrivateSlot).empty;
+    defer seen.deinit(alloc);
 
     for (body) |m| {
         if (m.kind == .static_block) continue;
@@ -438,29 +454,38 @@ fn checkClassPrivateMembers(arena: *const ast.Arena, alloc: std.mem.Allocator, b
         const name = kn.ident.name;
         if (name.len == 0 or name[0] != '#') continue;
 
-        const map = if (m.is_static) &seen_static else &seen_instance;
-        var slot = map.get(name) orelse PrivateSlot{ .is_static = m.is_static };
-        switch (m.kind) {
-            .getter => {
-                if (slot.has_getter or slot.has_other) {
+        if (seen.get(name)) |prev| {
+            if (prev.is_static != m.is_static) {
+                return .{ .span = kn.ident.span, .message = "Private identifier has already been declared" };
+            }
+            var slot = prev;
+            switch (m.kind) {
+                .getter => {
+                    if (slot.has_getter or slot.has_other) {
+                        return .{ .span = kn.ident.span, .message = "Private identifier has already been declared" };
+                    }
+                    slot.has_getter = true;
+                },
+                .setter => {
+                    if (slot.has_setter or slot.has_other) {
+                        return .{ .span = kn.ident.span, .message = "Private identifier has already been declared" };
+                    }
+                    slot.has_setter = true;
+                },
+                else => {
                     return .{ .span = kn.ident.span, .message = "Private identifier has already been declared" };
-                }
-                slot.has_getter = true;
-            },
-            .setter => {
-                if (slot.has_setter or slot.has_other) {
-                    return .{ .span = kn.ident.span, .message = "Private identifier has already been declared" };
-                }
-                slot.has_setter = true;
-            },
-            else => {
-                if (slot.has_getter or slot.has_setter or slot.has_other) {
-                    return .{ .span = kn.ident.span, .message = "Private identifier has already been declared" };
-                }
-                slot.has_other = true;
-            },
+                },
+            }
+            seen.put(alloc, name, slot) catch return null;
+        } else {
+            const slot = PrivateSlot{
+                .has_getter = m.kind == .getter,
+                .has_setter = m.kind == .setter,
+                .has_other = m.kind != .getter and m.kind != .setter,
+                .is_static = m.is_static,
+            };
+            seen.put(alloc, name, slot) catch return null;
         }
-        map.put(alloc, name, slot) catch return null;
     }
     return null;
 }
