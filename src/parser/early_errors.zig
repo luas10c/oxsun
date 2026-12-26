@@ -603,7 +603,7 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator, is_module: bo
                     }
                 }
             }
-            if (m.kind == .field or m.kind == .auto_accessor) {
+            if (m.kind == .field or m.kind == .auto_accessor or m.kind == .static_block) {
                 if (m.value) |vid| {
                     if (checkFieldInitNoArgumentsOrSuperCall(arena, vid)) |err| return err;
                 }
@@ -1776,6 +1776,24 @@ fn checkBreakContinueNode(
                     if (loop_depth == 0) {
                         return .{ .span = bc.span, .message = "Illegal continue statement: no surrounding iteration statement" };
                     }
+                }
+            }
+        },
+        .class_decl => |c| for (c.body) |m| {
+            if (m.kind == .static_block) {
+                if (m.value) |v| {
+                    var sb_labels = std.ArrayListUnmanaged(LabelInfo).empty;
+                    defer sb_labels.deinit(alloc);
+                    if (checkBreakContinueNode(arena, alloc, v, 0, 0, &sb_labels)) |err| return err;
+                }
+            }
+        },
+        .class_expr => |c| for (c.body) |m| {
+            if (m.kind == .static_block) {
+                if (m.value) |v| {
+                    var sb_labels = std.ArrayListUnmanaged(LabelInfo).empty;
+                    defer sb_labels.deinit(alloc);
+                    if (checkBreakContinueNode(arena, alloc, v, 0, 0, &sb_labels)) |err| return err;
                 }
             }
         },

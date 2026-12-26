@@ -369,6 +369,9 @@ pub fn parseVarDeclCore(self: *Parser, forced_kind: ?@import("ast").VarKind, is_
     self.advance();
     var declarators: std.ArrayListUnmanaged(@import("ast").VarDeclarator) = .empty;
     while (true) {
+        if (!self.opts.typescript and vkind == .using and (self.cur.kind == .lbrace or self.cur.kind == .lbracket)) {
+            return self.reportError(self.cur.span, "'using' declaration cannot use a destructuring pattern");
+        }
         const id = try self.parseBindingPattern();
         var type_ann: ?@import("ast").NodeId = null;
         if (self.opts.typescript and self.cur.kind == .bang) self.advance();
@@ -380,8 +383,8 @@ pub fn parseVarDeclCore(self: *Parser, forced_kind: ?@import("ast").VarKind, is_
         if (self.cur.kind == .eq) {
             self.advance();
             init_node = try self.parseAssign();
-        } else if (!self.opts.typescript and vkind == .using) {
-            return self.reportError(self.cur.span, "'using' declarations must be initialized");
+        } else if (!self.opts.typescript and (vkind == .using or vkind == .@"const")) {
+            return self.reportError(self.cur.span, "Missing initializer in const/using declaration");
         }
         const dspan = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
         try declarators.append(self.alloc, .{ .id = id, .init = init_node, .type_ann = type_ann, .span = dspan });
