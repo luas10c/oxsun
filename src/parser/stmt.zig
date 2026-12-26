@@ -471,7 +471,13 @@ pub fn parseArrayBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
 
 pub fn expressionToBindingPattern(self: *Parser, node_id: @import("ast").NodeId) anyerror!@import("ast").NodeId {
     return switch (self.arena.get(node_id).*) {
-        .ident, .object_pat, .array_pat, .assign_pat, .rest_elem => node_id,
+        .ident => |id| blk: {
+            if (!self.opts.typescript and lexer_mod.token.isEscapedReservedWord(id.name)) {
+                return self.reportError(id.span, "Keyword must not contain escaped characters");
+            }
+            break :blk node_id;
+        },
+        .object_pat, .array_pat, .assign_pat, .rest_elem => node_id,
         .assign_expr => |assign| blk: {
             if (assign.op != .eq) return error.ParseError;
             const left = try self.expressionToBindingPattern(assign.left);
@@ -844,6 +850,19 @@ pub fn parseForStmt(self: *Parser) anyerror!@import("ast").NodeId {
             init_node = try self.arena.pushVarDecl(.{ .kind = vkind, .declarators = try declarators.toOwnedSlice(self.alloc), .is_await = decl_is_await, .span = sp });
         } else {
             init_node = try self.parseExpr();
+        }
+        if (self.cur.kind == .kw_in or self.cur.kind == .kw_of) {
+            if (init_node) |inode| {
+                if (self.arena.get(inode).* == .var_decl) {
+                    const vd = self.arena.get(inode).var_decl;
+                    if (vd.declarators.len != 1) {
+                        return self.reportError(self.cur.span, "for-in/for-of loop variable declaration may only have one binding");
+                    }
+                    if (vd.kind != .@"var" and vd.declarators[0].init != null) {
+                        return self.reportError(self.cur.span, "for-in/for-of loop variable declaration may not have an initializer");
+                    }
+                }
+            }
         }
         if (self.cur.kind == .kw_in) {
             kind = .in;
