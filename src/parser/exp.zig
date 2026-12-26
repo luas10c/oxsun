@@ -308,6 +308,9 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
         .ident => {
             const raw = self.cur.raw;
             const sp = self.cur.span;
+            if (!self.opts.typescript and @import("lexer").token.isEscapedReservedWord(raw)) {
+                return self.reportError(sp, "Keyword must not contain escaped characters");
+            }
             self.advance();
             return try self.arena.push(.{ .ident = .{ .name = raw, .span = sp } });
         },

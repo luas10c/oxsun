@@ -278,6 +278,87 @@ pub fn lookupKeyword(s: []const u8) ?TokenKind {
     return kw_map.get(s);
 }
 
+pub fn isEscapedReservedWord(raw: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, raw, '\\') == null) return false;
+    var buf: [32]u8 = undefined;
+    var out_len: usize = 0;
+    var i: usize = 0;
+    while (i < raw.len) {
+        if (out_len >= buf.len) return false;
+        if (raw[i] == '\\' and i + 1 < raw.len and raw[i + 1] == 'u') {
+            i += 2;
+            var code: u21 = 0;
+            if (i < raw.len and raw[i] == '{') {
+                i += 1;
+                var digits: usize = 0;
+                while (i < raw.len and raw[i] != '}') : (i += 1) {
+                    const d = std.fmt.charToDigit(raw[i], 16) catch return false;
+                    code = (code << 4) | d;
+                    digits += 1;
+                    if (digits > 6 or code > 0x10FFFF) return false;
+                }
+                if (digits == 0 or i >= raw.len) return false;
+                i += 1;
+            } else {
+                if (i + 4 > raw.len) return false;
+                for (0..4) |_| {
+                    const d = std.fmt.charToDigit(raw[i], 16) catch return false;
+                    code = (code << 4) | d;
+                    i += 1;
+                }
+            }
+            if (code >= 0x80) return false; // no ASCII keyword matches non-ASCII
+            buf[out_len] = @intCast(code);
+            out_len += 1;
+        } else {
+            buf[out_len] = raw[i];
+            out_len += 1;
+            i += 1;
+        }
+    }
+    const kind = lookupKeyword(buf[0..out_len]) orelse return false;
+    return switch (kind) {
+        .kw_break,
+        .kw_case,
+        .kw_catch,
+        .kw_class,
+        .kw_const,
+        .kw_continue,
+        .kw_debugger,
+        .kw_default,
+        .kw_delete,
+        .kw_do,
+        .kw_else,
+        .kw_enum,
+        .kw_export,
+        .kw_extends,
+        .kw_false,
+        .kw_finally,
+        .kw_for,
+        .kw_function,
+        .kw_if,
+        .kw_import,
+        .kw_in,
+        .kw_instanceof,
+        .kw_new,
+        .kw_null,
+        .kw_return,
+        .kw_super,
+        .kw_switch,
+        .kw_this,
+        .kw_throw,
+        .kw_true,
+        .kw_try,
+        .kw_typeof,
+        .kw_var,
+        .kw_void,
+        .kw_while,
+        .kw_with,
+        => true,
+        else => false,
+    };
+}
+
 pub fn decodeStringValue(alloc: std.mem.Allocator, raw: []const u8) std.mem.Allocator.Error![]const u8 {
     if (raw.len < 2) return alloc.dupe(u8, raw);
 

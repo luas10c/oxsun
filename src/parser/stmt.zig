@@ -363,6 +363,9 @@ pub fn parseBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
         .ident, .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => {
             const raw = self.cur.raw;
             const sp = self.cur.span;
+            if (!self.opts.typescript and self.cur.kind == .ident and lexer_mod.token.isEscapedReservedWord(raw)) {
+                return self.reportError(sp, "Keyword must not contain escaped characters");
+            }
             self.advance();
             return try self.arena.push(.{ .ident = .{ .name = raw, .span = sp } });
         },
@@ -722,11 +725,17 @@ pub fn parseImportNamedList(self: *Parser, specifiers: *std.ArrayListUnmanaged(@
         if (self.cur.kind == .ident or self.cur.kind == .string) {
             const raw = self.cur.raw;
             const sp = self.cur.span;
+            if (!self.opts.typescript and self.cur.kind == .ident and lexer_mod.token.isEscapedReservedWord(raw)) {
+                return self.reportError(sp, "Keyword must not contain escaped characters");
+            }
             self.advance();
             imported = try self.arena.push(.{ .ident = .{ .name = raw, .span = sp } });
         } else {
             const raw = self.cur.raw;
             const sp = self.cur.span;
+            if (!self.opts.typescript and self.cur.kind == .ident and lexer_mod.token.isEscapedReservedWord(raw)) {
+                return self.reportError(sp, "Keyword must not contain escaped characters");
+            }
             self.advance();
             imported = try self.arena.push(.{ .ident = .{ .name = raw, .span = sp } });
         }
