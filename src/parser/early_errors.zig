@@ -522,6 +522,21 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
                     }
                 }
             }
+            if (m.kind == .getter or m.kind == .setter) {
+                if (m.value) |vid| {
+                    if (arena.get(vid).* == .fn_expr) {
+                        const f = arena.get(vid).fn_expr;
+                        if (m.kind == .getter and f.params.len != 0) {
+                            return .{ .span = m.span, .message = "Getter must not have any formal parameters" };
+                        }
+                        if (m.kind == .setter) {
+                            if (f.params.len != 1 or arena.get(f.params[0]).* == .rest_elem) {
+                                return .{ .span = m.span, .message = "Setter must have exactly one formal parameter" };
+                            }
+                        }
+                    }
+                }
+            }
             if (m.kind == .field or m.kind == .auto_accessor) {
                 if (m.value) |vid| {
                     if (checkFieldInitNoArgumentsOrSuperCall(arena, vid)) |err| return err;
@@ -662,6 +677,9 @@ fn checkClassPrivateMembers(arena: *const ast.Arena, alloc: std.mem.Allocator, b
         if (kn != .ident) continue;
         const name = kn.ident.name;
         if (name.len == 0 or name[0] != '#') continue;
+        if (std.mem.eql(u8, name, "#constructor")) {
+            return .{ .span = kn.ident.span, .message = "Classes may not have a private element named '#constructor'" };
+        }
 
         if (seen.get(name)) |prev| {
             if (prev.is_static != m.is_static) {
@@ -1054,8 +1072,20 @@ fn checkStmt(
             }
         },
         .while_stmt => |s| {
+            if (cur.is_strict) {
+                if (checkStrictExpr(arena, s.cond)) |err| return err;
+            }
             if (checkSingleStmtDecl(arena, s.body, cur.is_strict, false)) |err| return err;
             return checkStmt(arena, alloc, s.body, scopes, in_fn);
+        },
+        .throw_stmt => |t| {
+            if (cur.is_strict) return checkStrictExpr(arena, t.argument);
+        },
+        .export_decl => |e| if (cur.is_strict) switch (e.kind) {
+            .default_expr => |d| return checkStrictExpr(arena, d),
+            .decl => |d| return checkStmt(arena, alloc, d, scopes, in_fn),
+            .default_decl => |d| return checkStmt(arena, alloc, d, scopes, in_fn),
+            else => {},
         },
         .for_stmt => |s| {
             if (checkSingleStmtDecl(arena, s.body, cur.is_strict, false)) |err| return err;
@@ -1078,6 +1108,12 @@ fn checkStmt(
                     }
                 } else if (cur.is_strict) {
                     err = checkStrictExpr(arena, init_id);
+                }
+            }
+            if (err == null and cur.is_strict) {
+                if (s.cond) |c| err = checkStrictExpr(arena, c);
+                if (err == null) {
+                    if (s.update) |u| err = checkStrictExpr(arena, u);
                 }
             }
             if (err == null) err = checkStmt(arena, alloc, s.body, scopes, in_fn);
