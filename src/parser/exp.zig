@@ -154,8 +154,8 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
         const op = self.cur.kind;
         self.advance();
         const arg = try self.parseUnary();
-        if (self.arena.get(arg).* == .await_expr) {
-            return self.reportError(expr_span(self.arena, arg), "Cannot assign to this expression");
+        if (!isValidAssignTarget(self.arena, arg, false, self.opts.typescript)) {
+            return self.reportError(expr_span(self.arena, arg), "Invalid left-hand side expression in prefix operation");
         }
         const sp = expr_span(self.arena, arg);
         return try self.arena.push(.{ .update_expr = .{ .op = if (op == .plus2) .plus2 else .minus2, .prefix = true, .argument = arg, .span = sp } });
@@ -188,6 +188,9 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
     }
     const expr = try self.parsePostfix();
     if (self.cur.kind == .plus2 or self.cur.kind == .minus2) {
+        if (!isValidAssignTarget(self.arena, expr, false, self.opts.typescript)) {
+            return self.reportError(expr_span(self.arena, expr), "Invalid left-hand side expression in postfix operation");
+        }
         const op = self.cur.kind;
         const sp = expr_span(self.arena, expr);
         self.advance();
