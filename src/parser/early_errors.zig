@@ -837,19 +837,19 @@ fn checkStmt(
             if (cur.is_strict) {
                 if (checkStrictExpr(arena, s.cond)) |err| return err;
             }
-            if (checkSingleStmtDecl(arena, s.consequent, cur.is_strict)) |err| return err;
+            if (checkSingleStmtDecl(arena, s.consequent, cur.is_strict, true)) |err| return err;
             if (checkStmt(arena, alloc, s.consequent, scopes, in_fn)) |err| return err;
             if (s.alternate) |alt| {
-                if (checkSingleStmtDecl(arena, alt, cur.is_strict)) |err| return err;
+                if (checkSingleStmtDecl(arena, alt, cur.is_strict, true)) |err| return err;
                 return checkStmt(arena, alloc, alt, scopes, in_fn);
             }
         },
         .while_stmt => |s| {
-            if (checkSingleStmtDecl(arena, s.body, cur.is_strict)) |err| return err;
+            if (checkSingleStmtDecl(arena, s.body, cur.is_strict, false)) |err| return err;
             return checkStmt(arena, alloc, s.body, scopes, in_fn);
         },
         .for_stmt => |s| {
-            if (checkSingleStmtDecl(arena, s.body, cur.is_strict)) |err| return err;
+            if (checkSingleStmtDecl(arena, s.body, cur.is_strict, false)) |err| return err;
             var for_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict, .in_async = cur.in_async, .in_gen = cur.in_gen };
             defer for_scope.deinit(alloc);
             scopes.append(alloc, &for_scope) catch return null;
@@ -891,7 +891,15 @@ fn checkStmt(
             }
             if (t.finalizer) |f| return checkStmt(arena, alloc, f, scopes, in_fn);
         },
-        .labeled_stmt => |l| return checkStmt(arena, alloc, l.body, scopes, in_fn),
+        .labeled_stmt => |l| {
+            if (arena.get(l.body).* == .fn_decl) {
+                const f = arena.get(l.body).fn_decl;
+                if (cur.is_strict or f.is_async or f.is_generator) {
+                    return .{ .span = f.span, .message = "Function declaration cannot be labeled" };
+                }
+            }
+            return checkStmt(arena, alloc, l.body, scopes, in_fn);
+        },
         .switch_stmt => |sw| {
             var sw_scope = Scope{ .is_fn_or_program = false, .is_strict = cur.is_strict, .in_async = cur.in_async, .in_gen = cur.in_gen };
             defer sw_scope.deinit(alloc);
@@ -906,6 +914,16 @@ fn checkStmt(
         },
         .fn_decl => |f| {
             const fn_strict = cur.is_strict or bodyHasUseStrict(arena, f.body);
+            if (fn_strict) {
+                for (f.params) |pid| {
+                    if (checkStrictBindingPat(arena, pid)) |err| return err;
+                }
+                if (f.id) |id| {
+                    if (arena.get(id).* == .ident) {
+                        if (checkStrictBindingName(arena.get(id).ident.name, arena.get(id).ident.span)) |err| return err;
+                    }
+                }
+            }
             return checkFunctionBody(arena, alloc, f.params, f.body, fn_strict, f.is_async, f.is_generator);
         },
         else => {},
@@ -913,14 +931,14 @@ fn checkStmt(
     return null;
 }
 
-fn checkSingleStmtDecl(arena: *const ast.Arena, sid: NodeId, is_strict: bool) ?Error {
+fn checkSingleStmtDecl(arena: *const ast.Arena, sid: NodeId, is_strict: bool, allow_annex_b_fn: bool) ?Error {
     return switch (arena.get(sid).*) {
         .class_decl => |c| .{ .span = c.span, .message = "Lexical declaration cannot appear in a single-statement context" },
         .var_decl => |v| if (v.kind != .@"var")
             .{ .span = v.span, .message = "Lexical declaration cannot appear in a single-statement context" }
         else
             null,
-        .fn_decl => |f| if (is_strict or f.is_async or f.is_generator)
+        .fn_decl => |f| if (is_strict or f.is_async or f.is_generator or !allow_annex_b_fn)
             .{ .span = f.span, .message = "Function declaration cannot appear in a single-statement context" }
         else
             null,
