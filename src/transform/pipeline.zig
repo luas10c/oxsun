@@ -32,6 +32,7 @@ pub const PipelineConfig = struct {
     decorators: bool = false,
     legacy_decorator: bool = false,
     decorator_metadata: bool = false,
+    treat_const_enum_as_enum: bool = false,
     aliases_cfg: aliases.AliasConfig = .{},
     paths_cfg: paths.FullPathsConfig = .{},
     remove_comments: bool = true,
@@ -56,11 +57,10 @@ pub fn run(
     var strip_ran = false;
     if (cfg.typescript) {
         strip_ran = true;
-        if (cfg.target != .esnext) {
-            strip_saw_jsx = try strip.stripTypesAndLowerUsing(arena, alloc);
-        } else {
-            strip_saw_jsx = try strip.stripTypes(arena, alloc);
-        }
+        strip_saw_jsx = try strip.stripTypesWithOptions(arena, alloc, .{
+            .lower_using = cfg.target != .esnext,
+            .treat_const_enum_as_enum = cfg.treat_const_enum_as_enum,
+        });
     } else if (cfg.target != .esnext) {
         try strip.lowerUsingDecls(arena, alloc);
     }

@@ -17,15 +17,26 @@ const CrossModuleEnumRef = struct {
     member_name: []const u8,
 };
 
+pub const StripOptions = struct {
+    lower_using: bool = false,
+    treat_const_enum_as_enum: bool = false,
+};
+
 pub fn stripTypes(arena: *ast.Arena, alloc: std.mem.Allocator) !bool {
-    return stripTypesImpl(arena, alloc, false);
+    return stripTypesImpl(arena, alloc, .{});
 }
 
 pub fn stripTypesAndLowerUsing(arena: *ast.Arena, alloc: std.mem.Allocator) !bool {
-    return stripTypesImpl(arena, alloc, true);
+    return stripTypesImpl(arena, alloc, .{ .lower_using = true });
 }
 
-fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool) !bool {
+pub fn stripTypesWithOptions(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOptions) !bool {
+    return stripTypesImpl(arena, alloc, opts);
+}
+
+fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOptions) !bool {
+    const lower_using = opts.lower_using;
+    const treat_const_enum_as_enum = opts.treat_const_enum_as_enum;
     var has_jsx_nodes = false;
     var const_enums = std.StringHashMapUnmanaged(ConstEnumInfo){};
     var cross_module_refs = std.ArrayListUnmanaged(CrossModuleEnumRef).empty;
@@ -38,7 +49,9 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
 
     var exported = std.AutoHashMapUnmanaged(u32, void).empty;
     defer exported.deinit(alloc);
-    try collectConstEnums(arena, alloc, &const_enums, &exported);
+    if (!treat_const_enum_as_enum) {
+        try collectConstEnums(arena, alloc, &const_enums, &exported);
+    }
 
     var i: u32 = 0;
     while (i < arena.nodes.items.len) : (i += 1) {
@@ -52,8 +65,12 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                 node.* = .{ .empty_stmt = .{ .span = node.span() } };
             },
             .ts_enum => |e| {
-                if (e.is_const and !exported.contains(@intCast(i))) {
-                    node.* = .{ .empty_stmt = .{ .span = e.span } };
+                if (e.is_const) {
+                    if (treat_const_enum_as_enum) {
+                        e.is_const = false;
+                    } else if (!exported.contains(@intCast(i))) {
+                        node.* = .{ .empty_stmt = .{ .span = e.span } };
+                    }
                 }
             },
             .var_decl => |v| {
@@ -131,7 +148,7 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, lower_using: bool
                                 node.* = .{ .empty_stmt = .{ .span = exp.span } };
                                 continue;
                             },
-                            .ts_enum => |e| if (e.is_const) {
+                            .ts_enum => |e| if (e.is_const and !treat_const_enum_as_enum) {
                                 node.* = .{ .empty_stmt = .{ .span = exp.span } };
                                 continue;
                             },

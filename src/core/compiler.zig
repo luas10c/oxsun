@@ -364,7 +364,8 @@ pub fn compileWithArena(
     const typescript = cfg.parser.syntax == .typescript;
 
     if (!cfg.source_maps and !cfg.inline_source_map and !cfg.declaration and !cfg.minify and
-        !cfg.check and !cfg.transform.react.refresh and
+        !cfg.check and !cfg.remove_comments and !cfg.transform.treat_const_enum_as_enum and
+        !cfg.transform.react.refresh and
         (cfg.transform.react.compiler == null or !cfg.transform.react.compiler.?.enabled) and
         cfg.paths.len == 0 and cfg.base_url == null)
     {
@@ -474,6 +475,7 @@ pub fn compileWithArena(
         .decorators = cfg.parser.decorators,
         .legacy_decorator = cfg.transform.legacy_decorator,
         .decorator_metadata = cfg.transform.decorator_metadata,
+        .treat_const_enum_as_enum = cfg.transform.treat_const_enum_as_enum,
         .aliases_cfg = .{
             .aliases = cfg.paths,
             .src_file = filename,
