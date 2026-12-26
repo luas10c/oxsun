@@ -73,6 +73,8 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
                 return .{ .span = sn.var_decl.span, .message = "'await using' is not allowed at the top level of a script" };
             }
         }
+    } else {
+        if (checkModuleLocalExports(arena, alloc, node.program.body)) |err| return err;
     }
     return null;
 }
@@ -1458,8 +1460,15 @@ fn checkStmt(
             if (t.finalizer) |f| return checkStmt(arena, alloc, f, scopes, in_fn);
         },
         .labeled_stmt => |l| {
-            if (arena.get(l.body).* == .fn_decl) {
-                const f = arena.get(l.body).fn_decl;
+            const lb = arena.get(l.body).*;
+            if (lb == .class_decl) {
+                return .{ .span = lb.class_decl.span, .message = "Lexical declaration cannot appear in a labeled statement" };
+            }
+            if (lb == .var_decl and lb.var_decl.kind != .@"var") {
+                return .{ .span = lb.var_decl.span, .message = "Lexical declaration cannot appear in a labeled statement" };
+            }
+            if (lb == .fn_decl) {
+                const f = lb.fn_decl;
                 if (cur.is_strict or f.is_async or f.is_generator) {
                     return .{ .span = f.span, .message = "Function declaration cannot be labeled" };
                 }
@@ -1548,6 +1557,69 @@ fn hasInvalidStringEscape(raw: []const u8) bool {
         }
     }
     return false;
+}
+
+fn collectDeclNames(arena: *const ast.Arena, alloc: std.mem.Allocator, pat_id: NodeId, out: *std.StringHashMapUnmanaged(void)) void {
+    switch (arena.get(pat_id).*) {
+        .ident => |id| out.put(alloc, id.name, {}) catch {},
+        .assign_pat => |ap| collectDeclNames(arena, alloc, ap.left, out),
+        .rest_elem => |r| collectDeclNames(arena, alloc, r.argument, out),
+        .array_pat => |ap| {
+            for (ap.elements) |el| if (el) |eid| collectDeclNames(arena, alloc, eid, out);
+            if (ap.rest) |r| collectDeclNames(arena, alloc, r, out);
+        },
+        .object_pat => |op| {
+            for (op.props) |p| switch (p) {
+                .assign => |a| collectDeclNames(arena, alloc, a.value orelse a.key, out),
+                .rest => |r| collectDeclNames(arena, alloc, r, out),
+            };
+            if (op.rest) |r| collectDeclNames(arena, alloc, r, out);
+        },
+        else => {},
+    }
+}
+
+fn checkModuleLocalExports(arena: *const ast.Arena, alloc: std.mem.Allocator, body: []const NodeId) ?Error {
+    var declared = std.StringHashMapUnmanaged(void).empty;
+    defer declared.deinit(alloc);
+    for (body) |sid| {
+        switch (arena.get(sid).*) {
+            .var_decl => |v| for (v.declarators) |d| collectDeclNames(arena, alloc, d.id, &declared),
+            .fn_decl => |f| if (f.id) |id| collectDeclNames(arena, alloc, id, &declared),
+            .class_decl => |c| if (c.id) |id| collectDeclNames(arena, alloc, id, &declared),
+            .import_decl => |im| for (im.specifiers) |sp| collectDeclNames(arena, alloc, sp.local, &declared),
+            .export_decl => |ex| switch (ex.kind) {
+                .decl => |d| switch (arena.get(d).*) {
+                    .var_decl => |v| for (v.declarators) |decl| collectDeclNames(arena, alloc, decl.id, &declared),
+                    .fn_decl => |f| if (f.id) |id| collectDeclNames(arena, alloc, id, &declared),
+                    .class_decl => |c| if (c.id) |id| collectDeclNames(arena, alloc, id, &declared),
+                    else => {},
+                },
+                .default_decl => |d| switch (arena.get(d).*) {
+                    .fn_decl => |f| if (f.id) |id| collectDeclNames(arena, alloc, id, &declared),
+                    .class_decl => |c| if (c.id) |id| collectDeclNames(arena, alloc, id, &declared),
+                    else => {},
+                },
+                else => {},
+            },
+            else => {},
+        }
+    }
+    for (body) |sid| {
+        const sn = arena.get(sid).*;
+        if (sn != .export_decl) continue;
+        if (sn.export_decl.kind == .named) {
+            const n = sn.export_decl.kind.named;
+            if (n.source != null) continue;
+            for (n.specifiers) |sp| {
+                const ln = arena.get(sp.local).*;
+                if (ln == .ident and !declared.contains(ln.ident.name)) {
+                    return .{ .span = ln.ident.span, .message = "Exported binding is not declared in this module" };
+                }
+            }
+        }
+    }
+    return null;
 }
 
 fn checkDuplicateExports(arena: *const ast.Arena, alloc: std.mem.Allocator, body: []const NodeId) ?Error {

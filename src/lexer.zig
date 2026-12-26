@@ -684,6 +684,7 @@ pub const Lexer = struct {
         var in_class = false;
         var group_names: [32][]const u8 = undefined;
         var group_count: usize = 0;
+        var has_k_ref = false;
         var paren_kind: [64]u8 = undefined; // 0 = normal, 1 = lookahead, 2 = lookbehind
         var paren_depth: usize = 0;
         var total_captures: u32 = 0;
@@ -736,6 +737,7 @@ pub const Lexer = struct {
                     const nstart = i + 2;
                     const nend = std.mem.indexOfScalarPos(u8, pattern, nstart, '>') orelse return false;
                     if (!isValidRegexGroupName(pattern[nstart..nend])) return false;
+                    has_k_ref = true;
                     i = nend;
                 } else if (has_u_or_v and esc == 'u' and i + 1 < pattern.len and pattern[i + 1] == '{') {
                     var j = i + 2;
@@ -913,7 +915,40 @@ pub const Lexer = struct {
                 continue;
             }
         }
-        return !in_class and paren_depth == 0;
+        if (in_class or paren_depth != 0) return false;
+        if (has_k_ref and (group_count > 0 or has_u_or_v)) {
+            var ki: usize = 0;
+            var k_in_class = false;
+            while (ki < pattern.len) : (ki += 1) {
+                if (pattern[ki] == '\\') {
+                    ki += 1;
+                    if (ki < pattern.len and pattern[ki] == 'k' and ki + 1 < pattern.len and pattern[ki + 1] == '<') {
+                        const nstart = ki + 2;
+                        const nend = std.mem.indexOfScalarPos(u8, pattern, nstart, '>') orelse return false;
+                        const rname = pattern[nstart..nend];
+                        var found = false;
+                        for (group_names[0..group_count]) |gn| {
+                            if (std.mem.eql(u8, gn, rname)) {
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) return false;
+                        ki = nend;
+                    }
+                    continue;
+                }
+                if (pattern[ki] == '[') {
+                    k_in_class = true;
+                    continue;
+                }
+                if (pattern[ki] == ']' and k_in_class) {
+                    k_in_class = false;
+                    continue;
+                }
+            }
+        }
+        return true;
     }
 
     fn readRegex(self: *Lexer) Token {
