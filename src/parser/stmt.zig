@@ -506,10 +506,17 @@ pub fn expressionToBindingPattern(self: *Parser, node_id: @import("ast").NodeId)
         .array_expr => |array| blk: {
             var elements = std.ArrayListUnmanaged(?@import("ast").NodeId).empty;
             var rest: ?@import("ast").NodeId = null;
-            for (array.elements) |maybe_element| {
+            for (array.elements, 0..) |maybe_element, idx| {
                 if (maybe_element) |element| {
                     if (self.arena.get(element).* == .spread_elem) {
-                        rest = self.arena.get(element).spread_elem.argument;
+                        if (idx + 1 != array.elements.len) {
+                            return self.reportError(self.arena.get(element).span(), "Rest element must be last element");
+                        }
+                        const inner = self.arena.get(element).spread_elem.argument;
+                        if (self.arena.get(inner).* == .assign_expr) {
+                            return self.reportError(self.arena.get(inner).span(), "Rest element may not have a default initializer");
+                        }
+                        rest = try self.expressionToBindingPattern(inner);
                         break;
                     }
                     try elements.append(self.alloc, try self.expressionToBindingPattern(element));

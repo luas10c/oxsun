@@ -266,10 +266,8 @@ fn declareVar(
                 return .{ .span = span, .message = "Identifier has already been declared" };
             }
         }
-        if (s.is_fn_or_program) {
-            s.vars.put(alloc, name, {}) catch return null;
-            break;
-        }
+        s.vars.put(alloc, name, {}) catch return null;
+        if (s.is_fn_or_program) break;
     }
     return null;
 }
