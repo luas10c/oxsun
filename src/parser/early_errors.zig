@@ -44,29 +44,88 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     defer scopes.deinit(alloc);
     scopes.append(alloc, &root) catch return null;
     if (checkStmtList(arena, alloc, node.program.body, &scopes)) |err| return err;
-    return checkStrictNonSimpleParams(arena);
+    return checkStrictNonSimpleParams(arena, alloc);
 }
 
-fn checkStrictNonSimpleParams(arena: *const ast.Arena) ?Error {
+fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
     for (arena.nodes.items) |n| {
         switch (n) {
             .fn_decl => |f| {
-                if (bodyHasUseStrict(arena, f.body) and hasNonSimpleParams(arena, f.params, f.param_defaults)) {
+                const non_simple = hasNonSimpleParams(arena, f.params, f.param_defaults);
+                if (bodyHasUseStrict(arena, f.body) and non_simple) {
                     return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
+                }
+                if (non_simple or f.is_async or f.is_generator) {
+                    if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
                 }
             },
             .fn_expr => |f| {
-                if (bodyHasUseStrict(arena, f.body) and hasNonSimpleParams(arena, f.params, f.param_defaults)) {
+                const non_simple = hasNonSimpleParams(arena, f.params, f.param_defaults);
+                if (bodyHasUseStrict(arena, f.body) and non_simple) {
                     return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
+                }
+                if (non_simple or f.is_async or f.is_generator) {
+                    if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
                 }
             },
             .arrow_fn => |f| {
                 if (bodyHasUseStrict(arena, f.body) and hasNonSimpleParams(arena, f.params, f.param_defaults)) {
                     return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
                 }
+                if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
             },
             else => {},
         }
+    }
+    return null;
+}
+
+fn checkDuplicateParams(arena: *const ast.Arena, alloc: std.mem.Allocator, params: []const NodeId) ?Error {
+    if (params.len == 0) return null;
+    var seen = std.StringHashMapUnmanaged(void).empty;
+    defer seen.deinit(alloc);
+    for (params) |pid| {
+        if (checkDupPat(arena, alloc, pid, &seen)) |err| return err;
+    }
+    return null;
+}
+
+fn checkDupPat(
+    arena: *const ast.Arena,
+    alloc: std.mem.Allocator,
+    pat_id: NodeId,
+    seen: *std.StringHashMapUnmanaged(void),
+) ?Error {
+    switch (arena.get(pat_id).*) {
+        .ident => |id| {
+            if (seen.contains(id.name)) {
+                return .{ .span = id.span, .message = "Duplicate parameter name not allowed in this context" };
+            }
+            seen.put(alloc, id.name, {}) catch return null;
+        },
+        .assign_pat => |ap| return checkDupPat(arena, alloc, ap.left, seen),
+        .rest_elem => |r| return checkDupPat(arena, alloc, r.argument, seen),
+        .array_pat => |ap| {
+            for (ap.elements) |el| {
+                if (el) |eid| {
+                    if (checkDupPat(arena, alloc, eid, seen)) |err| return err;
+                }
+            }
+            if (ap.rest) |r| return checkDupPat(arena, alloc, r, seen);
+        },
+        .object_pat => |op| {
+            for (op.props) |p| switch (p) {
+                .assign => |a| {
+                    const target = a.value orelse a.key;
+                    if (checkDupPat(arena, alloc, target, seen)) |err| return err;
+                },
+                .rest => |r| {
+                    if (checkDupPat(arena, alloc, r, seen)) |err| return err;
+                },
+            };
+            if (op.rest) |r| return checkDupPat(arena, alloc, r, seen);
+        },
+        else => {},
     }
     return null;
 }

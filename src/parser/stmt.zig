@@ -492,7 +492,7 @@ pub fn expressionToBindingPattern(self: *Parser, node_id: @import("ast").NodeId)
             var rest: ?@import("ast").NodeId = null;
             for (object.props) |prop| switch (prop) {
                 .shorthand => |key| try props.append(self.alloc, .{ .assign = .{
-                    .key = key,
+                    .key = try self.expressionToBindingPattern(key),
                     .value = null,
                     .computed = false,
                     .span = self.arena.get(key).span(),
