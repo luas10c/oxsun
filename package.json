@@ -1,6 +1,6 @@
 {
   "name": "transform",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "🚀 Ultra-fast TypeScript & JavaScript compiler written in Zig",
   "private": true,
   "type": "module",
