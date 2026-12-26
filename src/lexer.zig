@@ -721,13 +721,58 @@ pub const Lexer = struct {
             }
             if (c == '[') {
                 in_class = true;
+                var prev_atom: ?u8 = null;
+                i += 1;
+                if (i < pattern.len and pattern[i] == '^') i += 1;
+                while (i < pattern.len) : (i += 1) {
+                    const cc = pattern[i];
+                    if (cc == ']') {
+                        in_class = false;
+                        break;
+                    }
+                    if (cc == '\\') {
+                        i += 1;
+                        if (i >= pattern.len) return false;
+                        const esc = pattern[i];
+                        if (has_u_or_v and esc == 'u' and i + 1 < pattern.len and pattern[i + 1] == '{') {
+                            var j = i + 2;
+                            var val: u64 = 0;
+                            var digits: usize = 0;
+                            while (j < pattern.len and pattern[j] != '}') : (j += 1) {
+                                const h = std.fmt.charToDigit(pattern[j], 16) catch return false;
+                                if (val <= 0x10FFFF) val = val * 16 + h;
+                                digits += 1;
+                            }
+                            if (digits == 0 or j >= pattern.len or pattern[j] != '}' or val > 0x10FFFF) return false;
+                            i = j;
+                        } else if (has_u_or_v and esc == 'c') {
+                            if (i + 1 >= pattern.len or !std.ascii.isAlphabetic(pattern[i + 1])) return false;
+                            i += 1;
+                        } else if (has_u_or_v and std.ascii.isAlphabetic(esc)) {
+                            switch (esc) {
+                                'b', 'B', 'c', 'd', 'D', 'f', 'n', 'p', 'P', 'r', 's', 'S', 't', 'u', 'v', 'w', 'W', 'x' => {},
+                                else => return false,
+                            }
+                        }
+                        if (has_u_or_v and (esc == 'd' or esc == 'D' or esc == 's' or esc == 'S' or esc == 'w' or esc == 'W' or esc == 'p' or esc == 'P')) {
+                            if (i + 2 < pattern.len and pattern[i + 1] == '-' and pattern[i + 2] != ']') return false;
+                        }
+                        prev_atom = null;
+                        continue;
+                    }
+                    if (cc == '-' and prev_atom != null and i + 1 < pattern.len and pattern[i + 1] != ']' and pattern[i + 1] != '\\') {
+                        const lo = prev_atom.?;
+                        const hi = pattern[i + 1];
+                        if (lo > hi) return false;
+                        prev_atom = null;
+                        i += 1;
+                        continue;
+                    }
+                    prev_atom = cc;
+                }
+                if (in_class) return false;
                 continue;
             }
-            if (c == ']' and in_class) {
-                in_class = false;
-                continue;
-            }
-            if (in_class) continue;
             if (c == '{' and i + 1 < pattern.len and std.ascii.isDigit(pattern[i + 1])) {
                 var j = i + 1;
                 var min_val: u64 = 0;

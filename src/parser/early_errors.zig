@@ -1635,6 +1635,11 @@ fn checkBreakContinueNode(
         },
         .labeled_stmt => |l| {
             const lname = arena.get(l.label).ident.name;
+            for (labels.items) |prev| {
+                if (std.mem.eql(u8, prev.name, lname)) {
+                    return .{ .span = l.span, .message = "Duplicate label" };
+                }
+            }
             const body_node = arena.get(l.body).*;
             const is_loop = body_node == .while_stmt or body_node == .for_stmt;
             labels.append(alloc, .{ .name = lname, .is_loop = is_loop }) catch return null;

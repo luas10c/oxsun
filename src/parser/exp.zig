@@ -590,7 +590,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             }
             if (!self.opts.typescript and self.arena.get(callee).* == .ident and
                 std.mem.eql(u8, self.arena.get(callee).ident.name, "await") and
-                self.awaitIsOperator())
+                (self.opts.source_type == .module or self.in_async_fn))
             {
                 return self.reportError(sp0, "Cannot use 'await' directly as operand of 'new'");
             }
