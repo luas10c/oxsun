@@ -189,11 +189,24 @@ pub const Codegen = struct {
             .block => try self.genBlock(node.block),
             .expr_stmt => {
                 var inner_id = node.expr_stmt.expr;
-                while (self.arena.get(inner_id).* == .assign_expr) inner_id = self.arena.get(inner_id).assign_expr.left;
+                while (true) {
+                    switch (self.arena.get(inner_id).*) {
+                        .assign_expr => |a| inner_id = a.left,
+                        .binary_expr => |b| inner_id = b.left,
+                        .cond_expr => |c| inner_id = c.cond,
+                        .member_expr => |m| inner_id = m.object,
+                        .call_expr => |c| inner_id = c.callee,
+                        .seq_expr => |s| if (s.exprs.len > 0) {
+                            inner_id = s.exprs[0];
+                        } else break,
+                        .tagged_template => |t| inner_id = t.tag,
+                        else => break,
+                    }
+                }
                 const inner = self.arena.get(inner_id);
                 const needs_parens = switch (inner.*) {
-                    .fn_expr => |f| f.id == null,
-                    .class_expr => |c| c.id == null,
+                    .fn_expr => true,
+                    .class_expr => true,
                     .object_expr => true,
                     .member_expr => |m| m.computed and self.arena.get(m.object).* == .ident and std.mem.eql(u8, self.arena.get(m.object).ident.name, "let"),
                     else => false,
@@ -1249,6 +1262,8 @@ pub const Codegen = struct {
             .assign_expr, .seq_expr, .cond_expr, .arrow_fn, .yield_expr => true,
             .unary_expr, .await_expr => parent_op == .star2 and !is_right,
             .binary_expr => |b| {
+                if (parent_op == .question2 and (b.op == .amp2 or b.op == .pipe2)) return true;
+                if ((parent_op == .amp2 or parent_op == .pipe2) and b.op == .question2) return true;
                 const child_prec = binPrecedence(b.op);
                 const parent_prec = binPrecedence(parent_op);
                 if (child_prec < parent_prec) return true;
@@ -1329,6 +1344,15 @@ pub const Codegen = struct {
         const wrap_arg = self.unaryArgNeedsParens(u.argument);
         if (u.prefix) {
             try self.w(op);
+            if (!wrap_arg and (u.op == .minus or u.op == .plus)) {
+                const arg_node = self.arena.get(u.argument).*;
+                const needs_space = switch (arg_node) {
+                    .unary_expr => |au| au.prefix and au.op == u.op,
+                    .update_expr => |up| up.prefix and ((u.op == .plus and up.op == .plus2) or (u.op == .minus and up.op == .minus2)),
+                    else => false,
+                };
+                if (needs_space) try self.w(" ");
+            }
             if (wrap_arg) try self.w("(");
             try self.gen(u.argument);
             if (wrap_arg) try self.w(")");
