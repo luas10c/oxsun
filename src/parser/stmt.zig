@@ -387,7 +387,12 @@ pub fn parseObjectBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
     while (self.cur.kind != .rbrace and self.cur.kind != .eof) {
         if (self.eat(.dotdotdot)) {
             rest = try self.parseBindingPattern();
-            _ = self.eat(.comma);
+            if (self.cur.kind == .eq) {
+                return self.reportError(self.cur.span, "Rest element may not have a default initializer");
+            }
+            if (self.cur.kind == .comma) {
+                return self.reportError(self.cur.span, "Rest element must be last element");
+            }
             break;
         }
 
@@ -433,7 +438,12 @@ pub fn parseArrayBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
         }
         if (self.eat(.dotdotdot)) {
             rest = try self.parseBindingPattern();
-            _ = self.eat(.comma);
+            if (self.cur.kind == .eq) {
+                return self.reportError(self.cur.span, "Rest element may not have a default initializer");
+            }
+            if (self.cur.kind == .comma) {
+                return self.reportError(self.cur.span, "Rest element must be last element");
+            }
             break;
         }
         var element = try self.parseBindingPattern();
