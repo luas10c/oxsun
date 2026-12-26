@@ -686,12 +686,52 @@ pub const Lexer = struct {
         var group_count: usize = 0;
         var paren_kind: [64]u8 = undefined; // 0 = normal, 1 = lookahead, 2 = lookbehind
         var paren_depth: usize = 0;
+        var total_captures: u32 = 0;
+        if (has_u_or_v) {
+            var ci: usize = 0;
+            var c_in_class = false;
+            while (ci < pattern.len) : (ci += 1) {
+                if (pattern[ci] == '\\') {
+                    ci += 1;
+                    continue;
+                }
+                if (pattern[ci] == '[') {
+                    c_in_class = true;
+                    continue;
+                }
+                if (pattern[ci] == ']' and c_in_class) {
+                    c_in_class = false;
+                    continue;
+                }
+                if (c_in_class) continue;
+                if (pattern[ci] == '(') {
+                    if (ci + 1 < pattern.len and pattern[ci + 1] == '?') {
+                        if (ci + 2 < pattern.len and pattern[ci + 2] == '<' and
+                            ci + 3 < pattern.len and pattern[ci + 3] != '=' and pattern[ci + 3] != '!')
+                        {
+                            total_captures += 1;
+                        }
+                    } else {
+                        total_captures += 1;
+                    }
+                }
+            }
+        }
         while (i < pattern.len) : (i += 1) {
             const c = pattern[i];
             if (c == '\\') {
                 i += 1;
                 if (i >= pattern.len) return false;
                 const esc = pattern[i];
+                if (has_u_or_v and esc >= '1' and esc <= '9') {
+                    var ref_num: u64 = esc - '0';
+                    while (i + 1 < pattern.len and std.ascii.isDigit(pattern[i + 1])) {
+                        i += 1;
+                        if (ref_num <= 1_000_000_000) ref_num = ref_num * 10 + (pattern[i] - '0');
+                    }
+                    if (ref_num > total_captures) return false;
+                    continue;
+                }
                 if (esc == 'k' and i + 1 < pattern.len and pattern[i + 1] == '<') {
                     const nstart = i + 2;
                     const nend = std.mem.indexOfScalarPos(u8, pattern, nstart, '>') orelse return false;

@@ -380,6 +380,8 @@ pub fn parseVarDeclCore(self: *Parser, forced_kind: ?@import("ast").VarKind, is_
         if (self.cur.kind == .eq) {
             self.advance();
             init_node = try self.parseAssign();
+        } else if (!self.opts.typescript and vkind == .using) {
+            return self.reportError(self.cur.span, "'using' declarations must be initialized");
         }
         const dspan = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start};
         try declarators.append(self.alloc, .{ .id = id, .init = init_node, .type_ann = type_ann, .span = dspan });
@@ -609,6 +611,13 @@ pub fn parseImportAttributes(self: *Parser) anyerror!ParsedImportAttributes {
             key = self.cur.raw;
         } else {
             return error.ParseError;
+        }
+        if (!self.opts.typescript) {
+            for (attributes.items) |prev| {
+                if (std.mem.eql(u8, prev.key, key)) {
+                    return self.reportError(self.cur.span, "Duplicate import attribute key");
+                }
+            }
         }
         self.advance();
         try self.expect(.colon);

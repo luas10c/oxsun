@@ -1557,6 +1557,35 @@ fn checkDuplicateExports(arena: *const ast.Arena, alloc: std.mem.Allocator, body
         const sn = arena.get(sid).*;
         if (sn != .export_decl) continue;
         switch (sn.export_decl.kind) {
+            .decl => |d| {
+                const dn = arena.get(d).*;
+                switch (dn) {
+                    .var_decl => |v| {
+                        for (v.declarators) |decl| {
+                            if (arena.get(decl.id).* == .ident) {
+                                const ident = arena.get(decl.id).ident;
+                                if (seen.contains(ident.name)) return .{ .span = ident.span, .message = "Duplicate export" };
+                                seen.put(alloc, ident.name, {}) catch return null;
+                            }
+                        }
+                    },
+                    .fn_decl => |f| {
+                        if (f.id) |id| if (arena.get(id).* == .ident) {
+                            const ident = arena.get(id).ident;
+                            if (seen.contains(ident.name)) return .{ .span = ident.span, .message = "Duplicate export" };
+                            seen.put(alloc, ident.name, {}) catch return null;
+                        };
+                    },
+                    .class_decl => |c| {
+                        if (c.id) |id| if (arena.get(id).* == .ident) {
+                            const ident = arena.get(id).ident;
+                            if (seen.contains(ident.name)) return .{ .span = ident.span, .message = "Duplicate export" };
+                            seen.put(alloc, ident.name, {}) catch return null;
+                        };
+                    },
+                    else => {},
+                }
+            },
             .named => |n| {
                 for (n.specifiers) |sp| {
                     const en = arena.get(sp.exported).*;
@@ -1589,7 +1618,6 @@ fn checkDuplicateExports(arena: *const ast.Arena, alloc: std.mem.Allocator, body
                 if (seen.contains("default")) return .{ .span = sn.export_decl.span, .message = "Duplicate export 'default'" };
                 seen.put(alloc, "default", {}) catch return null;
             },
-            else => {},
         }
     }
     return null;
