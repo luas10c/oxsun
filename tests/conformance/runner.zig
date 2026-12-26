@@ -419,6 +419,7 @@ const WorkerCtx = struct {
     args: Args,
     stats: Stats = .{},
     false_neg_samples: std.ArrayListUnmanaged([]u8) = .empty,
+    false_pos_samples: std.ArrayListUnmanaged([]u8) = .empty,
     oom_samples: std.ArrayListUnmanaged([]u8) = .empty,
     budget_samples: std.ArrayListUnmanaged([]u8) = .empty,
     transpile_fail_samples: std.ArrayListUnmanaged([]u8) = .empty,
@@ -426,6 +427,8 @@ const WorkerCtx = struct {
     fn deinitSamples(self: *WorkerCtx) void {
         for (self.false_neg_samples.items) |s| self.backing.free(s);
         self.false_neg_samples.deinit(self.backing);
+        for (self.false_pos_samples.items) |s| self.backing.free(s);
+        self.false_pos_samples.deinit(self.backing);
         for (self.oom_samples.items) |s| self.backing.free(s);
         self.oom_samples.deinit(self.backing);
         for (self.budget_samples.items) |s| self.backing.free(s);
@@ -514,7 +517,10 @@ const WorkerCtx = struct {
                     self.stats.parse_passed += 1;
                     switch (expected) {
                         .valid => self.stats.true_pos += 1,
-                        .invalid_parse => self.stats.false_pos += 1,
+                        .invalid_parse => {
+                            self.stats.false_pos += 1;
+                            self.recordSample(&self.false_pos_samples, full);
+                        },
                         .unknown => self.stats.unknown_pass += 1,
                     }
                     if (self.args.transpile) {
@@ -574,6 +580,7 @@ const SuiteReport = struct {
     stats: Stats,
     elapsed_ms: i64,
     false_neg_samples: [][]u8,
+    false_pos_samples: [][]u8,
     oom_samples: [][]u8,
     budget_samples: [][]u8,
     transpile_fail_samples: [][]u8,
@@ -645,6 +652,8 @@ fn writeReportJson(io: std.Io, alloc: std.mem.Allocator, path: []const u8, repor
         try out.appendSlice(alloc, body);
         try out.appendSlice(alloc, ",\"false_neg_samples\":");
         try writeJsonStringArray(&out, alloc, r.false_neg_samples);
+        try out.appendSlice(alloc, ",\"false_pos_samples\":");
+        try writeJsonStringArray(&out, alloc, r.false_pos_samples);
         try out.appendSlice(alloc, ",\"oom_samples\":");
         try writeJsonStringArray(&out, alloc, r.oom_samples);
         try out.appendSlice(alloc, ",\"budget_samples\":");
@@ -706,6 +715,7 @@ fn runSuite(
 
     var combined = Stats{};
     var fn_samples = std.ArrayListUnmanaged([]u8).empty;
+    var fp_samples = std.ArrayListUnmanaged([]u8).empty;
     var oom_samples = std.ArrayListUnmanaged([]u8).empty;
     var budget_samples = std.ArrayListUnmanaged([]u8).empty;
     var tp_samples = std.ArrayListUnmanaged([]u8).empty;
@@ -715,6 +725,11 @@ fn runSuite(
         for (w.false_neg_samples.items) |s| {
             if (fn_samples.items.len < MAX_SAMPLE_FAILURES) {
                 try fn_samples.append(alloc, try alloc.dupe(u8, s));
+            }
+        }
+        for (w.false_pos_samples.items) |s| {
+            if (fp_samples.items.len < MAX_SAMPLE_FAILURES) {
+                try fp_samples.append(alloc, try alloc.dupe(u8, s));
             }
         }
         for (w.oom_samples.items) |s| {
@@ -757,6 +772,7 @@ fn runSuite(
         .stats = combined,
         .elapsed_ms = elapsed_ms,
         .false_neg_samples = try fn_samples.toOwnedSlice(alloc),
+        .false_pos_samples = try fp_samples.toOwnedSlice(alloc),
         .oom_samples = try oom_samples.toOwnedSlice(alloc),
         .budget_samples = try budget_samples.toOwnedSlice(alloc),
         .transpile_fail_samples = try tp_samples.toOwnedSlice(alloc),
@@ -784,6 +800,8 @@ pub fn main(init: std.process.Init) !void {
         for (reports.items) |r| {
             for (r.false_neg_samples) |s| alloc.free(s);
             alloc.free(r.false_neg_samples);
+            for (r.false_pos_samples) |s| alloc.free(s);
+            alloc.free(r.false_pos_samples);
             for (r.oom_samples) |s| alloc.free(s);
             alloc.free(r.oom_samples);
             for (r.budget_samples) |s| alloc.free(s);

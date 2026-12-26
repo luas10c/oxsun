@@ -187,7 +187,9 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
         return try self.arena.push(.{ .unary_expr = .{ .op = .delete, .prefix = true, .argument = arg, .span = sp } });
     }
     const expr = try self.parsePostfix();
-    if (self.cur.kind == .plus2 or self.cur.kind == .minus2) {
+    if ((self.cur.kind == .plus2 or self.cur.kind == .minus2) and
+        !@import("lexer").token.hasNewlineBetween(self.lx.src, expr_span(self.arena, expr).end, self.cur.span.start))
+    {
         if (!isValidAssignTarget(self.arena, expr, false, self.opts.typescript)) {
             return self.reportError(expr_span(self.arena, expr), "Invalid left-hand side expression in postfix operation");
         }
