@@ -61,6 +61,7 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     if (checkSuperUsage(arena, alloc, program_id)) |err| return err;
     if (checkPrivateRefs(arena, alloc, program_id)) |err| return err;
     if (checkNewTarget(arena, program_id, false)) |err| return err;
+    if (checkUntaggedTemplates(arena, alloc)) |err| return err;
     return null;
 }
 
@@ -1460,8 +1461,77 @@ fn checkSingleStmtDecl(arena: *const ast.Arena, sid: NodeId, is_strict: bool, al
     };
 }
 
+fn hasInvalidTemplateEscape(raw: []const u8) bool {
+    var i: usize = 0;
+    while (i < raw.len) : (i += 1) {
+        if (raw[i] != '\\') continue;
+        i += 1;
+        if (i >= raw.len) return true;
+        const c = raw[i];
+        switch (c) {
+            'x' => {
+                if (i + 2 >= raw.len or !std.ascii.isHex(raw[i + 1]) or !std.ascii.isHex(raw[i + 2])) return true;
+                i += 2;
+            },
+            'u' => {
+                if (i + 1 < raw.len and raw[i + 1] == '{') {
+                    var j = i + 2;
+                    var val: u64 = 0;
+                    var digits: usize = 0;
+                    while (j < raw.len and raw[j] != '}') : (j += 1) {
+                        const h = std.fmt.charToDigit(raw[j], 16) catch return true;
+                        if (val <= 0x10FFFF) val = val * 16 + h;
+                        digits += 1;
+                    }
+                    if (digits == 0 or j >= raw.len or raw[j] != '}' or val > 0x10FFFF) return true;
+                    i = j;
+                } else {
+                    if (i + 4 >= raw.len) return true;
+                    for (raw[i + 1 .. i + 5]) |h| {
+                        if (!std.ascii.isHex(h)) return true;
+                    }
+                    i += 4;
+                }
+            },
+            '0' => {
+                if (i + 1 < raw.len and std.ascii.isDigit(raw[i + 1])) return true;
+            },
+            '1'...'9' => return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+fn checkUntaggedTemplates(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
+    var tagged_quasis = std.AutoHashMapUnmanaged(u32, void).empty;
+    defer tagged_quasis.deinit(alloc);
+    for (arena.nodes.items) |n| {
+        if (n == .tagged_template) {
+            tagged_quasis.put(alloc, n.tagged_template.quasi, {}) catch return null;
+        }
+    }
+    for (arena.nodes.items, 0..) |n, idx| {
+        if (n != .template_lit) continue;
+        if (tagged_quasis.contains(@intCast(idx))) continue;
+        for (n.template_lit.quasis) |q| {
+            const inner = if (q.raw.len > 0 and (q.raw[0] == '`' or q.raw[0] == '}')) q.raw[1..] else q.raw;
+            const trimmed = if (inner.len > 0 and inner[inner.len - 1] == '`') inner[0 .. inner.len - 1] else if (inner.len >= 2 and inner[inner.len - 2] == '$' and inner[inner.len - 1] == '{') inner[0 .. inner.len - 2] else inner;
+            if (hasInvalidTemplateEscape(trimmed)) {
+                return .{ .span = q.span, .message = "Invalid escape sequence in template literal" };
+            }
+        }
+    }
+    return null;
+}
+
 fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
     switch (arena.get(id).*) {
+        .num_lit => |nl| {
+            if (nl.raw.len >= 2 and nl.raw[0] == '0' and std.ascii.isDigit(nl.raw[1])) {
+                return .{ .span = nl.span, .message = "Octal literals are not allowed in strict mode" };
+            }
+        },
         .ident => |ident| {
             var buf: [32]u8 = undefined;
             const name = token_mod.decodeEscapedIdent(ident.name, &buf) orelse ident.name;

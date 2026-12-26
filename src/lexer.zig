@@ -408,32 +408,87 @@ pub const Lexer = struct {
         };
     }
 
+    fn hasBadSeparators(s: []const u8, is_hex: bool) bool {
+        if (s.len == 0) return false;
+        if (s[0] == '_' or s[s.len - 1] == '_') return true;
+        var prev: u8 = 0;
+        for (s) |c| {
+            if (c == '_' and prev == '_') return true;
+            if ((c == '.' or c == 'n' or (!is_hex and (c == 'e' or c == 'E'))) and prev == '_') return true;
+            if (c == '_' and (prev == '.' or prev == '+' or prev == '-' or (!is_hex and (prev == 'e' or prev == 'E')))) return true;
+            prev = c;
+        }
+        return false;
+    }
+
     fn readNumber(self: *Lexer) Token {
         const start = self.pos;
         const sl = self.line;
         const sc = self.col();
+        var invalid = false;
+        var has_dot_or_exp = false;
+        var is_radix = false;
         if (self.cur() == '0' and (self.peek1() == 'x' or self.peek1() == 'X')) {
+            is_radix = true;
             self.pos += 2;
+            const dstart = self.pos;
             while (self.pos < self.src.len and (std.ascii.isHex(self.src[self.pos]) or self.src[self.pos] == '_')) self.pos += 1;
+            if (self.pos == dstart or hasBadSeparators(self.src[dstart..self.pos], true)) invalid = true;
         } else if (self.cur() == '0' and (self.peek1() == 'b' or self.peek1() == 'B')) {
+            is_radix = true;
             self.pos += 2;
+            const dstart = self.pos;
             while (self.pos < self.src.len and (self.src[self.pos] == '0' or self.src[self.pos] == '1' or self.src[self.pos] == '_')) self.pos += 1;
+            if (self.pos == dstart or hasBadSeparators(self.src[dstart..self.pos], false)) invalid = true;
         } else if (self.cur() == '0' and (self.peek1() == 'o' or self.peek1() == 'O')) {
+            is_radix = true;
             self.pos += 2;
+            const dstart = self.pos;
             while (self.pos < self.src.len and ((self.src[self.pos] >= '0' and self.src[self.pos] <= '7') or self.src[self.pos] == '_')) self.pos += 1;
+            if (self.pos == dstart or hasBadSeparators(self.src[dstart..self.pos], false)) invalid = true;
         } else {
+            const int_start = self.pos;
             while (self.pos < self.src.len and (std.ascii.isDigit(self.src[self.pos]) or self.src[self.pos] == '_')) self.pos += 1;
+            const int_part = self.src[int_start..self.pos];
+            if (hasBadSeparators(int_part, false)) invalid = true;
+            if (int_part.len >= 2 and int_part[0] == '0' and std.mem.indexOfScalar(u8, int_part, '_') != null) {
+                invalid = true;
+            }
             if (self.pos < self.src.len and self.src[self.pos] == '.') {
+                has_dot_or_exp = true;
                 self.pos += 1;
+                const frac_start = self.pos;
                 while (self.pos < self.src.len and (std.ascii.isDigit(self.src[self.pos]) or self.src[self.pos] == '_')) self.pos += 1;
+                if (self.pos > frac_start and hasBadSeparators(self.src[frac_start..self.pos], false)) invalid = true;
             }
             if (self.pos < self.src.len and (self.src[self.pos] == 'e' or self.src[self.pos] == 'E')) {
+                has_dot_or_exp = true;
                 self.pos += 1;
                 if (self.pos < self.src.len and (self.src[self.pos] == '+' or self.src[self.pos] == '-')) self.pos += 1;
+                const exp_start = self.pos;
                 while (self.pos < self.src.len and (std.ascii.isDigit(self.src[self.pos]) or self.src[self.pos] == '_')) self.pos += 1;
+                if (self.pos == exp_start or hasBadSeparators(self.src[exp_start..self.pos], false)) invalid = true;
             }
         }
-        if (self.pos < self.src.len and self.src[self.pos] == 'n') self.pos += 1;
+        if (self.pos < self.src.len and self.src[self.pos] == 'n') {
+            if (has_dot_or_exp) invalid = true;
+            if (!is_radix and self.pos - start >= 2 and self.src[start] == '0') invalid = true;
+            if (self.pos > start and self.src[self.pos - 1] == '_') invalid = true;
+            self.pos += 1;
+        }
+        if (self.pos < self.src.len) {
+            const next_ch = self.src[self.pos];
+            if (std.ascii.isDigit(next_ch) or std.ascii.isAlphabetic(next_ch) or next_ch == '$' or next_ch == '_') {
+                invalid = true;
+            }
+        }
+        if (invalid) {
+            return .{
+                .kind = .invalid,
+                .span = self.spanFrom(start, sl, sc),
+                .raw = self.src[start..self.pos],
+            };
+        }
         return .{
             .kind = .number,
             .span = self.spanFrom(start, sl, sc),
