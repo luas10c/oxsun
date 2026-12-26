@@ -661,8 +661,14 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
                 _ = try self.parseTsType();
             }
             if (self.cur.kind == .eq) {
+                if (!self.opts.typescript) {
+                    return self.reportError(self.cur.span, "Rest parameter may not have a default initializer");
+                }
                 self.advance();
                 _ = try self.parseAssign();
+            }
+            if (self.cur.kind == .comma and !self.opts.typescript) {
+                return self.reportError(self.cur.span, "Rest parameter must be last formal parameter");
             }
             if (!self.eat(.comma)) break;
             continue;

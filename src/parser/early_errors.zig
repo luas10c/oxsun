@@ -10,6 +10,7 @@ const DeclKind = enum {
     fn_decl,
     fn_special, // generator or async function
     var_decl,
+    param,
 };
 
 const Scope = struct {
@@ -67,12 +68,14 @@ fn checkStrictNonSimpleParams(arena: *const ast.Arena, alloc: std.mem.Allocator)
                 if (non_simple or f.is_async or f.is_generator) {
                     if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
                 }
+                if (checkFunctionBody(arena, alloc, f.params, f.body)) |err| return err;
             },
             .arrow_fn => |f| {
                 if (bodyHasUseStrict(arena, f.body) and hasNonSimpleParams(arena, f.params, f.param_defaults)) {
                     return .{ .span = f.span, .message = "Illegal 'use strict' directive in function with non-simple parameter list" };
                 }
                 if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
+                if (checkFunctionBody(arena, alloc, f.params, f.body)) |err| return err;
             },
             else => {},
         }
@@ -282,14 +285,14 @@ fn checkStmt(
             _ = scopes.pop();
         },
         .fn_decl => |f| {
-            return checkFunctionBody(arena, alloc, f.body);
+            return checkFunctionBody(arena, alloc, f.params, f.body);
         },
         else => {},
     }
     return null;
 }
 
-fn checkFunctionBody(arena: *const ast.Arena, alloc: std.mem.Allocator, body_id: NodeId) ?Error {
+fn checkFunctionBody(arena: *const ast.Arena, alloc: std.mem.Allocator, params: []const NodeId, body_id: NodeId) ?Error {
     const body = arena.get(body_id).*;
     if (body != .block) return null;
     var fn_scope = Scope{ .is_fn_or_program = true };
@@ -297,6 +300,9 @@ fn checkFunctionBody(arena: *const ast.Arena, alloc: std.mem.Allocator, body_id:
     var scopes = std.ArrayListUnmanaged(*Scope).empty;
     defer scopes.deinit(alloc);
     scopes.append(alloc, &fn_scope) catch return null;
+    for (params) |pid| {
+        if (checkPatBinding(arena, alloc, pid, .param, &fn_scope, &scopes)) |_| {}
+    }
     return checkStmtList(arena, alloc, body.block.body, &scopes);
 }
 
@@ -312,6 +318,10 @@ fn checkPatBinding(
         .ident => |id| {
             if (kind == .var_decl) {
                 return declareVar(alloc, scopes, id.name, id.span);
+            }
+            if (kind == .param) {
+                cur.lexical.put(alloc, id.name, .param) catch return null;
+                return null;
             }
             return declareLexical(alloc, cur, id.name, kind, id.span);
         },
@@ -352,6 +362,8 @@ fn declareLexical(
     if (scope.lexical.get(name)) |prev| {
         // Two plain function declarations may coexist in non-strict script mode.
         if (prev == .fn_decl and kind == .fn_decl) return null;
+        // Function declaration may shadow a parameter in non-strict mode.
+        if (prev == .param and kind == .fn_decl) return null;
         return .{ .span = span, .message = "Identifier has already been declared" };
     }
     if (scope.vars.contains(name)) {
@@ -374,7 +386,7 @@ fn declareVar(
         idx -= 1;
         const s = scopes.items[idx];
         if (s.lexical.get(name)) |prev| {
-            if (prev != .fn_decl or !s.is_fn_or_program) {
+            if (prev != .param and (prev != .fn_decl or !s.is_fn_or_program)) {
                 return .{ .span = span, .message = "Identifier has already been declared" };
             }
         }
