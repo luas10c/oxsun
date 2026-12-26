@@ -397,6 +397,14 @@ fn checkFieldInitNoArgumentsOrSuperCall(arena: *const ast.Arena, id: NodeId) ?Er
                 if (checkFieldInitNoArgumentsOrSuperCall(arena, eid)) |err| return err;
             }
         },
+        .new_expr => |n| {
+            if (checkFieldInitNoArgumentsOrSuperCall(arena, n.callee)) |err| return err;
+            for (n.args) |arg| {
+                if (checkFieldInitNoArgumentsOrSuperCall(arena, arg.expr)) |err| return err;
+            }
+        },
+        .await_expr => |a| return checkFieldInitNoArgumentsOrSuperCall(arena, a.argument),
+        .yield_expr => |y| if (y.argument) |a| return checkFieldInitNoArgumentsOrSuperCall(arena, a),
         .spread_elem => |s| return checkFieldInitNoArgumentsOrSuperCall(arena, s.argument),
         .seq_expr => |s| {
             for (s.exprs) |eid| {
@@ -911,7 +919,12 @@ fn checkStrictExpr(arena: *const ast.Arena, id: NodeId) ?Error {
             if (checkStrictExpr(arena, b.left)) |err| return err;
             return checkStrictExpr(arena, b.right);
         },
-        .unary_expr => |u| return checkStrictExpr(arena, u.argument),
+        .unary_expr => |u| {
+            if (u.op == .delete and arena.get(u.argument).* == .ident) {
+                return .{ .span = u.span, .message = "Delete of an unqualified identifier in strict mode" };
+            }
+            return checkStrictExpr(arena, u.argument);
+        },
         .cond_expr => |c| {
             if (checkStrictExpr(arena, c.cond)) |err| return err;
             if (checkStrictExpr(arena, c.consequent)) |err| return err;

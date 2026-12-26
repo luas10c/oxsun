@@ -63,6 +63,16 @@ pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
     return left;
 }
 
+fn isPrivateMemberRef(arena: *const @import("ast").Arena, id: @import("ast").NodeId) bool {
+    return switch (arena.get(id).*) {
+        .member_expr => |m| !m.computed and blk: {
+            const p = arena.get(m.prop).*;
+            break :blk p == .ident and p.ident.name.len > 0 and p.ident.name[0] == '#';
+        },
+        else => false,
+    };
+}
+
 pub fn isValidAssignTarget(arena: *const @import("ast").Arena, id: @import("ast").NodeId, is_simple_eq: bool, is_ts: bool) bool {
     return switch (arena.get(id).*) {
         .ident => |ident| !std.mem.eql(u8, ident.name, "this") and (is_ts or !@import("lexer").token.isEscapedReservedWord(ident.name)),
@@ -239,6 +249,9 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
         self.advance();
         const arg = try self.parseUnary();
         const sp = expr_span(self.arena, arg);
+        if (!self.opts.typescript and isPrivateMemberRef(self.arena, arg)) {
+            return self.reportError(sp, "Private fields can not be deleted");
+        }
         return try self.arena.push(.{ .unary_expr = .{ .op = .delete, .prefix = true, .argument = arg, .span = sp } });
     }
     const expr = try self.parsePostfix();
