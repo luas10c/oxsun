@@ -63,6 +63,7 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     if (checkNewTarget(arena, program_id, false)) |err| return err;
     if (checkUntaggedTemplates(arena, alloc)) |err| return err;
     if (checkStringEscapes(arena)) |err| return err;
+    if (checkNestedModuleDecls(arena, program_id, true)) |err| return err;
     return null;
 }
 
@@ -1498,6 +1499,47 @@ fn hasInvalidStringEscape(raw: []const u8) bool {
         }
     }
     return false;
+}
+
+fn checkNestedModuleDecls(arena: *const ast.Arena, id: NodeId, is_top_level: bool) ?Error {
+    switch (arena.get(id).*) {
+        .program => |p| for (p.body) |sid| if (checkNestedModuleDecls(arena, sid, true)) |err| return err,
+        .import_decl => |im| if (!is_top_level) return .{ .span = im.span, .message = "import declaration may only appear at top level of a module" },
+        .export_decl => |ex| if (!is_top_level) return .{ .span = ex.span, .message = "export declaration may only appear at top level of a module" },
+        .block => |b| for (b.body) |sid| if (checkNestedModuleDecls(arena, sid, false)) |err| return err,
+        .if_stmt => |s| {
+            if (checkNestedModuleDecls(arena, s.consequent, false)) |err| return err;
+            if (s.alternate) |a| return checkNestedModuleDecls(arena, a, false);
+        },
+        .while_stmt => |s| return checkNestedModuleDecls(arena, s.body, false),
+        .for_stmt => |s| return checkNestedModuleDecls(arena, s.body, false),
+        .try_stmt => |t| {
+            if (checkNestedModuleDecls(arena, t.block, false)) |err| return err;
+            if (t.handler) |h| if (checkNestedModuleDecls(arena, h.body, false)) |err| return err;
+            if (t.finalizer) |f| return checkNestedModuleDecls(arena, f, false);
+        },
+        .labeled_stmt => |l| return checkNestedModuleDecls(arena, l.body, false),
+        .switch_stmt => |sw| for (sw.cases) |c| for (c.body) |sid| if (checkNestedModuleDecls(arena, sid, false)) |err| return err,
+        .fn_decl => |f| return checkNestedModuleDecls(arena, f.body, false),
+        .fn_expr => |f| return checkNestedModuleDecls(arena, f.body, false),
+        .arrow_fn => |a| return checkNestedModuleDecls(arena, a.body, false),
+        .class_decl => |c| for (c.body) |m| if (m.value) |v| if (checkNestedModuleDecls(arena, v, false)) |err| return err,
+        .class_expr => |c| for (c.body) |m| if (m.value) |v| if (checkNestedModuleDecls(arena, v, false)) |err| return err,
+        .expr_stmt => |e| return checkNestedModuleDecls(arena, e.expr, false),
+        .var_decl => |v| for (v.declarators) |d| if (d.init) |i| if (checkNestedModuleDecls(arena, i, false)) |err| return err,
+        .return_stmt => |r| if (r.argument) |a| return checkNestedModuleDecls(arena, a, false),
+        .object_expr => |o| for (o.props) |p| switch (p) {
+            .method => |m| if (checkNestedModuleDecls(arena, m.value, false)) |err| return err,
+            .kv => |kv| if (checkNestedModuleDecls(arena, kv.value, false)) |err| return err,
+            else => {},
+        },
+        .call_expr => |c| {
+            if (checkNestedModuleDecls(arena, c.callee, false)) |err| return err;
+            for (c.args) |arg| if (checkNestedModuleDecls(arena, arg.expr, false)) |err| return err;
+        },
+        else => {},
+    }
+    return null;
 }
 
 fn checkStringEscapes(arena: *const ast.Arena) ?Error {
