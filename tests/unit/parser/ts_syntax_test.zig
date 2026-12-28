@@ -615,3 +615,30 @@ test "less-than is not paired with a greater-than outside its own brackets or st
     try testing.expect(std.mem.indexOf(u8, out, "if (c > d)") != null or std.mem.indexOf(u8, out, "if (c > (d))") != null);
     try testing.expect(std.mem.indexOf(u8, out, "k(1)") != null);
 }
+
+test "as type assertion without semicolon stops before this, super, and literal statements" {
+    const alloc = testing.allocator;
+    const out = try renderTs(
+        \\class C {
+        \\  _current: { resolve: unknown } | null = null
+        \\  run() {
+        \\    const resolve = this._current!.resolve as (v: unknown) => void
+        \\    this._current = null
+        \\    const a = this._current as string
+        \\    true && resolve(a)
+        \\    const b = this._current as number
+        \\    false || resolve(b)
+        \\    const c = this._current as boolean
+        \\    null
+        \\    return c
+        \\  }
+        \\}
+    , alloc);
+    defer alloc.free(out);
+
+    try testing.expect(std.mem.indexOf(u8, out, "const resolve = this._current.resolve;\n    this._current = null;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const resolve = this._current.resolve = null") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "const a = this._current;\n    true && resolve(a);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const b = this._current;\n    false || resolve(b);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "const c = this._current;\n    null;") != null);
+}

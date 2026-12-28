@@ -4,7 +4,7 @@ const lexer_mod = @import("lexer");
 
 pub fn isStatementStartKind(k: lexer_mod.TokenKind) bool {
     return switch (k) {
-        .kw_var, .kw_let, .kw_const, .kw_function, .kw_class, .kw_interface, .kw_type, .kw_enum, .kw_namespace, .kw_module, .kw_import, .kw_export, .kw_declare, .kw_abstract, .kw_async, .kw_await, .kw_yield, .kw_return, .kw_if, .kw_for, .kw_while, .kw_do, .kw_switch, .kw_try, .kw_throw, .kw_break, .kw_continue, .kw_typeof, .kw_void, .kw_delete, .kw_new, .kw_debugger, .kw_with => true,
+        .kw_var, .kw_let, .kw_const, .kw_function, .kw_class, .kw_interface, .kw_type, .kw_enum, .kw_namespace, .kw_module, .kw_import, .kw_export, .kw_declare, .kw_abstract, .kw_async, .kw_await, .kw_yield, .kw_return, .kw_if, .kw_for, .kw_while, .kw_do, .kw_switch, .kw_try, .kw_throw, .kw_break, .kw_continue, .kw_typeof, .kw_void, .kw_delete, .kw_new, .kw_debugger, .kw_with, .kw_this, .kw_super, .kw_true, .kw_false, .kw_null, .kw_using => true,
         else => false,
     };
 }
