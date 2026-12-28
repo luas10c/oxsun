@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto'
 import type { JestTransformOptions } from './types.js'
+import { TRANSFORMER_VERSION, TRANSFORM_VERSION } from './version.js'
 
-export const TRANSFORMER_VERSION = '0.10.0'
+export { TRANSFORMER_VERSION, TRANSFORM_VERSION }
 
 export function stableHash(value: unknown): string {
   return createHash('sha1').update(JSON.stringify(value) ?? '').digest('hex')
 }
 
 export function buildCachePrefix(options: unknown): string {
-  return `@oxsun/jest:${TRANSFORMER_VERSION}:${stableHash(options)}\0`
+  return `@oxsun/jest:${TRANSFORMER_VERSION}:@oxsun/transform:${TRANSFORM_VERSION}:${stableHash(options)}\0`
 }
 
 export function computeCacheKey(
