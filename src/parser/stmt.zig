@@ -624,11 +624,14 @@ pub fn expressionToBindingPattern(self: *Parser, node_id: @import("ast").NodeId)
                 .spread => |value| rest = value,
                 .method => return error.ParseError,
             };
-            break :blk try self.arena.pushObjectPat(.{
+            const pat_id = try self.arena.pushObjectPat(.{
                 .props = try props.toOwnedSlice(self.alloc),
                 .rest = rest,
                 .span = object.span,
             });
+            // Overwrite the dead object_expr so early_errors won't treat it as an object literal.
+            self.arena.getMut(node_id).* = self.arena.get(pat_id).*;
+            break :blk pat_id;
         },
         .array_expr => |array| blk: {
             var elements = std.ArrayListUnmanaged(?@import("ast").NodeId).empty;

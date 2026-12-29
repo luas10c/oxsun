@@ -988,3 +988,16 @@ test "deeply nested conditional arrow return type does not hit step budget" {
     defer result.deinit(testing.allocator);
     try testing.expectEqual(0, result.diagnostics.len);
 }
+
+test "duplicate __proto__ is allowed in destructuring and arrow params" {
+    for ([_][]const u8{
+        "({ __proto__: x, __proto__: y }) => {};",
+        "[{ __proto__: a, __proto__: b }] = c;",
+        "({ x: { __proto__: a, __proto__: b } } = c);",
+    }) |src| {
+        var result = try compile("a.js", src);
+        defer result.deinit(testing.allocator);
+        try testing.expectEqual(0, result.diagnostics.len);
+    }
+    try expectError("a.js", "const o = { __proto__: a, __proto__: b };", "Duplicate __proto__ fields are not allowed in object literals");
+}

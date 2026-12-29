@@ -638,10 +638,39 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator, is_module: bo
     return null;
 }
 
+fn containsAsPattern(arena: *const ast.Arena, root: NodeId, target: NodeId) bool {
+    if (root == target) return true;
+    return switch (arena.get(root).*) {
+        .array_expr => |a| blk: {
+            for (a.elements) |el| {
+                if (el) |x| if (containsAsPattern(arena, x, target)) break :blk true;
+            }
+            break :blk false;
+        },
+        .object_expr => |o| blk: {
+            for (o.props) |p| switch (p) {
+                .kv => |kv| if (containsAsPattern(arena, kv.value, target)) break :blk true,
+                .spread => |s| if (containsAsPattern(arena, s, target)) break :blk true,
+                else => {},
+            };
+            break :blk false;
+        },
+        .spread_elem => |s| containsAsPattern(arena, s.argument, target),
+        .assign_expr => |a| a.op == .eq and containsAsPattern(arena, a.left, target),
+        else => false,
+    };
+}
+
 /// Scans every node, so only call it once a duplicate `__proto__` has been found.
 fn isAssignTarget(arena: *const ast.Arena, id: NodeId) bool {
     for (arena.nodes.items) |n| {
-        if (n == .assign_expr and n.assign_expr.op == .eq and n.assign_expr.left == id) return true;
+        switch (n) {
+            .assign_expr => |a| if (a.op == .eq and containsAsPattern(arena, a.left, id)) return true,
+            .for_stmt => |f| if (f.kind != .plain) {
+                if (f.init) |init_id| if (containsAsPattern(arena, init_id, id)) return true;
+            },
+            else => {},
+        }
     }
     return false;
 }
