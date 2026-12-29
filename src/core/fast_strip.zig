@@ -63,6 +63,124 @@ fn skipGenericArgs(lx: *Lexer) bool {
     return true;
 }
 
+/// Spots TypeScript that the single-pass copy would get wrong, so the caller falls back to the
+/// full parser. A false positive only costs speed; a miss emits broken code.
+const Guard = struct {
+    prev2: TokenKind = .eof,
+    last: TokenKind = .eof,
+    /// Depths of the latest `=` in a declaration, to find the next declarator of the same list.
+    var_init: ?struct { paren: u32, brace: u32 } = null,
+
+    const State = struct {
+        prev: TokenKind,
+        paren_depth: u32,
+        brace_depth: u32,
+        in_class_body: bool,
+        in_var_decl: bool,
+        in_fn_header: bool,
+        fn_header_paren_depth: u32,
+        fn_header_brace_depth: u32,
+        ternary_depth: u32,
+    };
+
+    inline fn mustFallBack(self: *Guard, lx: *const Lexer, tok: Token, st: State) bool {
+        // `prev` lags behind on the paths that drop a token, which keeps the older one here.
+        defer {
+            self.prev2 = st.prev;
+            self.last = tok.kind;
+        }
+        switch (tok.kind) {
+            // Non-null assertion: `a!`.
+            .bang => return !isPrefixBang(lx.src, tok.span.start, st.prev, self.prev2),
+            .eq => if (st.in_var_decl) {
+                self.var_init = .{ .paren = st.paren_depth, .brace = st.brace_depth };
+            },
+            .semicolon => self.var_init = null,
+            // A later declarator with a type: `let a = 1, b: T`.
+            .comma => if (self.var_init) |v| {
+                if (v.paren == st.paren_depth and v.brace == st.brace_depth) return startsTypedDeclarator(lx.*);
+            },
+            // Optional method: `m?()` or `m?<T>()`.
+            .question => if (st.in_class_body) {
+                var probe = lx.*;
+                const next = probe.peek().kind;
+                return next == .lparen or next == .lt;
+            },
+            .colon => {
+                // Annotated destructuring: `let [a]: T`.
+                if (st.in_var_decl and (st.prev == .rbracket or st.prev == .rbrace)) return true;
+                // A typed arrow parameter inside a ternary looks like the ternary's own `:`.
+                if (st.ternary_depth > 0 and st.in_fn_header and
+                    st.paren_depth == st.fn_header_paren_depth + 1 and st.brace_depth == st.fn_header_brace_depth)
+                {
+                    return st.prev == .rbrace or st.prev == .rbracket or
+                        self.prev2 == .lparen or self.prev2 == .comma or self.prev2 == .dotdotdot;
+                }
+            },
+            // A return type inside a ternary: `c ? (a): T => a : b`.
+            .rparen => if (st.ternary_depth > 0) return startsReturnType(lx.*),
+            // Member modifiers in a parameter list declare properties: `constructor(private a)`.
+            .kw_readonly, .kw_override, .ident => if (st.in_class_body and (st.prev == .lparen or st.prev == .comma)) {
+                if (tok.kind != .ident or isMemberModifier(tok.raw)) {
+                    var probe = lx.*;
+                    const next = probe.peek().kind;
+                    return next != .comma and next != .rparen and next != .colon;
+                }
+            },
+            else => {},
+        }
+        return false;
+    }
+
+    fn isPrefixBang(src: []const u8, start: u32, prev: TokenKind, prev2: TokenKind) bool {
+        var i: usize = start;
+        while (i > 0 and (src[i - 1] == ' ' or src[i - 1] == '\t')) i -= 1;
+        if (i == 0 or src[i - 1] == '\n' or src[i - 1] == '\r') return true;
+        // A keyword after a dot is a property name, so the `!` follows a value.
+        if (prev2 == .dot or prev2 == .question_dot) return false;
+        return switch (prev) {
+            .eof, .semicolon, .lparen, .lbracket, .lbrace, .comma, .eq, .colon, .question, .amp2, .pipe2, .question2, .arrow, .bang, .amp, .pipe, .caret, .tilde, .plus, .minus, .star, .star2, .slash, .percent, .lt, .lt_eq, .gt, .gt_eq, .eq2, .eq3, .bang_eq, .bang_eq2, .plus_eq, .amp2_eq, .pipe2_eq, .question2_eq, .dotdotdot, .kw_return, .kw_throw, .kw_typeof, .kw_case, .kw_else, .kw_do, .kw_void, .kw_delete, .kw_in, .kw_yield, .kw_await => true,
+            else => false,
+        };
+    }
+
+    fn startsTypedDeclarator(lx_in: Lexer) bool {
+        var lx = lx_in;
+        switch (lx.next().kind) {
+            .lbracket => if (!skipBalanced(&lx, .lbracket, .rbracket)) return true,
+            .lbrace => if (!skipBalanced(&lx, .lbrace, .rbrace)) return true,
+            else => {},
+        }
+        const next = lx.peek().kind;
+        return next == .colon or next == .bang;
+    }
+
+    /// `lx` is right after a `)`. True when a `:` follows and then, at the same level, a `=>`.
+    fn startsReturnType(lx_in: Lexer) bool {
+        var lx = lx_in;
+        if (lx.next().kind != .colon) return false;
+        var depth: u32 = 0;
+        var saw_extends = false;
+        while (true) {
+            switch (lx.next().kind) {
+                .eof, .invalid => return false,
+                .lparen, .lbracket, .lbrace, .lt => depth += 1,
+                .rparen, .rbracket, .rbrace, .gt => {
+                    if (depth == 0) return false;
+                    depth -= 1;
+                },
+                .gt2 => depth -|= 2,
+                .gt3 => depth -|= 3,
+                .arrow => if (depth == 0) return true,
+                .kw_extends => saw_extends = true,
+                .comma, .semicolon, .eq => if (depth == 0) return false,
+                .question, .colon => if (depth == 0 and !saw_extends) return false,
+                else => {},
+            }
+        }
+    }
+};
+
 /// Answers "does the paren group opened here end in `=>`?" for the main scan.
 /// One lookahead from an outer `(` records the answer for every `(` nested in it,
 /// so nested calls and callbacks are not scanned again at each level.
@@ -311,6 +429,7 @@ pub fn tryFastTsStrip(src: []const u8, alloc: std.mem.Allocator) !?[]u8 {
     var ternary_depth: u32 = 0;
     var arrow_parens = ArrowParens{ .alloc = alloc };
     defer arrow_parens.deinit();
+    var guard = Guard{};
 
     while (true) {
         const tok = lx.next();
@@ -325,6 +444,18 @@ pub fn tryFastTsStrip(src: []const u8, alloc: std.mem.Allocator) !?[]u8 {
             },
             else => {},
         }
+
+        if (guard.mustFallBack(&lx, tok, .{
+            .prev = prev_kind,
+            .paren_depth = paren_depth,
+            .brace_depth = brace_depth,
+            .in_class_body = class_depth > 0 and in_class_brace[class_depth - 1] == brace_depth,
+            .in_var_decl = in_var_decl,
+            .in_fn_header = in_fn_header_paren,
+            .fn_header_paren_depth = fn_header_paren_depth,
+            .fn_header_brace_depth = fn_header_brace_depth,
+            .ternary_depth = ternary_depth,
+        })) return null;
 
         if (k == .kw_export) {
             const pk = lx.peek().kind;
@@ -496,6 +627,8 @@ pub fn tryFastTsStrip(src: []const u8, alloc: std.mem.Allocator) !?[]u8 {
                     copy_start = currentOffset(&lx);
                     continue;
                 }
+                // Instantiation expression, tagged template, `?.()`: the parser can tell.
+                return null;
             }
         }
 
@@ -897,6 +1030,7 @@ fn emitTsxRange(st: *JsxState, src: []const u8, out: *std.ArrayListUnmanaged(u8)
     var ternary_depth: u32 = 0;
     var arrow_parens = ArrowParens{ .alloc = st.alloc };
     defer arrow_parens.deinit();
+    var guard = Guard{};
 
     while (true) {
         const tok = lx.next();
@@ -924,6 +1058,18 @@ fn emitTsxRange(st: *JsxState, src: []const u8, out: *std.ArrayListUnmanaged(u8)
             prev_kind = .rparen;
             continue;
         }
+
+        if (st.is_ts and guard.mustFallBack(&lx, tok, .{
+            .prev = prev_kind,
+            .paren_depth = paren_depth,
+            .brace_depth = brace_depth,
+            .in_class_body = class_depth > 0 and in_class_brace[class_depth - 1] == brace_depth,
+            .in_var_decl = in_var_decl,
+            .in_fn_header = in_fn_header_paren,
+            .fn_header_paren_depth = fn_header_paren_depth,
+            .fn_header_brace_depth = fn_header_brace_depth,
+            .ternary_depth = ternary_depth,
+        })) return false;
 
         if (st.is_ts and k == .kw_export) {
             const pk = lx.peek().kind;
@@ -1093,6 +1239,8 @@ fn emitTsxRange(st: *JsxState, src: []const u8, out: *std.ArrayListUnmanaged(u8)
                     copy_start = currentOffset(&lx);
                     continue;
                 }
+                // Instantiation expression, tagged template, `?.()`: the parser can tell.
+                return false;
             }
         }
 

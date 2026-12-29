@@ -364,3 +364,51 @@ test "catch clause type annotations are stripped in fast path" {
         try testing.expectEqualStrings(c.expected, out);
     }
 }
+
+test "constructs the single pass cannot rewrite fall back to the parser" {
+    const cases = [_][]const u8{
+        "class A { constructor(private x: number) {} }",
+        "class A { constructor(a: string, readonly b = 1) {} }",
+        "t<{ a: 1 }>`x`;",
+        "const g = f<string>;",
+        "f<number>?.(3);",
+        "const [a, b]: [number, string] = c;",
+        "let x = 1, y: number = 2;",
+        "const y = c ? (v): number => v : null;",
+        "const y = c ? (v: number) => v : null;",
+        "o!.a!.b![0]!();",
+        "class A { m?<T>(x: T) { return x } }",
+    };
+    for (cases) |src| {
+        for ([_]?[]u8{
+            try fast_strip.tryFastTsStrip(src, testing.allocator),
+            try fast_strip.tryFastTsxStrip(src, true, "react", testing.allocator),
+        }) |out| {
+            if (out) |o| {
+                defer testing.allocator.free(o);
+                std.debug.print("expected a fallback for: {s}\ngot: {s}\n", .{ src, o });
+                return error.UnexpectedFastPath;
+            }
+        }
+    }
+}
+
+test "look-alikes of those constructs stay on the fast path" {
+    const cases = [_][]const u8{
+        "if (!a && !(b)) c = !!d;",
+        "if (a != b || a !== c) return !a;",
+        "const a = c ? f(x) : y;",
+        "const a = c ? (x) : [y];",
+        "let a = 1, b = { c: 2, d: 3 }, e;",
+        "f(readonly, { a: b ? c : d });",
+        "class A { m() { return this.f(public_, !this.x) } }",
+    };
+    for (cases) |src| {
+        const out = (try fast_strip.tryFastTsStrip(src, testing.allocator)) orelse {
+            std.debug.print("unexpected fallback: {s}\n", .{src});
+            return error.ExpectedFastPath;
+        };
+        defer testing.allocator.free(out);
+        try testing.expectEqualStrings(src, out);
+    }
+}

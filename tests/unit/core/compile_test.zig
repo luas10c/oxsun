@@ -918,3 +918,9 @@ test "decorators need the option" {
     defer result.deinit(testing.allocator);
     try testing.expectEqualStrings("Decorators are not enabled; set `jsc.parser.decorators`", result.diagnostics[0].message);
 }
+
+test "a parameter property is assigned without source maps too" {
+    var result = try core.compiler.compile("class A { constructor(private x: number) {} }\n", "a.ts", .{}, std.testing.io, std.testing.allocator);
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expect(std.mem.indexOf(u8, result.code, "this.x = x") != null);
+}
