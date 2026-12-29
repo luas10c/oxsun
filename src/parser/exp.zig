@@ -47,6 +47,7 @@ pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
             return err;
         };
         self.restoreFunctionCtx(saved_await_ctx);
+        relexSlashAsRegexAfterArrow(self, body);
         const sp = expr_span(self.arena, left);
         const params = try self.alloc.dupe(@import("ast").NodeId, &[_]@import("ast").NodeId{left});
         return try self.pushArrowFn(.{ .type_params = &.{}, .params = params, .param_types = &.{}, .param_defaults = &.{}, .body = body, .is_async = false, .is_expr_body = self.arena.get(body).* != .block, .span = sp });
@@ -952,6 +953,16 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
     return seq_id;
 }
 
+fn relexSlashAsRegexAfterArrow(self: *Parser, body: @import("ast").NodeId) void {
+    if (self.arena.get(body).* != .block) return;
+    if (self.cur.kind != .slash and self.cur.kind != .slash_eq) return;
+    if (!@import("lexer").token.hasNewlineBetween(self.lx.src, self.prev_end, self.cur.span.start)) return;
+    self.lx.pos = self.cur.span.start;
+    self.lx.peeked = null;
+    self.lx.last_kind = .semicolon;
+    self.cur = self.lx.next();
+}
+
 /// Parses `=> body` for a parenthesized parameter list already read as expressions.
 pub fn finishParenArrow(self: *Parser, items: []const @import("ast").NodeId, is_async: bool, sp0: @import("ast").Span) anyerror!@import("ast").NodeId {
     try self.expect(.arrow);
@@ -1012,6 +1023,7 @@ pub fn finishParenArrow(self: *Parser, items: []const @import("ast").NodeId, is_
         return err;
     };
     self.restoreFunctionCtx(saved_await_ctx);
+    relexSlashAsRegexAfterArrow(self, body);
     return try self.pushArrowFn(.{
         .type_params = &.{},
         .params = params,

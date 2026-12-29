@@ -921,3 +921,46 @@ test "a parameter property is assigned without source maps too" {
     defer result.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.indexOf(u8, result.code, "this.x = x") != null);
 }
+
+test "side-effect import preserves import attributes when enabled" {
+    const cfg = core.config.Config{
+        .target = .es2024,
+        .keep_import_attributes = true,
+        .parser = .{ .syntax = .ecmascript },
+    };
+    var result = try core.compiler.compile("import \"./x.json\" with { type: \"json\" };", "a.js", cfg, testing.io, testing.allocator);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqualStrings("\"use strict\";\nimport \"./x.json\" with { type: \"json\" };\n", result.code);
+}
+
+test "top-level using keeps export declarations outside try" {
+    const src =
+        \\using resource = make();
+        \\export { resource };
+        \\use(resource);
+    ;
+    var result = try compile("a.js", src);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(0, result.diagnostics.len);
+    const try_pos = std.mem.indexOf(u8, result.code, "try {") orelse return error.MissingTry;
+    const export_pos = std.mem.indexOf(u8, result.code, "export { resource };") orelse return error.MissingExport;
+    try testing.expect(export_pos > try_pos);
+    try testing.expect(std.mem.indexOf(u8, result.code, "finally {") orelse 0 < export_pos);
+}
+
+test "using contextual identifier edge cases" {
+    var r1 = try compile("a.js", "for (using; reader = getReader(););");
+    defer r1.deinit(testing.allocator);
+    try testing.expectEqual(0, r1.diagnostics.len);
+
+    var r2 = try compile("a.js", "function f() {\n  await\n  using using = h();\n}");
+    defer r2.deinit(testing.allocator);
+    try testing.expectEqual(0, r2.diagnostics.len);
+}
+
+test "regex starting with equals after async arrow block on next line" {
+    var result = try compile("a.js", "x = async () => {}\n/=/g.test(y);");
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(0, result.diagnostics.len);
+    try testing.expect(std.mem.indexOf(u8, result.code, "/=/g.test(y);") != null);
+}

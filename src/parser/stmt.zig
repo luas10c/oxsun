@@ -73,7 +73,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         return self.parseEnumDeclStmt(true);
     }
 
-    if (self.cur.kind == .kw_using and ops.isBindingNameKind(self.lx.peek().kind) and !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start)) {
+    if (self.cur.kind == .kw_using and ops.isTypeNameKind(self.lx.peek().kind) and !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start)) {
         return self.parseVarDeclCore(.using, false);
     }
     if (self.cur.kind == .kw_await and
@@ -83,7 +83,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         var lk = self.lx;
         const using_tok = lk.next();
         const after_using = lk.next();
-        if (ops.isBindingNameKind(after_using.kind) and
+        if (ops.isTypeNameKind(after_using.kind) and
             !lexer_mod.token.hasNewlineBetween(self.lx.src, using_tok.span.end, after_using.span.start))
         {
             self.advance();
@@ -945,7 +945,7 @@ pub fn parseForStmt(self: *Parser) anyerror!@import("ast").NodeId {
             else => true,
         };
         if (self.cur.kind == .kw_var or is_let_decl or self.cur.kind == .kw_const or
-            (self.cur.kind == .kw_using and !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start)) or
+            (self.cur.kind == .kw_using and ops.isTypeNameKind(self.lx.peek().kind) and !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start)) or
             (self.cur.kind == .kw_await and self.lx.peek().kind == .kw_using and !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start)))
         {
             const vkind: @import("ast").VarKind = switch (self.cur.kind) {

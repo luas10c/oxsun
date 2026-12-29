@@ -931,6 +931,8 @@ pub const Codegen = struct {
         if (imp.specifiers.len == 0) {
             try self.w("import ");
             try self.gen(imp.source);
+            if (self.opts.keep_import_attributes and imp.attributes.len > 0)
+                try self.genImportAttributes(imp.attributes);
             try self.w(";");
             try self.nl();
             return;

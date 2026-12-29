@@ -135,6 +135,7 @@ pub const Parser = struct {
         };
     }
     pub fn awaitIsOperator(self: *Parser) bool {
+        if (!self.await_ctx) return false;
         return switch (self.lx.peek().kind) {
             .lparen, .lbracket, .dot, .question_dot, .template_no_sub, .template_head => self.await_ctx,
             .ident, .number, .string, .regex, .lbrace, .bang, .tilde, .plus, .minus, .plus2, .minus2, .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_this, .kw_super, .kw_null, .kw_true, .kw_false, .kw_function, .kw_class, .kw_new, .kw_delete, .kw_typeof, .kw_void, .kw_import, .kw_static, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_using => true,

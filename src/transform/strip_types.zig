@@ -131,13 +131,13 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOption
             .program => |p| {
                 program_id = i;
                 if (lower_using) {
-                    const new_body = try wrapUsingInBody(arena, alloc, p.body);
+                    const new_body = try wrapUsingInBody(arena, alloc, p.body, true);
                     arena.getMut(i).program.body = new_body;
                 }
             },
             .block => |b| {
                 if (lower_using) {
-                    const new_body = try wrapUsingInBody(arena, alloc, b.body);
+                    const new_body = try wrapUsingInBody(arena, alloc, b.body, false);
                     arena.getMut(i).block.body = new_body;
                 }
             },
@@ -272,12 +272,12 @@ fn lowerUsingBodies(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
         switch (arena.get(i).*) {
             .program => {
                 const old_body = arena.get(i).program.body;
-                const new_body = try wrapUsingInBody(arena, alloc, old_body);
+                const new_body = try wrapUsingInBody(arena, alloc, old_body, true);
                 arena.getMut(i).program.body = new_body;
             },
             .block => {
                 const old_body = arena.get(i).block.body;
-                const new_body = try wrapUsingInBody(arena, alloc, old_body);
+                const new_body = try wrapUsingInBody(arena, alloc, old_body, false);
                 arena.getMut(i).block.body = new_body;
             },
             .for_stmt => {
@@ -287,7 +287,7 @@ fn lowerUsingBodies(arena: *ast.Arena, alloc: std.mem.Allocator) !void {
                 const cases_len = arena.get(i).switch_stmt.cases.len;
                 for (0..cases_len) |ci| {
                     const old_body = arena.get(i).switch_stmt.cases[ci].body;
-                    const new_body = try wrapUsingInBody(arena, alloc, old_body);
+                    const new_body = try wrapUsingInBody(arena, alloc, old_body, false);
                     arena.getMut(i).switch_stmt.cases[ci].body = new_body;
                 }
             },
@@ -324,7 +324,7 @@ fn lowerUsingForOf(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: ast.Nod
     arena.getMut(stmt_id).for_stmt.body = try_stmt;
 }
 
-fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.NodeId) ![]ast.NodeId {
+fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.NodeId, is_module_top: bool) ![]ast.NodeId {
     var using_idx: ?usize = null;
     for (body, 0..) |stmt_id, j| {
         const n = arena.get(stmt_id);
@@ -342,10 +342,29 @@ fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.Node
     decl_node.var_decl.kind = .@"const";
     decl_node.var_decl.is_await = false;
 
-    const rest = try wrapUsingInBody(arena, alloc, body[idx + 1 ..]);
+    const rest = try wrapUsingInBody(arena, alloc, body[idx + 1 ..], false);
     var try_body = std.ArrayListUnmanaged(ast.NodeId).empty;
     defer try_body.deinit(alloc);
-    try try_body.appendSlice(alloc, rest);
+    var hoisted_exports = std.ArrayListUnmanaged(ast.NodeId).empty;
+    defer hoisted_exports.deinit(alloc);
+    for (rest) |stmt_id| {
+        if (is_module_top) switch (arena.get(stmt_id).*) {
+            // `import` and `export` are only valid at module top level, not inside `try {}`.
+            .import_decl => {
+                try hoisted_exports.append(alloc, stmt_id);
+                continue;
+            },
+            .export_decl => |e| switch (e.kind) {
+                .named, .all => {
+                    try hoisted_exports.append(alloc, stmt_id);
+                    continue;
+                },
+                else => {},
+            },
+            else => {},
+        };
+        try try_body.append(alloc, stmt_id);
+    }
     const try_block = try arena.push(.{ .block = .{ .body = try try_body.toOwnedSlice(alloc), .span = span } });
 
     var finally_body = std.ArrayListUnmanaged(ast.NodeId).empty;
@@ -366,6 +385,7 @@ fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.Node
     try out.appendSlice(alloc, body[0..idx]);
     try out.append(alloc, body[idx]);
     try out.append(alloc, try_stmt);
+    try out.appendSlice(alloc, hoisted_exports.items);
     return out.toOwnedSlice(alloc);
 }
 
