@@ -11,6 +11,7 @@ const codegen = @import("codegen");
 const diagnostics = @import("diagnostics");
 const declarations = @import("codegen").declarations;
 const fast_strip = @import("./fast_strip.zig");
+const jsx_pragma = @import("./jsx_pragma.zig");
 const checker = @import("./checker.zig");
 
 const Diagnostic = diagnostics.Diagnostic;
@@ -303,10 +304,15 @@ pub fn compile(
     return compileWithArena(source_in, filename, cfg, io, alloc, &arena_backing);
 }
 
+fn shebangLine(source: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, source, "#!")) return "";
+    return source[0 .. std.mem.indexOfAny(u8, source, "\r\n") orelse source.len];
+}
+
 pub fn compileWithArena(
     source_in: []const u8,
     filename: []const u8,
-    cfg: Config,
+    project_cfg: Config,
     io: std.Io,
     alloc: std.mem.Allocator,
     arena_backing: *std.heap.ArenaAllocator,
@@ -360,6 +366,8 @@ pub fn compileWithArena(
         node_arena.nodes.ensureTotalCapacity(a, node_estimate) catch {};
     }
 
+    var cfg = project_cfg;
+    if (cfg.parser.jsx) jsx_pragma.apply(source, &cfg.transform.react);
     const typescript = cfg.parser.syntax == .typescript;
 
     if (!cfg.source_maps and !cfg.inline_source_map and !cfg.declaration and !cfg.minify and
@@ -521,6 +529,7 @@ pub fn compileWithArena(
         },
         .remove_comments = cfg.remove_comments,
         .comments = p.comments.items,
+        .shebang = shebangLine(source),
         .initial_buffer_capacity = source.len,
         .buf_alloc = alloc,
     });

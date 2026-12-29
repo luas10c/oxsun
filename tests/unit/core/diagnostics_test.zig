@@ -33,12 +33,12 @@ test "every diagnostic of a file has its own position" {
     }
 }
 
-test "the dev runtime gets the position of an element" {
+test "the dev runtime gets the position of every element" {
     var cfg = core.config.Config{ .source_maps = true, .parser = .{ .jsx = true } };
     cfg.transform.react.jsx_runtime = .automatic_dev;
     var result = try core.compiler.compile("a = <b>\n  <c />\n</b>;\n\nd = <e />;", "a.tsx", cfg, testing.io, testing.allocator);
     defer result.deinit(testing.allocator);
-    for ([_][]const u8{ "lineNumber: 1,", "lineNumber: 5," }) |line| {
+    for ([_][]const u8{ "lineNumber: 1,", "lineNumber: 2,", "lineNumber: 5," }) |line| {
         try testing.expect(std.mem.indexOf(u8, result.code, line) != null);
     }
 }

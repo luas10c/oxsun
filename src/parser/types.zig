@@ -3,8 +3,8 @@ const ast = @import("ast");
 const lexer_mod = @import("lexer");
 const diagnostics = @import("diagnostics");
 const ops = @import("./ops.zig");
-const jsx_helpers = @import("./jsx.zig");
 const Parser = @import("./state.zig").Parser;
+const TypeSkipper = @import("./type_skipper.zig").TypeSkipper;
 
 fn expr_span(arena: *ast.Arena, id: ast.NodeId) ast.Span {
     return arena.get(id).span();
@@ -59,26 +59,9 @@ pub fn skipBalancedBlock(self: *Parser) void {
     }
 }
 pub fn skipTsConstruct(self: *Parser) void {
-    if (self.cur.kind == .kw_interface) {
-        self.advance();
-        if (self.cur.kind == .ident) self.advance();
-        if (self.cur.kind == .lt) self.skipTypeParams();
-        if (self.cur.kind == .kw_extends) {
-            self.advance();
-            while (self.cur.kind != .lbrace and self.cur.kind != .eof) self.advance();
-        }
-        if (self.cur.kind == .lbrace) self.skipBalanced(.lbrace, .rbrace);
-        return;
-    }
+    if (self.cur.kind == .kw_interface) return withSkipper(self, TypeSkipper.skipInterface);
     if (self.cur.kind == .kw_type) {
-        self.advance();
-        if (self.cur.kind == .ident) self.advance();
-        if (self.cur.kind == .lt) self.skipTypeParams();
-        if (self.cur.kind == .eq) {
-            self.advance();
-            _ = self.parseTsType() catch {};
-        }
-        _ = self.eat(.semicolon);
+        _ = withSkipper(self, TypeSkipper.skipTypeAlias);
         return;
     }
     if (self.cur.kind == .kw_enum) {
@@ -115,31 +98,44 @@ pub fn skipBalanced(self: *Parser, open: lexer_mod.TokenKind, close: lexer_mod.T
         self.advance();
     }
 }
-pub fn skipTypeParams(self: *Parser) void {
-    if (self.cur.kind != .lt) return;
-    var depth: u32 = 0;
-    while (self.cur.kind != .eof and !self.step_budget_exceeded) {
-        if (self.cur.kind == .lt) depth += 1;
-        if (self.cur.kind == .gt) {
-            depth -= 1;
-            self.advance();
-            if (depth == 0) break;
-            continue;
-        }
-        if (self.cur.kind == .gt2 or self.cur.kind == .gt2_eq) {
-            self.advance();
-            depth -= @min(depth, 2);
-            if (depth == 0) break;
-            continue;
-        }
-        if (self.cur.kind == .gt3 or self.cur.kind == .gt3_eq) {
-            self.advance();
-            depth -= @min(depth, 3);
-            if (depth == 0) break;
-            continue;
-        }
-        self.advance();
+/// Runs `method` of `TypeSkipper` from the current token and continues parsing where it stopped.
+fn withSkipper(self: *Parser, comptime method: anytype) @typeInfo(@TypeOf(method)).@"fn".return_type.? {
+    var skipper = typeSkipper(self);
+    defer {
+        self.step_budget = skipper.steps;
+        self.lx = skipper.lx;
+        self.cur = skipper.cur;
+        self.prev_end = skipper.prev_end;
     }
+    return method(&skipper);
+}
+
+pub fn typeSkipper(self: *const Parser) TypeSkipper {
+    return .{ .lx = self.lx, .cur = self.cur, .prev_end = self.prev_end, .steps = self.step_budget };
+}
+
+pub fn skipTypeParams(self: *Parser) void {
+    withSkipper(self, TypeSkipper.skipTypeParams);
+}
+
+/// Consumes the current `<...>` if it is a list of type arguments, else leaves it alone.
+pub fn eatTypeArgs(self: *Parser) bool {
+    if (!self.opts.typescript or (self.cur.kind != .lt and self.cur.kind != .lt2)) return false;
+    var skipper = typeSkipper(self);
+    if (!skipper.skipTypeArgs()) return false;
+    self.step_budget = skipper.steps;
+    self.lx = skipper.lx;
+    self.cur = skipper.cur;
+    self.prev_end = skipper.prev_end;
+    return true;
+}
+
+pub fn skipType(self: *Parser) void {
+    withSkipper(self, TypeSkipper.skipType);
+}
+
+pub fn readSlashAsDivision(self: *Parser) void {
+    withSkipper(self, TypeSkipper.readSlashAsDivision);
 }
 
 pub fn parseTsType(self: *Parser) anyerror!@import("ast").NodeId {
@@ -147,129 +143,4 @@ pub fn parseTsType(self: *Parser) anyerror!@import("ast").NodeId {
     self.skipType();
     const sp = @import("ast").Span{ .start = start.start, .end = self.cur.span.start };
     return try self.arena.push(.{ .ts_keyword = .{ .keyword = .any, .span = sp } });
-}
-
-const isStatementStartKind = ops.isStatementStartKind;
-const typeTokenExpectsOperand = ops.typeTokenExpectsOperand;
-
-pub fn typeContinuesHere(self: *Parser) bool {
-    if (ops.isTypeContinuationKind(self.cur.kind)) return true;
-    if (self.cur.kind != .lparen) return false;
-    var lx = self.lx;
-    var depth: u32 = 1;
-    var scanned: u32 = 0;
-    while (scanned < 8192) : (scanned += 1) {
-        switch (lx.next().kind) {
-            .lparen => depth += 1,
-            .rparen => {
-                depth -= 1;
-                if (depth == 0) return lx.next().kind == .arrow;
-            },
-            .eof => return false,
-            else => {},
-        }
-    }
-    return false;
-}
-
-const isTypeContinuationKind = ops.isTypeContinuationKind;
-
-pub fn skipType(self: *Parser) void {
-    var depth: u32 = 0;
-    var expecting_operand = true;
-    var prev_kind: ?lexer_mod.TokenKind = null;
-    var pending_conditional = false;
-    const asserts_mode_initial = self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "asserts");
-    var asserts_mode = asserts_mode_initial;
-    const started_with_paren = self.cur.kind == .lparen;
-    var initial_paren_closed = false;
-    while (self.cur.kind != .eof and !self.step_budget_exceeded) {
-        const k = self.cur.kind;
-        defer prev_kind = k;
-        if (k == .gt2 or k == .gt2_eq or k == .gt3 or k == .gt3_eq) {
-            const closers: u32 = if (k == .gt2 or k == .gt2_eq) 2 else 3;
-            if (depth > 0) {
-                depth -= @min(depth, closers);
-                expecting_operand = false;
-                self.advance();
-                if (depth == 0 and !self.typeContinuesHere()) break;
-                continue;
-            }
-            break;
-        }
-        if (k == .rparen or k == .gt or k == .rbrace or k == .rbracket) {
-            if (depth > 0) {
-                depth -= 1;
-                expecting_operand = false;
-                if (depth == 0 and k == .rparen and started_with_paren) initial_paren_closed = true;
-                self.advance();
-                if (depth == 0 and !self.typeContinuesHere()) break;
-                continue;
-            }
-            break;
-        }
-        if (depth == 0) {
-            if (k == .comma or k == .eq or k == .semicolon) break;
-            if (k == .colon and !pending_conditional) break;
-            if ((k == .kw_as or k == .kw_satisfies) and !expecting_operand) break;
-            if (k == .question) pending_conditional = true;
-            if (k == .arrow and prev_kind != .rparen) break;
-            if (k == .arrow and prev_kind == .rparen and self.in_return_type and initial_paren_closed) {
-                var sub = self.lx;
-                _ = jsx_helpers.skipTypeTokens(&sub, false);
-                if (sub.next().kind != .arrow) break;
-            }
-            if (!expecting_operand and k == .lbrace) break;
-            if (!expecting_operand and ops.isStatementStartKind(k)) break;
-            if (!expecting_operand and (k == .kw_readonly or k == .kw_accessor or k == .kw_get or k == .kw_set or k == .kw_static or k == .kw_override or k == .at)) break;
-            if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByColon()) break;
-            if (!expecting_operand and k == .lbracket and !pending_conditional and self.bracketGroupFollowedByMethodParams()) break;
-            if (!expecting_operand and k == .ident and !asserts_mode) break;
-            if (!expecting_operand and k == .private_name) break;
-            if (!expecting_operand and (k == .number or k == .string or k == .template_no_sub or k == .template_head)) break;
-        }
-        if (k == .template_head) {
-            depth += 1;
-            expecting_operand = true;
-            self.advance();
-            continue;
-        }
-        if (k == .template_middle) {
-            expecting_operand = true;
-            self.advance();
-            continue;
-        }
-        if (k == .template_tail) {
-            if (depth > 0) {
-                depth -= 1;
-                expecting_operand = false;
-                self.advance();
-                if (depth == 0 and !self.typeContinuesHere()) break;
-                continue;
-            }
-            break;
-        }
-        if (k == .template_no_sub) {
-            expecting_operand = false;
-            self.advance();
-            continue;
-        }
-        if (k == .lt2) {
-            depth += 2;
-            expecting_operand = true;
-            self.advance();
-            continue;
-        }
-        if (k == .lparen or k == .lt or k == .lbracket or k == .lbrace) {
-            depth += 1;
-            expecting_operand = true;
-            self.advance();
-            continue;
-        }
-        if (k == .ident and expecting_operand and std.mem.eql(u8, self.cur.raw, "asserts")) {
-            asserts_mode = true;
-        }
-        expecting_operand = ops.typeTokenExpectsOperand(k);
-        self.advance();
-    }
 }

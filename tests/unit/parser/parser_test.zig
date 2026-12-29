@@ -273,19 +273,19 @@ test "using and await using declarations are represented" {
 
 test "string-named enum members terminate and emit a valid enum object" {
     const alloc = testing.allocator;
-    const out = try render("enum E { \"a-b\" = 1, plain = 2 }", alloc);
+    const out = try stripAndRender("enum E { \"a-b\" = 1, plain = 2 }", alloc);
     defer alloc.free(out);
 
-    try expectContains(out, "_E[_E[\"a-b\"] = 1] = \"a-b\";");
-    try expectContains(out, "_E[_E[\"plain\"] = 2] = \"plain\";");
+    try expectContains(out, "E[E[\"a-b\"] = 1] = \"a-b\";");
+    try expectContains(out, "E[E[\"plain\"] = 2] = \"plain\";");
 }
 
 test "single namespaces use var instead of a TDZ-prone const initializer" {
     const alloc = testing.allocator;
-    const out = try render("namespace N { export const x = 1; }", alloc);
+    const out = try stripAndRender("namespace N { export const x = 1; }", alloc);
     defer alloc.free(out);
 
-    try expectContains(out, "var N = (function(_N)");
+    try expectContains(out, "var N;\n(function(N) {");
     try testing.expect(std.mem.indexOf(u8, out, "const N = (function") == null);
 }
 

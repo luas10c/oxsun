@@ -20,6 +20,8 @@ pub const CodegenOptions = struct {
     remove_comments: bool = true,
     comments: []const Comment = &.{},
     cjs_output: bool = false,
+    /// The `#!` line of the source, without its line break.
+    shebang: []const u8 = "",
     initial_buffer_capacity: usize = 0,
     buf_alloc: ?std.mem.Allocator = null,
 };
@@ -29,8 +31,6 @@ pub const Codegen = struct {
     buf: std.ArrayListUnmanaged(u8),
     buf_alloc: std.mem.Allocator,
     alloc: std.mem.Allocator,
-    merge_scopes: std.ArrayListUnmanaged(std.StringHashMapUnmanaged(void)),
-    merge_decl_counts: std.ArrayListUnmanaged(std.StringHashMapUnmanaged(usize)),
     indent_level: u32,
     gen_line: u32,
     gen_col: u32,
@@ -41,6 +41,7 @@ pub const Codegen = struct {
     last_mapping_col: ?u32,
     comment_index: usize,
     gen_depth: u32 = 0,
+    in_for_init: bool = false,
     opts: CodegenOptions,
 
     pub fn init(arena: *const ast.Arena, alloc: std.mem.Allocator, opts: CodegenOptions) !Codegen {
@@ -50,8 +51,6 @@ pub const Codegen = struct {
             .buf = .empty,
             .buf_alloc = out_alloc,
             .alloc = alloc,
-            .merge_scopes = .empty,
-            .merge_decl_counts = .empty,
             .indent_level = 0,
             .gen_line = 0,
             .gen_col = 0,
@@ -81,16 +80,6 @@ pub const Codegen = struct {
     }
 
     pub fn deinit(self: *Codegen) void {
-        for (self.merge_scopes.items) |*scope| {
-            scope.deinit(self.alloc);
-        }
-        self.merge_scopes.deinit(self.alloc);
-
-        for (self.merge_decl_counts.items) |*counts| {
-            counts.deinit(self.alloc);
-        }
-        self.merge_decl_counts.deinit(self.alloc);
-
         if (self.source_map) |*sm| {
             sm.deinit();
         }
@@ -188,29 +177,7 @@ pub const Codegen = struct {
             .program => try self.genProgram(node.program.*),
             .block => try self.genBlock(node.block),
             .expr_stmt => {
-                var inner_id = node.expr_stmt.expr;
-                while (true) {
-                    switch (self.arena.get(inner_id).*) {
-                        .assign_expr => |a| inner_id = a.left,
-                        .binary_expr => |b| inner_id = b.left,
-                        .cond_expr => |c| inner_id = c.cond,
-                        .member_expr => |m| inner_id = m.object,
-                        .call_expr => |c| inner_id = c.callee,
-                        .seq_expr => |s| if (s.exprs.len > 0) {
-                            inner_id = s.exprs[0];
-                        } else break,
-                        .tagged_template => |t| inner_id = t.tag,
-                        else => break,
-                    }
-                }
-                const inner = self.arena.get(inner_id);
-                const needs_parens = switch (inner.*) {
-                    .fn_expr => true,
-                    .class_expr => true,
-                    .object_expr => true,
-                    .member_expr => |m| m.computed and self.arena.get(m.object).* == .ident and std.mem.eql(u8, self.arena.get(m.object).ident.name, "let"),
-                    else => false,
-                };
+                const needs_parens = self.startsLikeDeclaration(node.expr_stmt.expr);
                 if (needs_parens) try self.w("(");
                 try self.gen(node.expr_stmt.expr);
                 if (needs_parens) try self.w(")");
@@ -228,6 +195,12 @@ pub const Codegen = struct {
             .if_stmt => try self.genIf(node.if_stmt),
             .for_stmt => try self.genFor(node.for_stmt.*),
             .while_stmt => try self.genWhile(node.while_stmt),
+            .with_stmt => |s| {
+                try self.w("with (");
+                try self.gen(s.object);
+                try self.w(") ");
+                try self.genBodyStmt(s.body);
+            },
             .switch_stmt => try self.genSwitch(node.switch_stmt.*),
             .try_stmt => try self.genTry(node.try_stmt.*),
             .throw_stmt => {
@@ -240,7 +213,7 @@ pub const Codegen = struct {
             .labeled_stmt => {
                 try self.gen(node.labeled_stmt.label);
                 try self.w(": ");
-                try self.gen(node.labeled_stmt.body);
+                try self.genBodyStmt(node.labeled_stmt.body);
             },
             .import_decl => try self.genImport(node.import_decl.*),
             .export_decl => try self.genExport(node.export_decl.*),
@@ -268,7 +241,10 @@ pub const Codegen = struct {
             .array_expr => try self.genArray(node.array_expr),
             .template_lit => try self.genTemplate(node.template_lit.*),
             .tagged_template => {
+                const wrap = self.calleeNeedsParens(node.tagged_template.tag);
+                if (wrap) try self.w("(");
                 try self.gen(node.tagged_template.tag);
+                if (wrap) try self.w(")");
                 if (node.tagged_template.optional) try self.w("?.");
                 try self.genTemplate(self.arena.get(node.tagged_template.quasi).template_lit.*);
             },
@@ -299,14 +275,14 @@ pub const Codegen = struct {
             },
             .object_pat => try self.genObjectPat(node.object_pat.*),
             .array_pat => try self.genArrayPat(node.array_pat.*),
-            .ts_enum => try self.genEnum(node.ts_enum.*),
             .ts_interface, .ts_type_alias, .ts_type_ref, .ts_qualified_name, .ts_union, .ts_intersection, .ts_array_type, .ts_tuple, .ts_keyword, .ts_type_annotation => {},
+            // Lowered by transform/enums_namespaces.zig.
+            .ts_enum, .ts_namespace => return error.UnloweredTypeScript,
             .ts_non_null => try self.gen(node.ts_non_null.expr),
             .ts_as_expr => try self.gen(node.ts_as_expr.expr),
             .ts_satisfies => try self.gen(node.ts_satisfies.expr),
             .ts_instantiation => try self.gen(node.ts_instantiation.expr),
             .ts_type_assert => try self.gen(node.ts_type_assert.expr),
-            .ts_namespace => try self.genNamespaceDecl(node.ts_namespace.*),
             .jsx_element, .jsx_fragment, .jsx_text, .jsx_expr_container => {},
             .jsx_name => |n| try self.w(n.name),
             .jsx_member_expr => |m| {
@@ -315,23 +291,64 @@ pub const Codegen = struct {
                 try self.gen(m.prop);
             },
             .import_meta => try self.w("import.meta"),
-            .import_call => {
-                try self.w("import(");
-                try self.gen(node.import_call.source);
-                if (self.opts.keep_import_attributes and node.import_call.attributes.len > 0) {
-                    try self.w(", { with: { ");
-                    for (node.import_call.attributes, 0..) |a, i| {
-                        if (i > 0) try self.w(", ");
-                        try self.w(a.key);
-                        try self.w(": \"");
-                        try self.w(a.value);
-                        try self.wb('"');
-                    }
-                    try self.w(" } }");
+            .import_call => |c| {
+                try self.w("import");
+                if (c.phase.len > 0) {
+                    try self.wb('.');
+                    try self.w(c.phase);
+                }
+                try self.w("(");
+                try self.gen(c.source);
+                if (c.options) |options| {
+                    try self.w(", ");
+                    try self.gen(options);
                 }
                 try self.w(")");
             },
         }
+    }
+
+    /// The node whose text comes first when `expr` is printed, unless that text is in parentheses.
+    fn leftmostNode(self: *Codegen, expr: NodeId) ?NodeId {
+        var id = expr;
+        while (true) switch (self.arena.get(id).*) {
+            .assign_expr => |a| id = a.left,
+            .binary_expr => |b| id = b.left,
+            .cond_expr => |c| id = c.cond,
+            .update_expr => |u| if (u.prefix) return id else {
+                id = u.argument;
+            },
+            .member_expr => |m| if (self.memberObjectNeedsParens(m.object)) return null else {
+                const object = self.arena.get(m.object).*;
+                if (m.computed and object == .ident and std.mem.eql(u8, object.ident.name, "let")) return id;
+                id = m.object;
+            },
+            .call_expr => |c| if (self.calleeNeedsParens(c.callee)) return null else {
+                id = c.callee;
+            },
+            .tagged_template => |t| if (self.calleeNeedsParens(t.tag)) return null else {
+                id = t.tag;
+            },
+            else => return id,
+        };
+    }
+
+    fn startsWithBrace(self: *Codegen, expr: NodeId) bool {
+        const id = self.leftmostNode(expr) orelse return false;
+        return switch (self.arena.get(id).*) {
+            .object_expr, .object_pat => true,
+            else => false,
+        };
+    }
+
+    /// Whether an expression statement would be read as a block, function, class or `let` declaration.
+    fn startsLikeDeclaration(self: *Codegen, expr: NodeId) bool {
+        const id = self.leftmostNode(expr) orelse return false;
+        return switch (self.arena.get(id).*) {
+            // `let[x]`
+            .fn_expr, .class_expr, .object_expr, .object_pat, .member_expr => true,
+            else => false,
+        };
     }
 
     pub fn gen(self: *Codegen, id: NodeId) anyerror!void {
@@ -397,6 +414,10 @@ pub const Codegen = struct {
         "var __exportStar = function (mod, target) { if (mod && mod.__esModule) return target; if (mod != null) for (var k in mod) if (k !== \"default\" && k !== \"__esModule\" && Object.prototype.hasOwnProperty.call(mod, k) && !Object.prototype.hasOwnProperty.call(target, k)) target[k] = mod[k]; return target; };";
 
     fn genProgram(self: *Codegen, p: ast.Program) !void {
+        if (self.opts.shebang.len > 0) {
+            try self.w(self.opts.shebang);
+            try self.wb('\n');
+        }
         if (self.opts.cjs_output) {
             var need_default = false;
             var need_star = false;
@@ -426,25 +447,16 @@ pub const Codegen = struct {
                 try self.nl();
             }
         }
-        try self.genScopedStatements(p.body);
+        try self.genStatements(p.body);
         try self.emitRemainingComments();
     }
 
-    fn genScopedStatements(self: *Codegen, body: []const NodeId) !void {
-        try self.pushMergeScope(body);
-        defer self.popMergeScope();
-
+    fn genStatements(self: *Codegen, body: []const NodeId) !void {
         var emitted_any = false;
         for (body) |stmt| {
-            if (self.isOmittedStatement(stmt)) {
-                self.consumeMergeDeclForStmt(stmt);
-                continue;
-            }
-
+            if (self.isOmittedStatement(stmt)) continue;
             if (emitted_any) try self.nl();
             try self.gen(stmt);
-            try self.recordScopeBindingsForStmt(stmt);
-            self.consumeMergeDeclForStmt(stmt);
             emitted_any = true;
         }
     }
@@ -456,113 +468,6 @@ pub const Codegen = struct {
             .raw_js => |raw| isCommentRaw(raw.code),
             else => false,
         };
-    }
-
-    fn pushMergeScope(self: *Codegen, body: []const NodeId) !void {
-        try self.merge_scopes.append(self.alloc, .empty);
-        try self.merge_decl_counts.append(self.alloc, .empty);
-
-        var has_merge = false;
-        for (body) |stmt_id| {
-            if (self.mergeDeclNameOfStmt(stmt_id)) |_| {
-                has_merge = true;
-                break;
-            }
-        }
-        if (!has_merge) return;
-
-        var i: usize = 0;
-        while (i < body.len) : (i += 1) {
-            if (self.mergeDeclNameOfStmt(body[i])) |name| {
-                const counts = &self.merge_decl_counts.items[self.merge_decl_counts.items.len - 1];
-                const cur = counts.get(name) orelse 0;
-                counts.put(self.alloc, name, cur + 1) catch {}; // non-critical: merge dedup
-            }
-        }
-    }
-
-    fn popMergeScope(self: *Codegen) void {
-        if (self.merge_scopes.items.len == 0) return;
-
-        self.merge_scopes.items[self.merge_scopes.items.len - 1].deinit(self.alloc);
-        self.merge_decl_counts.items[self.merge_decl_counts.items.len - 1].deinit(self.alloc);
-
-        self.merge_scopes.items.len -= 1;
-        self.merge_decl_counts.items.len -= 1;
-    }
-
-    fn currentMergeScope(self: *Codegen) ?*std.StringHashMapUnmanaged(void) {
-        if (self.merge_scopes.items.len == 0) return null;
-        return &self.merge_scopes.items[self.merge_scopes.items.len - 1];
-    }
-
-    fn scopeContainsName(self: *Codegen, name: []const u8) bool {
-        const scope = self.currentMergeScope() orelse return false;
-        return scope.contains(name);
-    }
-
-    fn currentMergeDeclCounts(self: *Codegen) ?*std.StringHashMapUnmanaged(usize) {
-        if (self.merge_decl_counts.items.len == 0) return null;
-        return &self.merge_decl_counts.items[self.merge_decl_counts.items.len - 1];
-    }
-
-    fn pendingMergeDeclCount(self: *Codegen, name: []const u8) usize {
-        const counts = self.currentMergeDeclCounts() orelse return 0;
-        return counts.get(name) orelse 0;
-    }
-
-    fn shouldUseVarForMergeDecl(self: *Codegen, name: []const u8) bool {
-        return self.pendingMergeDeclCount(name) > 1;
-    }
-
-    fn recordNameInScope(self: *Codegen, name: []const u8) !void {
-        const scope = self.currentMergeScope() orelse return;
-        try scope.put(self.alloc, name, {});
-    }
-
-    fn recordScopeBindingsForStmt(self: *Codegen, stmt_id: NodeId) !void {
-        switch (self.arena.get(stmt_id).*) {
-            .var_decl => |v| {
-                for (v.declarators) |d| switch (self.arena.get(d.id).*) {
-                    .ident => |id| try self.recordNameInScope(id.name),
-                    else => {},
-                };
-            },
-            .fn_decl => |f| if (f.id) |id| try self.recordNameInScope(self.arena.get(id).ident.name),
-            .class_decl => |c| if (c.id) |id| try self.recordNameInScope(self.arena.get(id).ident.name),
-            .ts_enum => |e| try self.recordNameInScope(self.arena.get(e.id).ident.name),
-            .ts_namespace => |n| try self.recordNameInScope(self.arena.get(n.id).ident.name),
-            .export_decl => |e| switch (e.kind) {
-                .decl => |id| try self.recordScopeBindingsForStmt(id),
-                .default_decl => |id| try self.recordScopeBindingsForStmt(id),
-                else => {},
-            },
-            else => {},
-        }
-    }
-
-    fn mergeDeclNameOfStmt(self: *Codegen, stmt_id: NodeId) ?[]const u8 {
-        return switch (self.arena.get(stmt_id).*) {
-            .ts_enum => |e| self.arena.get(e.id).ident.name,
-            .ts_namespace => |n| self.arena.get(n.id).ident.name,
-            .export_decl => |e| switch (e.kind) {
-                .decl => |id| self.mergeDeclNameOfStmt(id),
-                .default_decl => |id| self.mergeDeclNameOfStmt(id),
-                else => null,
-            },
-            else => null,
-        };
-    }
-
-    fn consumeMergeDeclForStmt(self: *Codegen, stmt_id: NodeId) void {
-        const name = self.mergeDeclNameOfStmt(stmt_id) orelse return;
-        const counts = self.currentMergeDeclCounts() orelse return;
-        const cur = counts.get(name) orelse return;
-        if (cur <= 1) {
-            _ = counts.remove(name);
-        } else {
-            counts.put(self.alloc, name, cur - 1) catch {};
-        }
     }
 
     fn genBlock(self: *Codegen, b: ast.Block) !void {
@@ -631,7 +536,7 @@ pub const Codegen = struct {
         for (c.decorators) |decorator| {
             try self.w("@");
             try self.gen(decorator);
-            try self.nl();
+            if (self.opts.pretty) try self.nl() else try self.wb(' ');
         }
         try self.w("class");
         if (c.id) |id| {
@@ -660,7 +565,7 @@ pub const Codegen = struct {
         for (c.decorators) |decorator| {
             try self.w("@");
             try self.gen(decorator);
-            try self.nl();
+            if (self.opts.pretty) try self.nl() else try self.wb(' ');
         }
         try self.w("class");
         if (c.id) |id| {
@@ -688,12 +593,12 @@ pub const Codegen = struct {
     fn classHeritageNeedsParens(self: *Codegen, node: ast.NodeId) bool {
         return switch (self.arena.get(node).*) {
             .cond_expr,
-            .seq_expr,
             .assign_expr,
             .arrow_fn,
             .yield_expr,
             .await_expr,
             .unary_expr,
+            .update_expr,
             .binary_expr,
             => true,
             .ident => |id| std.mem.eql(u8, id.name, "yield") or std.mem.eql(u8, id.name, "await"),
@@ -729,11 +634,24 @@ pub const Codegen = struct {
         return callee.* == .ident and std.mem.eql(u8, callee.ident.name, "super");
     }
 
+    /// How many statements come before `this.x = x` of a parameter property: directives, or everything
+    /// up to the first `super()`.
+    fn beforeParamProperties(self: *Codegen, body: []const NodeId) usize {
+        for (body, 1..) |stmt, end| {
+            if (self.isSuperCallStmt(stmt)) return end;
+        }
+        for (body, 0..) |stmt, i| {
+            const node = self.arena.get(stmt).*;
+            if (node != .expr_stmt or self.arena.get(node.expr_stmt.expr).* != .str_lit) return i;
+        }
+        return body.len;
+    }
+
     fn genClassMember(self: *Codegen, m: ast.ClassMember) !void {
         for (m.decorators) |decorator| {
             try self.w("@");
             try self.gen(decorator);
-            try self.nl();
+            if (self.opts.pretty) try self.nl() else try self.wb(' ');
         }
         if (m.is_static) try self.w("static ");
         switch (m.kind) {
@@ -754,11 +672,12 @@ pub const Codegen = struct {
                     try self.w(") {");
                     self.indent();
                     const body = self.arena.get(f.body).block;
-                    var body_start: usize = 0;
-                    if (body.body.len > 0 and self.isSuperCallStmt(body.body[0])) {
+                    // `this` is only usable after `super()`, which is not always the first statement.
+                    const body_start = if (hasConstructorPropertyAssignments(f)) self.beforeParamProperties(body.body) else 0;
+                    for (body.body[0..body_start]) |stmt| {
+                        if (self.isOmittedStatement(stmt)) continue;
                         try self.nl();
-                        try self.gen(body.body[0]);
-                        body_start = 1;
+                        try self.gen(stmt);
                     }
                     for (f.params, 0..) |p, i| {
                         const access = if (i < f.param_access.len) f.param_access[i] else null;
@@ -776,6 +695,7 @@ pub const Codegen = struct {
                         try self.wb(';');
                     }
                     for (body.body[body_start..]) |stmt| {
+                        if (self.isOmittedStatement(stmt)) continue;
                         try self.nl();
                         try self.gen(stmt);
                     }
@@ -850,9 +770,16 @@ pub const Codegen = struct {
             .if_stmt => |s| if (s.alternate) |alt| self.stmtEndsWithDanglingIf(alt) else true,
             .for_stmt => |s| self.stmtEndsWithDanglingIf(s.body),
             .while_stmt => |s| self.stmtEndsWithDanglingIf(s.body),
+            .with_stmt => |s| self.stmtEndsWithDanglingIf(s.body),
             .labeled_stmt => |s| self.stmtEndsWithDanglingIf(s.body),
             else => false,
         };
+    }
+
+    /// An empty statement is dropped from lists but has to stay as the body of `if`, a loop or a label.
+    fn genBodyStmt(self: *Codegen, id: NodeId) !void {
+        if (self.isOmittedStatement(id)) return self.w(";");
+        try self.gen(id);
     }
 
     fn genIf(self: *Codegen, s: ast.IfStmt) !void {
@@ -862,20 +789,23 @@ pub const Codegen = struct {
         if (s.alternate) |alt| {
             if (self.stmtEndsWithDanglingIf(s.consequent)) {
                 try self.w("{ ");
-                try self.gen(s.consequent);
+                try self.genBodyStmt(s.consequent);
                 try self.w(" } else ");
             } else {
-                try self.gen(s.consequent);
+                try self.genBodyStmt(s.consequent);
                 try self.w(" else ");
             }
-            try self.gen(alt);
+            try self.genBodyStmt(alt);
             return;
         }
-        try self.gen(s.consequent);
+        try self.genBodyStmt(s.consequent);
     }
 
     fn genForInit(self: *Codegen, id: NodeId) !void {
         const node = self.arena.get(id);
+        const saved = self.in_for_init;
+        self.in_for_init = true;
+        defer self.in_for_init = saved;
         if (node.* == .var_decl) try self.genVarDeclNoSemi(node.var_decl.*) else try self.gen(id);
     }
 
@@ -913,13 +843,13 @@ pub const Codegen = struct {
                 try self.w(") ");
             },
         }
-        try self.gen(s.body);
+        try self.genBodyStmt(s.body);
     }
 
     fn genWhile(self: *Codegen, s: ast.WhileStmt) !void {
         if (s.is_do) {
             try self.w("do ");
-            try self.gen(s.body);
+            try self.genBodyStmt(s.body);
             try self.w(" while (");
             try self.gen(s.cond);
             try self.w(");");
@@ -927,7 +857,7 @@ pub const Codegen = struct {
             try self.w("while (");
             try self.gen(s.cond);
             try self.w(") ");
-            try self.gen(s.body);
+            try self.genBodyStmt(s.body);
         }
     }
 
@@ -1184,18 +1114,8 @@ pub const Codegen = struct {
                     .empty_stmt, .raw_decl, .ts_interface, .ts_type_alias, .ts_type_ref, .ts_type_annotation, .ts_union, .ts_intersection, .ts_tuple, .ts_array_type, .ts_keyword, .ts_qualified_name => return,
                     else => {},
                 }
-                if (self.arena.get(d).* == .ts_namespace) {
-                    const ns = self.arena.get(d).ts_namespace;
-                    const name = self.arena.get(ns.id).ident.name;
-                    try self.genNamespaceDecl(ns.*);
-                    try self.nl();
-                    try self.w("export { ");
-                    try self.w(name);
-                    try self.w(" };");
-                } else {
-                    try self.w("export ");
-                    try self.gen(d);
-                }
+                try self.w("export ");
+                try self.gen(d);
             },
             .default_expr => |e| {
                 try self.w("export default ");
@@ -1262,7 +1182,7 @@ pub const Codegen = struct {
     fn binaryChildNeedsParens(self: *Codegen, child_id: NodeId, parent_op: ast.BinOp, is_right: bool) bool {
         const child = self.arena.get(child_id);
         return switch (child.*) {
-            .assign_expr, .seq_expr, .cond_expr, .arrow_fn, .yield_expr => true,
+            .assign_expr, .cond_expr, .arrow_fn, .yield_expr => true,
             .unary_expr, .await_expr => parent_op == .star2 and !is_right,
             .binary_expr => |b| {
                 if (parent_op == .question2 and (b.op == .amp2 or b.op == .pipe2)) return true;
@@ -1278,9 +1198,10 @@ pub const Codegen = struct {
 
                 if (!is_right) return false;
 
+                // `a + (b + c)` is not `a + b + c`: with a string it concatenates, with floats it rounds differently.
                 return switch (parent_op) {
-                    .minus, .slash, .percent, .lt2, .gt2, .gt3, .lt, .lte, .gt, .gte, .in, .instanceof, .eq2, .eq3, .neq, .neq2 => true,
-                    else => false,
+                    .comma, .amp2, .pipe2, .question2 => false,
+                    else => true,
                 };
             },
             else => false,
@@ -1295,6 +1216,10 @@ pub const Codegen = struct {
     }
 
     fn genBinary(self: *Codegen, b: ast.BinaryExpr) !void {
+        // `for (x = "a" in b;;)` would be read as a `for`-`in`.
+        const wrap = self.in_for_init and b.op == .in;
+        if (wrap) try self.w("(");
+        defer if (wrap) self.wb(')') catch {};
         try self.genBinaryChild(b.left, b.op, false);
         try self.w(switch (b.op) {
             .eq2 => " == ",
@@ -1329,7 +1254,7 @@ pub const Codegen = struct {
 
     fn unaryArgNeedsParens(self: *Codegen, node_id: NodeId) bool {
         return switch (self.arena.get(node_id).*) {
-            .binary_expr, .assign_expr, .seq_expr, .cond_expr, .arrow_fn, .yield_expr => true,
+            .binary_expr, .assign_expr, .cond_expr, .arrow_fn, .yield_expr => true,
             else => false,
         };
     }
@@ -1411,7 +1336,6 @@ pub const Codegen = struct {
             .unary_expr,
             .update_expr,
             .assign_expr,
-            .seq_expr,
             .cond_expr,
             .yield_expr,
             .await_expr,
@@ -1430,7 +1354,6 @@ pub const Codegen = struct {
             .unary_expr,
             .update_expr,
             .assign_expr,
-            .seq_expr,
             .cond_expr,
             .arrow_fn,
             .yield_expr,
@@ -1471,8 +1394,21 @@ pub const Codegen = struct {
         }
     }
 
+    /// `new (f().C)()` needs its parentheses: without them `new` would apply to `f`.
+    fn containsCall(self: *Codegen, callee: NodeId) bool {
+        var id = callee;
+        while (true) switch (self.arena.get(id).*) {
+            .call_expr, .import_call => return true,
+            .member_expr => |m| if (m.optional) return true else if (self.memberObjectNeedsParens(m.object)) return false else {
+                id = m.object;
+            },
+            .tagged_template => |t| id = t.tag,
+            else => return false,
+        };
+    }
+
     fn genNew(self: *Codegen, n: ast.NewExpr) !void {
-        const wrap = self.calleeNeedsParens(n.callee) or self.arena.get(n.callee).* == .import_call;
+        const wrap = self.calleeNeedsParens(n.callee) or self.containsCall(n.callee);
         try self.w("new ");
         if (wrap) try self.w("(");
         try self.gen(n.callee);
@@ -1505,7 +1441,7 @@ pub const Codegen = struct {
 
     fn genCondChild(self: *Codegen, id: NodeId) !void {
         const wrap = switch (self.arena.get(id).*) {
-            .seq_expr, .cond_expr, .assign_expr, .arrow_fn, .yield_expr => true,
+            .cond_expr, .assign_expr, .arrow_fn, .yield_expr => true,
             else => false,
         };
         if (wrap) try self.w("(");
@@ -1539,10 +1475,7 @@ pub const Codegen = struct {
         if (!f.is_expr_body) {
             try self.gen(f.body);
         } else {
-            const is_obj = switch (self.arena.get(f.body).*) {
-                .object_expr => true,
-                else => false,
-            };
+            const is_obj = self.startsWithBrace(f.body);
             if (is_obj) try self.wb('(');
             try self.gen(f.body);
             if (is_obj) try self.wb(')');
@@ -1639,6 +1572,8 @@ pub const Codegen = struct {
             if (i > 0) try self.w(", ");
             if (elem) |e| try self.gen(e);
         }
+        // `[a, ,]` has two elements; without its comma a trailing hole disappears.
+        if (a.elements.len > 0 and a.elements[a.elements.len - 1] == null) try self.w(",");
         try self.w("]");
     }
 
@@ -1712,6 +1647,7 @@ pub const Codegen = struct {
             if (i > 0) try self.w(", ");
             if (elem) |e| try self.gen(e);
         }
+        if (p.rest == null and p.elements.len > 0 and p.elements[p.elements.len - 1] == null) try self.w(",");
         if (p.rest) |r| {
             if (p.elements.len > 0) try self.w(", ");
             try self.w("...");
@@ -1719,254 +1655,7 @@ pub const Codegen = struct {
         }
         try self.w("]");
     }
-
-    fn writeQuotedEnumKey(self: *Codegen, key: []const u8) !void {
-        try self.wb('"');
-        for (key) |ch| {
-            switch (ch) {
-                '"' => try self.w("\\\""),
-                '\\' => try self.w("\\\\"),
-                '\n' => try self.w("\\n"),
-                '\r' => try self.w("\\r"),
-                '\t' => try self.w("\\t"),
-                else => try self.wb(ch),
-            }
-        }
-        try self.wb('"');
-    }
-
-    fn genEnum(self: *Codegen, e: ast.TsEnumDecl) !void {
-        const name = self.arena.get(e.id).ident.name;
-        if (self.scopeContainsName(name)) {
-            try self.w(name);
-            try self.w(" = (function(_E) {");
-        } else {
-            try self.w("var ");
-            try self.w(name);
-            try self.w(" = (function(_E) {");
-        }
-        self.indent();
-
-        var next_auto_value: ?i64 = 0;
-        for (e.members) |m| {
-            try self.nl();
-            const key = enumMemberKey(self.arena, m.id);
-            if (m.init) |init_id| {
-                switch (self.arena.get(init_id).*) {
-                    .str_lit => |s| {
-                        try self.w("_E[");
-                        try self.writeQuotedEnumKey(key);
-                        try self.w("] = ");
-                        try self.w(s.raw);
-                        try self.w(";");
-                        next_auto_value = null;
-                    },
-                    .num_lit => |n| {
-                        try self.w("_E[_E[");
-                        try self.writeQuotedEnumKey(key);
-                        try self.w("] = ");
-                        try self.w(n.raw);
-                        try self.w("] = ");
-                        try self.writeQuotedEnumKey(key);
-                        try self.w(";");
-                        next_auto_value = (std.fmt.parseInt(i64, n.raw, 10) catch 0) + 1;
-                    },
-                    else => {
-                        try self.w("_E[_E[");
-                        try self.writeQuotedEnumKey(key);
-                        try self.w("] = ");
-                        try self.gen(init_id);
-                        try self.w("] = ");
-                        try self.writeQuotedEnumKey(key);
-                        try self.w(";");
-                        next_auto_value = null;
-                    },
-                }
-            } else {
-                const value = next_auto_value orelse 0;
-                try self.w("_E[_E[");
-                try self.writeQuotedEnumKey(key);
-                try self.w("] = ");
-                try self.wi64(value);
-                try self.w("] = ");
-                try self.writeQuotedEnumKey(key);
-                try self.w(";");
-                next_auto_value = value + 1;
-            }
-        }
-        try self.nl();
-        try self.w("return _E;");
-        self.dedent();
-        try self.nl();
-        try self.w("})(");
-        try self.w(name);
-        try self.w(" || {});");
-    }
-
-    fn genNamespaceDecl(self: *Codegen, ns: ast.TsNamespaceDecl) !void {
-        const name = self.arena.get(ns.id).ident.name;
-        if (self.scopeContainsName(name)) {
-            try self.w(name);
-            try self.w(" = (function(_N) {");
-        } else {
-            try self.w("var ");
-            try self.w(name);
-            try self.w(" = (function(_N) {");
-        }
-        self.indent();
-        try self.pushMergeScope(ns.body);
-        defer self.popMergeScope();
-        for (ns.body) |stmt| {
-            if (self.isOmittedStatement(stmt)) {
-                self.consumeMergeDeclForStmt(stmt);
-                continue;
-            }
-
-            try self.nl();
-            try self.genNamespaceBodyStmt(stmt, "_N");
-            try self.recordScopeBindingsForStmt(stmt);
-            self.consumeMergeDeclForStmt(stmt);
-        }
-        try self.nl();
-        try self.w("return _N;");
-        self.dedent();
-        try self.nl();
-        try self.w("})(");
-        try self.w(name);
-        try self.w(" || {});");
-    }
-
-    fn genNamespaceBodyStmt(self: *Codegen, stmt_id: NodeId, ns_name: []const u8) !void {
-        switch (self.arena.get(stmt_id).*) {
-            .export_decl => |exp| switch (exp.kind) {
-                .decl => |decl_id| {
-                    try self.gen(decl_id);
-                    try self.genNamespaceDeclAssignments(decl_id, ns_name);
-                },
-                .named => |n| if (n.source == null) {
-                    for (n.specifiers) |s| {
-                        try self.nl();
-                        try self.w(ns_name);
-                        try self.wb('.');
-                        try self.gen(s.exported);
-                        try self.w(" = ");
-                        try self.gen(s.local);
-                        try self.w(";");
-                    }
-                },
-                .default_expr => |expr_id| {
-                    try self.w(ns_name);
-                    try self.w(".default = ");
-                    try self.gen(expr_id);
-                    try self.w(";");
-                },
-                .default_decl => |decl_id| {
-                    try self.gen(decl_id);
-                    try self.nl();
-                    try self.w(ns_name);
-                    try self.w(".default = ");
-                    try self.genNamespaceDeclName(decl_id);
-                    try self.w(";");
-                },
-                .all => {},
-            },
-            .ts_namespace => |n| {
-                try self.gen(stmt_id);
-                const inner_name = self.arena.get(n.id).ident.name;
-                try self.nl();
-                try self.w(ns_name);
-                try self.wb('.');
-                try self.w(inner_name);
-                try self.w(" = ");
-                try self.w(inner_name);
-                try self.wb(';');
-            },
-            else => try self.gen(stmt_id),
-        }
-    }
-
-    fn genNamespaceDeclAssignments(self: *Codegen, decl_id: NodeId, ns_name: []const u8) !void {
-        switch (self.arena.get(decl_id).*) {
-            .var_decl => |v| {
-                for (v.declarators) |d| {
-                    switch (self.arena.get(d.id).*) {
-                        .ident => |id| {
-                            try self.nl();
-                            try self.w(ns_name);
-                            try self.wb('.');
-                            try self.w(id.name);
-                            try self.w(" = ");
-                            try self.w(id.name);
-                            try self.wb(';');
-                        },
-                        else => {},
-                    }
-                }
-            },
-            .fn_decl => |f| if (f.id) |id| {
-                const name = self.arena.get(id).ident.name;
-                try self.nl();
-                try self.w(ns_name);
-                try self.wb('.');
-                try self.w(name);
-                try self.w(" = ");
-                try self.w(name);
-                try self.wb(';');
-            },
-            .class_decl => |c| if (c.id) |id| {
-                const name = self.arena.get(id).ident.name;
-                try self.nl();
-                try self.w(ns_name);
-                try self.wb('.');
-                try self.w(name);
-                try self.w(" = ");
-                try self.w(name);
-                try self.wb(';');
-            },
-            .ts_enum => |e| {
-                const name = self.arena.get(e.id).ident.name;
-                try self.nl();
-                try self.w(ns_name);
-                try self.wb('.');
-                try self.w(name);
-                try self.w(" = ");
-                try self.w(name);
-                try self.wb(';');
-            },
-            .ts_namespace => |n| {
-                const name = self.arena.get(n.id).ident.name;
-                try self.nl();
-                try self.w(ns_name);
-                try self.wb('.');
-                try self.w(name);
-                try self.w(" = ");
-                try self.w(name);
-                try self.wb(';');
-            },
-            else => {},
-        }
-    }
-
-    fn genNamespaceDeclName(self: *Codegen, decl_id: NodeId) !void {
-        switch (self.arena.get(decl_id).*) {
-            .fn_decl => |f| if (f.id) |id| return self.gen(id),
-            .class_decl => |c| if (c.id) |id| return self.gen(id),
-            .ts_namespace => |n| return self.gen(n.id),
-            .ts_enum => |e| return self.gen(e.id),
-            else => {},
-        }
-        try self.w("undefined");
-    }
 };
-
-fn enumMemberKey(arena: *const ast.Arena, id: NodeId) []const u8 {
-    return switch (arena.get(id).*) {
-        .ident => |ident| ident.name,
-        .str_lit => |lit| lit.value,
-        .num_lit => |lit| lit.raw,
-        else => "",
-    };
-}
 
 fn extractDeclName(arena: *const ast.Arena, id: NodeId) ?[]const u8 {
     return switch (arena.get(id).*) {

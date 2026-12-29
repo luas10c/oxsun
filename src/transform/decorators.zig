@@ -293,6 +293,11 @@ fn transformNestedInStmt(
             const body = try transformStmtSlot(arena, alloc, cfg, s.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
             arena.getMut(stmt_id).while_stmt.body = body;
         },
+        .with_stmt => |s| {
+            try transformExprContainers(arena, alloc, cfg, s.object, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            const body = try transformStmtSlot(arena, alloc, cfg, s.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
+            arena.getMut(stmt_id).with_stmt.body = body;
+        },
         .labeled_stmt => |s| {
             const body = try transformStmtSlot(arena, alloc, cfg, s.body, needs_decorate_helper, needs_metadata_helper, needs_param_helper);
             arena.getMut(stmt_id).labeled_stmt.body = body;
@@ -1728,12 +1733,7 @@ fn handleDecoratedExportDefaultClass(
         for (node.class_decl.body) |*m| m.decorators = &.{};
     }
 
-    if (class.id == null) {
-        try new_body.append(alloc, class_node_id);
-        return;
-    }
-
-    const class_name_id = class.id.?;
+    const class_name_id = class.id orelse try makeIdent(arena, "default_1");
     const class_name = arena.get(class_name_id).ident.name;
 
     const var_id = try classToLetExpr(arena, alloc, class_node_id, class, class_name);
@@ -1866,7 +1866,9 @@ fn emitMemberDecorateStmts(
 ) anyerror!void {
     if (!cfg.legacy) return;
 
-    for (member_infos) |info| {
+    // Instance members are decorated before static ones, whatever their order in the class.
+    for ([_]bool{ false, true }) |static_pass| for (member_infos) |info| {
+        if (info.is_static != static_pass) continue;
         var elems = std.ArrayListUnmanaged(?NodeId).empty;
         defer elems.deinit(alloc);
         for (info.decorators) |d| try elems.append(alloc, d);
@@ -1913,7 +1915,7 @@ fn emitMemberDecorateStmts(
         };
 
         const desc_id = switch (info.kind) {
-            .method, .getter, .setter => try arena.push(.{ .null_lit = .{ .span = ZERO_SPAN } }),
+            .method, .getter, .setter, .auto_accessor => try arena.push(.{ .null_lit = .{ .span = ZERO_SPAN } }),
             .field => blk: {
                 const zero = try arena.push(.{ .num_lit = .{ .raw = "0", .span = ZERO_SPAN } });
                 break :blk try arena.push(.{ .unary_expr = .{
@@ -1941,7 +1943,7 @@ fn emitMemberDecorateStmts(
         const s = try arena.push(.{ .expr_stmt = .{ .expr = call_id, .span = ZERO_SPAN } });
         try new_body.append(alloc, s);
         needs_decorate_helper.* = true;
-    }
+    };
 }
 
 fn buildConstructorParamDecoratorCalls(

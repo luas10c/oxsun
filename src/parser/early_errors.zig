@@ -7,6 +7,8 @@ const Span = ast.Span;
 const DeclKind = enum {
     let_decl,
     const_decl,
+    /// `e` of `catch (e)`, which `var e` can declare again.
+    catch_param,
     class_decl,
     fn_decl,
     fn_special, // generator or async function
@@ -120,6 +122,10 @@ fn checkPrivateRefsNode(
         },
         .while_stmt => |s| {
             if (checkPrivateRefsNode(arena, alloc, s.cond, env)) |err| return err;
+            return checkPrivateRefsNode(arena, alloc, s.body, env);
+        },
+        .with_stmt => |s| {
+            if (checkPrivateRefsNode(arena, alloc, s.object, env)) |err| return err;
             return checkPrivateRefsNode(arena, alloc, s.body, env);
         },
         .for_stmt => |s| {
@@ -375,6 +381,10 @@ fn checkSuperNode(
         },
         .while_stmt => |s| {
             if (checkSuperNode(arena, s.cond, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
+            return checkSuperNode(arena, s.body, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
+        },
+        .with_stmt => |s| {
+            if (checkSuperNode(arena, s.object, method_nodes, derived_ctors, allow_super_prop, allow_super_call)) |err| return err;
             return checkSuperNode(arena, s.body, method_nodes, derived_ctors, allow_super_prop, allow_super_call);
         },
         .for_stmt => |s| {
@@ -704,6 +714,10 @@ fn checkNewTarget(arena: *const ast.Arena, id: NodeId, allow: bool) ?Error {
         },
         .while_stmt => |s| {
             if (checkNewTarget(arena, s.cond, allow)) |err| return err;
+            return checkNewTarget(arena, s.body, allow);
+        },
+        .with_stmt => |s| {
+            if (checkNewTarget(arena, s.object, allow)) |err| return err;
             return checkNewTarget(arena, s.body, allow);
         },
         .for_stmt => |s| {
@@ -1401,6 +1415,11 @@ fn checkStmt(
             if (checkSingleStmtDecl(arena, s.body, cur.is_strict, false)) |err| return err;
             return checkStmt(arena, alloc, s.body, scopes, in_fn);
         },
+        .with_stmt => |s| {
+            if (cur.is_strict) return .{ .span = s.span, .message = "'with' statement is not allowed in strict mode" };
+            if (checkSingleStmtDecl(arena, s.body, cur.is_strict, false)) |err| return err;
+            return checkStmt(arena, alloc, s.body, scopes, in_fn);
+        },
         .throw_stmt => |t| {
             if (cur.is_strict) return checkStrictExpr(arena, t.argument, cur.in_gen);
         },
@@ -1451,7 +1470,8 @@ fn checkStmt(
                 scopes.append(alloc, &catch_scope) catch return null;
                 var err: ?Error = null;
                 if (h.param) |p| {
-                    err = checkPatBinding(arena, alloc, p, .let_decl, &catch_scope, scopes);
+                    const kind: DeclKind = if (arena.get(p).* == .ident) .catch_param else .let_decl;
+                    err = checkPatBinding(arena, alloc, p, kind, &catch_scope, scopes);
                 }
                 if (err == null) err = checkStmt(arena, alloc, h.body, scopes, in_fn);
                 _ = scopes.pop();
@@ -1722,6 +1742,7 @@ fn checkBreakContinueNode(
             if (s.alternate) |a| return checkBreakContinueNode(arena, alloc, a, loop_depth, switch_depth, labels);
         },
         .while_stmt => |s| return checkBreakContinueNode(arena, alloc, s.body, loop_depth + 1, switch_depth, labels),
+        .with_stmt => |s| return checkBreakContinueNode(arena, alloc, s.body, loop_depth, switch_depth, labels),
         .for_stmt => |s| return checkBreakContinueNode(arena, alloc, s.body, loop_depth + 1, switch_depth, labels),
         .switch_stmt => |sw| {
             for (sw.cases) |c| {
@@ -1828,6 +1849,7 @@ fn checkNestedModuleDecls(arena: *const ast.Arena, id: NodeId, is_top_level: boo
             if (s.alternate) |a| return checkNestedModuleDecls(arena, a, false);
         },
         .while_stmt => |s| return checkNestedModuleDecls(arena, s.body, false),
+        .with_stmt => |s| return checkNestedModuleDecls(arena, s.body, false),
         .for_stmt => |s| return checkNestedModuleDecls(arena, s.body, false),
         .try_stmt => |t| {
             if (checkNestedModuleDecls(arena, t.block, false)) |err| return err;
@@ -1969,7 +1991,9 @@ fn checkStrictExpr(arena: *const ast.Arena, id: NodeId, in_gen: bool) ?Error {
             return checkStrictExpr(arena, b.right, in_gen);
         },
         .unary_expr => |u| {
-            if (u.op == .delete and arena.get(u.argument).* == .ident) {
+            if (u.op == .delete and arena.get(u.argument).* == .ident and
+                !std.mem.eql(u8, arena.get(u.argument).ident.name, "this"))
+            {
                 return .{ .span = u.span, .message = "Delete of an unqualified identifier in strict mode" };
             }
             return checkStrictExpr(arena, u.argument, in_gen);
@@ -2155,6 +2179,7 @@ fn declareVar(
         idx -= 1;
         const s = scopes.items[idx];
         if (s.lexical.get(name)) |prev| {
+            if (prev == .catch_param) continue;
             if (prev != .param and (prev != .fn_decl or !s.is_fn_or_program)) {
                 return .{ .span = span, .message = "Identifier has already been declared" };
             }

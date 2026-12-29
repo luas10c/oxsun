@@ -1,346 +1,144 @@
 const std = @import("std");
 const ast = @import("parser").ast;
+const bindings = @import("bindings.zig");
+const scope_walker = @import("scope_walker.zig");
+const Declaration = scope_walker.Declaration;
+const NodeId = ast.NodeId;
+const ScopeKind = scope_walker.ScopeKind;
 
-pub fn elideTypeOnlyImports(
-    arena: *ast.Arena,
-    alloc: std.mem.Allocator,
-    program_id: ast.NodeId,
-) !void {
-    var has_imports = false;
+/// Marks imports that are never used as a value as type-only or `declare`, so `stripTypes` removes them.
+pub fn elideTypeOnlyImports(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) !void {
     const root = arena.get(program_id);
     if (root.* != .program) return;
-    for (root.program.body) |stmt_id| {
-        if (arena.get(stmt_id).* == .import_decl) {
-            has_imports = true;
-            break;
-        }
-    }
-    if (!has_imports) return;
 
-    var refs = std.StringHashMapUnmanaged(void).empty;
-    defer refs.deinit(alloc);
+    var finder = Finder{ .arena = arena, .alloc = alloc };
+    defer finder.imports.deinit(alloc);
+    defer finder.shadows.deinit(alloc);
+    defer finder.hidden.deinit(alloc);
+    defer finder.scopes.deinit(alloc);
+    defer finder.aliases.deinit(alloc);
+    for (root.program.body) |stmt| switch (arena.get(stmt).*) {
+        .import_decl => |i| for (i.specifiers) |s| {
+            const name = finder.identName(s.local);
+            if (name.len > 0) try finder.imports.put(alloc, name, .{});
+        },
+        else => {},
+    };
+    for (arena.nodes.items, 0..) |node, id| switch (node) {
+        .var_decl => |v| if (v.is_import_alias) {
+            try finder.aliases.append(alloc, @intCast(id));
+            try finder.imports.put(alloc, finder.identName(v.declarators[0].id), .{});
+        },
+        else => {},
+    };
+    if (finder.imports.count() == 0) return;
 
-    try collectValueRefs(arena, alloc, program_id, &refs);
+    // A value declared next to an import of the same name can only mean the import is a type.
+    const walker = finder.walker();
+    try walker.visit(program_id);
+    try finder.visitUsedAliases();
 
-    for (0..arena.nodes.items.len) |i| {
-        switch (arena.nodes.items[i]) {
-            .import_decl => {
-                const imp = arena.getMut(@intCast(i)).import_decl;
-                if (imp.is_type_only) continue;
-                if (imp.attributes.len > 0) continue;
-
-                for (imp.specifiers, 0..) |spec, j| {
-                    if (spec.is_type_only) continue;
-                    const name = identName(arena, spec.local);
-                    if (name.len > 0 and !refs.contains(name)) {
-                        imp.specifiers[j].is_type_only = true;
-                    }
-                }
-            },
-            else => {},
-        }
-    }
-}
-
-fn identName(arena: *ast.Arena, node_id: ast.NodeId) []const u8 {
-    return switch (arena.get(node_id).*) {
-        .ident => |id| id.name,
-        else => "",
+    for (arena.nodes.items) |node| switch (node) {
+        .import_decl => |imp| {
+            if (imp.is_type_only or imp.attributes.len > 0) continue;
+            for (imp.specifiers) |*spec| {
+                const import = finder.imports.get(finder.identName(spec.local)) orelse continue;
+                if (!import.is_used) spec.is_type_only = true;
+            }
+        },
+        else => {},
     };
 }
 
-fn collectValueRefs(
+const Import = struct {
+    is_used: bool = false,
+    /// How many enclosing scopes declare the same name, which then does not refer to the import.
+    shadow_depth: u32 = 0,
+};
+
+const Finder = struct {
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
-    node_id: ast.NodeId,
-    refs: *std.StringHashMapUnmanaged(void),
-) std.mem.Allocator.Error!void {
-    switch (arena.get(node_id).*) {
-        .ident => |id| try refs.put(alloc, id.name, {}),
+    imports: std.StringHashMapUnmanaged(Import) = .empty,
+    /// Shadowed names of the scopes being visited, innermost last.
+    shadows: std.ArrayListUnmanaged([]const u8) = .empty,
+    /// Shadow depths that aliases of the scopes being visited replaced.
+    hidden: std.ArrayListUnmanaged(struct { name: []const u8, depth: u32 }) = .empty,
+    /// How long the lists above were when each scope being visited was opened.
+    scopes: std.ArrayListUnmanaged(struct { shadows: usize, hidden: usize }) = .empty,
+    /// `import x = N.y` declarations that no value reference was found for yet.
+    aliases: std.ArrayListUnmanaged(NodeId) = .empty,
 
-        .ts_type_annotation,
-        .ts_type_ref,
-        .ts_qualified_name,
-        .ts_union,
-        .ts_intersection,
-        .ts_array_type,
-        .ts_tuple,
-        .ts_keyword,
-        .ts_interface,
-        .raw_decl,
-        => {},
-
-        .ts_type_alias => {},
-
-        .ts_as_expr => |e| try collectValueRefs(arena, alloc, e.expr, refs),
-        .ts_satisfies => |e| try collectValueRefs(arena, alloc, e.expr, refs),
-        .ts_instantiation => |e| try collectValueRefs(arena, alloc, e.expr, refs),
-        .ts_non_null => |e| try collectValueRefs(arena, alloc, e.expr, refs),
-        .ts_type_assert => |e| try collectValueRefs(arena, alloc, e.expr, refs),
-
-        .program => |p| for (p.body) |s| try collectValueRefs(arena, alloc, s, refs),
-        .block => |b| for (b.body) |s| try collectValueRefs(arena, alloc, s, refs),
-
-        .var_decl => |v| for (v.declarators) |d| {
-            try collectValueRefs(arena, alloc, d.id, refs);
-            if (d.init) |init| try collectValueRefs(arena, alloc, init, refs);
-        },
-        .fn_decl => |f| {
-            if (f.id) |id| try collectValueRefs(arena, alloc, id, refs);
-            for (f.param_decorators) |param_decs| for (param_decs) |d| try collectValueRefs(arena, alloc, d, refs);
-            for (f.params) |p| try collectValueRefs(arena, alloc, p, refs);
-            for (f.param_defaults) |d| if (d) |dd| try collectValueRefs(arena, alloc, dd, refs);
-            try collectValueRefs(arena, alloc, f.body, refs);
-        },
-        .class_decl => |c| {
-            if (c.id) |id| try collectValueRefs(arena, alloc, id, refs);
-            if (c.super_class) |s| try collectValueRefs(arena, alloc, s, refs);
-            for (c.decorators) |d| try collectValueRefs(arena, alloc, d, refs);
-            for (c.body) |m| try collectMember(arena, alloc, m, refs);
-        },
-        .ts_namespace => |n| {
-            try collectValueRefs(arena, alloc, n.id, refs);
-            for (n.body) |stmt| try collectValueRefs(arena, alloc, stmt, refs);
-        },
-
-        .import_decl => {},
-        .export_decl => |e| switch (e.kind) {
-            .named => |n| if (n.source == null) {
-                for (n.specifiers) |s| {
-                    if (!s.is_type_only) try collectValueRefs(arena, alloc, s.local, refs);
-                }
-            },
-            .default_expr => |x| try collectValueRefs(arena, alloc, x, refs),
-            .default_decl => |x| try collectValueRefs(arena, alloc, x, refs),
-            .decl => |x| try collectValueRefs(arena, alloc, x, refs),
-            .all => {},
-        },
-
-        .expr_stmt => |s| try collectValueRefs(arena, alloc, s.expr, refs),
-        .return_stmt => |s| if (s.argument) |a| try collectValueRefs(arena, alloc, a, refs),
-        .throw_stmt => |s| try collectValueRefs(arena, alloc, s.argument, refs),
-        .labeled_stmt => |s| try collectValueRefs(arena, alloc, s.body, refs),
-        .break_continue => {},
-        .debugger_stmt => {},
-        .empty_stmt => {},
-        .if_stmt => |s| {
-            try collectValueRefs(arena, alloc, s.cond, refs);
-            try collectValueRefs(arena, alloc, s.consequent, refs);
-            if (s.alternate) |alt| try collectValueRefs(arena, alloc, alt, refs);
-        },
-        .for_stmt => |s| {
-            if (s.init) |x| try collectValueRefs(arena, alloc, x, refs);
-            if (s.cond) |x| try collectValueRefs(arena, alloc, x, refs);
-            if (s.update) |x| try collectValueRefs(arena, alloc, x, refs);
-            try collectValueRefs(arena, alloc, s.body, refs);
-        },
-        .while_stmt => |s| {
-            try collectValueRefs(arena, alloc, s.cond, refs);
-            try collectValueRefs(arena, alloc, s.body, refs);
-        },
-        .switch_stmt => |s| {
-            try collectValueRefs(arena, alloc, s.disc, refs);
-            for (s.cases) |case| {
-                if (case.cond) |t| try collectValueRefs(arena, alloc, t, refs);
-                for (case.body) |stmt| try collectValueRefs(arena, alloc, stmt, refs);
-            }
-        },
-        .try_stmt => |s| {
-            try collectValueRefs(arena, alloc, s.block, refs);
-            if (s.handler) |h| {
-                if (h.param) |p| try collectValueRefs(arena, alloc, p, refs);
-                try collectValueRefs(arena, alloc, h.body, refs);
-            }
-            if (s.finalizer) |f| try collectValueRefs(arena, alloc, f, refs);
-        },
-
-        .binary_expr => |e| {
-            try collectValueRefs(arena, alloc, e.left, refs);
-            try collectValueRefs(arena, alloc, e.right, refs);
-        },
-        .unary_expr => |e| try collectValueRefs(arena, alloc, e.argument, refs),
-        .update_expr => |e| try collectValueRefs(arena, alloc, e.argument, refs),
-        .assign_expr => |e| {
-            try collectValueRefs(arena, alloc, e.left, refs);
-            try collectValueRefs(arena, alloc, e.right, refs);
-        },
-        .call_expr => |e| {
-            try collectValueRefs(arena, alloc, e.callee, refs);
-            for (e.args) |a| try collectValueRefs(arena, alloc, a.expr, refs);
-        },
-        .member_expr => |e| {
-            try collectValueRefs(arena, alloc, e.object, refs);
-            if (e.computed) try collectValueRefs(arena, alloc, e.prop, refs);
-        },
-        .new_expr => |e| {
-            try collectValueRefs(arena, alloc, e.callee, refs);
-            for (e.args) |a| try collectValueRefs(arena, alloc, a.expr, refs);
-        },
-        .seq_expr => |e| for (e.exprs) |x| try collectValueRefs(arena, alloc, x, refs),
-        .cond_expr => |e| {
-            if (isDecoratorMetadataTypeFallback(arena, e)) return;
-            try collectValueRefs(arena, alloc, e.cond, refs);
-            try collectValueRefs(arena, alloc, e.consequent, refs);
-            try collectValueRefs(arena, alloc, e.alternate, refs);
-        },
-        .arrow_fn => |f| {
-            for (f.params) |p| try collectValueRefs(arena, alloc, p, refs);
-            for (f.param_defaults) |d| if (d) |dd| try collectValueRefs(arena, alloc, dd, refs);
-            try collectValueRefs(arena, alloc, f.body, refs);
-        },
-        .fn_expr => |f| {
-            if (f.id) |id| try collectValueRefs(arena, alloc, id, refs);
-            for (f.param_decorators) |param_decs| for (param_decs) |d| try collectValueRefs(arena, alloc, d, refs);
-            for (f.params) |p| try collectValueRefs(arena, alloc, p, refs);
-            for (f.param_defaults) |d| if (d) |dd| try collectValueRefs(arena, alloc, dd, refs);
-            try collectValueRefs(arena, alloc, f.body, refs);
-        },
-        .class_expr => |c| {
-            if (c.id) |id| try collectValueRefs(arena, alloc, id, refs);
-            if (c.super_class) |s| try collectValueRefs(arena, alloc, s, refs);
-            for (c.body) |m| try collectMember(arena, alloc, m, refs);
-        },
-        .object_expr => |o| for (o.props) |prop| switch (prop) {
-            .kv => |kv| {
-                if (kv.computed) try collectValueRefs(arena, alloc, kv.key, refs);
-                try collectValueRefs(arena, alloc, kv.value, refs);
-            },
-            .shorthand => |s| try collectValueRefs(arena, alloc, s, refs),
-            .spread => |s| try collectValueRefs(arena, alloc, s, refs),
-            .method => |m| {
-                if (m.computed) try collectValueRefs(arena, alloc, m.key, refs);
-                try collectValueRefs(arena, alloc, m.value, refs);
-            },
-        },
-        .array_expr => |a| for (a.elements) |el| {
-            if (el) |e| try collectValueRefs(arena, alloc, e, refs);
-        },
-        .template_lit => |t| for (t.exprs) |e| try collectValueRefs(arena, alloc, e, refs),
-        .tagged_template => |t| {
-            try collectValueRefs(arena, alloc, t.tag, refs);
-            try collectValueRefs(arena, alloc, t.quasi, refs);
-        },
-        .spread_elem => |s| try collectValueRefs(arena, alloc, s.argument, refs),
-        .yield_expr => |e| if (e.argument) |a| try collectValueRefs(arena, alloc, a, refs),
-        .await_expr => |e| try collectValueRefs(arena, alloc, e.argument, refs),
-
-        .assign_pat => |p| {
-            try collectValueRefs(arena, alloc, p.left, refs);
-            try collectValueRefs(arena, alloc, p.right, refs);
-        },
-        .rest_elem => |r| try collectValueRefs(arena, alloc, r.argument, refs),
-        .object_pat => |p| {
-            for (p.props) |prop| switch (prop) {
-                .assign => |a| {
-                    if (a.computed) try collectValueRefs(arena, alloc, a.key, refs);
-                    if (a.value) |v| try collectValueRefs(arena, alloc, v, refs);
-                },
-                .rest => |r| try collectValueRefs(arena, alloc, r, refs),
-            };
-            if (p.rest) |r| try collectValueRefs(arena, alloc, r, refs);
-        },
-        .array_pat => |p| {
-            for (p.elements) |el| if (el) |e| try collectValueRefs(arena, alloc, e, refs);
-            if (p.rest) |r| try collectValueRefs(arena, alloc, r, refs);
-        },
-
-        .ts_enum => |e| {
-            try collectValueRefs(arena, alloc, e.id, refs);
-            for (e.members) |m| {
-                try collectValueRefs(arena, alloc, m.id, refs);
-                if (m.init) |init| try collectValueRefs(arena, alloc, init, refs);
-            }
-        },
-
-        .jsx_element => |e| {
-            try collectJsxName(arena, alloc, e.opening.name, refs);
-            for (e.opening.attrs) |attr| switch (attr) {
-                .named => |kv| if (kv.value) |v| try collectValueRefs(arena, alloc, v, refs),
-                .spread => |s| try collectValueRefs(arena, alloc, s, refs),
-            };
-            for (e.children) |child| try collectValueRefs(arena, alloc, child, refs);
-        },
-        .jsx_fragment => |f| for (f.children) |c| try collectValueRefs(arena, alloc, c, refs),
-        .jsx_expr_container => |c| if (c.expr) |e| try collectValueRefs(arena, alloc, e, refs),
-
-        .num_lit,
-        .str_lit,
-        .bool_lit,
-        .null_lit,
-        .undefined_ref,
-        .new_target,
-        .regex_lit,
-        .import_meta,
-        .import_call,
-        .jsx_text,
-        .jsx_name,
-        .jsx_member_expr,
-        => {},
-
-        .raw_js => |raw| try collectRawJsRefs(alloc, raw.code, refs),
+    fn walker(self: *Finder) scope_walker.ScopeWalker(Finder) {
+        return .{ .arena = self.arena, .handler = self };
     }
-}
 
-fn collectRawJsRefs(
-    alloc: std.mem.Allocator,
-    code: []const u8,
-    refs: *std.StringHashMapUnmanaged(void),
-) std.mem.Allocator.Error!void {
-    if (std.mem.startsWith(u8, code, "//") or std.mem.startsWith(u8, code, "/*")) return;
+    fn identName(self: *Finder, id: NodeId) []const u8 {
+        return switch (self.arena.get(id).*) {
+            .ident => |i| i.name,
+            else => "",
+        };
+    }
 
-    var i: usize = 0;
-    var quote: u8 = 0;
-    while (i < code.len) {
-        const c = code[i];
-        if (quote != 0) {
-            if (c == '\\') {
-                i += @min(@as(usize, 2), code.len - i);
-            } else {
-                if (c == quote) quote = 0;
+    /// What an alias refers to is only used when the alias is.
+    fn visitUsedAliases(self: *Finder) !void {
+        var i: usize = 0;
+        while (i < self.aliases.items.len) {
+            const decl = self.arena.get(self.aliases.items[i]).var_decl;
+            if (!self.imports.get(self.identName(decl.declarators[0].id)).?.is_used) {
                 i += 1;
+                continue;
             }
-            continue;
+            _ = self.aliases.swapRemove(i);
+            if (decl.declarators[0].init) |target| try self.walker().visit(target);
+            i = 0;
         }
-        if (c == '"' or c == '\'' or c == '`') {
-            quote = c;
-            i += 1;
-            continue;
-        }
-        if (std.ascii.isAlphabetic(c) or c == '_' or c == '$') {
-            const start = i;
-            i += 1;
-            while (i < code.len and (std.ascii.isAlphanumeric(code[i]) or code[i] == '_' or code[i] == '$')) i += 1;
-            if (start > 0 and code[start - 1] == '.') continue;
-            try refs.put(alloc, code[start..i], {});
-            continue;
-        }
-        i += 1;
+        for (self.aliases.items) |id| self.arena.getMut(id).var_decl.is_declare = true;
     }
-}
 
-fn collectJsxName(
-    arena: *ast.Arena,
-    alloc: std.mem.Allocator,
-    node_id: ast.NodeId,
-    refs: *std.StringHashMapUnmanaged(void),
-) std.mem.Allocator.Error!void {
-    switch (arena.get(node_id).*) {
-        .ident => |id| try refs.put(alloc, id.name, {}),
-        .jsx_member_expr => |m| try collectJsxName(arena, alloc, m.object, refs),
-        else => {},
+    pub fn open(self: *Finder, _: ScopeKind, statements: []const NodeId) !void {
+        try self.scopes.append(self.alloc, .{ .shadows = self.shadows.items.len, .hidden = self.hidden.items.len });
+        // An alias declared here hides what the enclosing scopes declare under its name.
+        for (statements) |stmt| switch (self.arena.get(bindings.declarationOf(self.arena, stmt)).*) {
+            .var_decl => |v| if (v.is_import_alias) {
+                const name = self.identName(v.declarators[0].id);
+                const import = self.imports.getPtr(name).?;
+                try self.hidden.append(self.alloc, .{ .name = name, .depth = import.shadow_depth });
+                import.shadow_depth = 0;
+            },
+            else => {},
+        };
     }
-}
 
-fn collectMember(
-    arena: *ast.Arena,
-    alloc: std.mem.Allocator,
-    m: ast.ClassMember,
-    refs: *std.StringHashMapUnmanaged(void),
-) std.mem.Allocator.Error!void {
-    for (m.decorators) |d| try collectValueRefs(arena, alloc, d, refs);
-    if (m.is_computed) try collectValueRefs(arena, alloc, m.key, refs);
-    if (m.value) |v| try collectValueRefs(arena, alloc, v, refs);
-}
+    pub fn close(self: *Finder) void {
+        const mark = self.scopes.pop().?;
+        for (self.shadows.items[mark.shadows..]) |name| self.imports.getPtr(name).?.shadow_depth -= 1;
+        self.shadows.shrinkRetainingCapacity(mark.shadows);
+        while (self.hidden.items.len > mark.hidden) {
+            const alias = self.hidden.pop().?;
+            self.imports.getPtr(alias.name).?.shadow_depth = alias.depth;
+        }
+    }
+
+    pub fn bind(self: *Finder, id: NodeId) !void {
+        const name = self.identName(id);
+        const import = self.imports.getPtr(name) orelse return;
+        import.shadow_depth += 1;
+        try self.shadows.append(self.alloc, name);
+    }
+
+    pub fn declares(_: *Finder, _: NodeId, _: Declaration) !void {}
+
+    pub fn references(self: *Finder, id: NodeId) !void {
+        const import = self.imports.getPtr(self.identName(id)) orelse return;
+        if (import.shadow_depth == 0) import.is_used = true;
+    }
+
+    pub fn skips(self: *Finder, id: NodeId) bool {
+        const node = self.arena.get(id).*;
+        return node == .cond_expr and isDecoratorMetadataTypeFallback(self.arena, node.cond_expr);
+    }
+};
 
 fn isDecoratorMetadataTypeFallback(arena: *ast.Arena, e: anytype) bool {
     if (!isIdentNamed(arena, e.consequent, "Object")) return false;

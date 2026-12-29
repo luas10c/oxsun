@@ -145,6 +145,7 @@ fn removeCommentsFromNode(arena: *ast.Arena, alloc: std.mem.Allocator, node_id: 
         },
         .for_stmt => |stmt| try removeCommentsFromNode(arena, alloc, stmt.body),
         .while_stmt => |stmt| try removeCommentsFromNode(arena, alloc, stmt.body),
+        .with_stmt => |stmt| try removeCommentsFromNode(arena, alloc, stmt.body),
         .switch_stmt => |stmt| {
             for (stmt.cases) |*case| {
                 var filtered = std.ArrayListUnmanaged(NodeId).empty;

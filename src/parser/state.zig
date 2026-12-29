@@ -49,11 +49,14 @@ pub const Parser = struct {
     jsx_uses_jsxs: bool = false,
     jsx_uses_jsxdev: bool = false,
     jsx_uses_fragment: bool = false,
+    jsx_uses_create_element: bool = false,
     await_ctx: bool = false,
     in_async_fn: bool = false,
     gen_ctx: bool = false,
     saw_decorators: bool = false,
-    in_return_type: bool = false,
+    /// Start of the branch between `?` and `:`, where `(a) : T => b` is only an arrow
+    /// function if another `:` follows its body.
+    cond_true_start: u32 = std.math.maxInt(u32),
     decorator_stop_at_computed: bool = false,
     in_decorator: bool = false,
     no_in_operator: bool = false,
@@ -127,10 +130,8 @@ pub const Parser = struct {
     }
     pub fn yieldIsOperator(self: *Parser) bool {
         return switch (self.lx.peek().kind) {
-            .star => self.gen_ctx,
-            .lparen, .lbracket, .dot, .question_dot, .template_no_sub, .template_head => self.gen_ctx,
             .ident, .number, .string, .regex, .lbrace, .bang, .tilde, .plus, .minus, .plus2, .minus2, .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_this, .kw_super, .kw_null, .kw_true, .kw_false, .kw_function, .kw_class, .kw_new, .kw_delete, .kw_typeof, .kw_void, .kw_import, .kw_static, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_using => true,
-            else => false,
+            else => self.gen_ctx,
         };
     }
     pub fn awaitIsOperator(self: *Parser) bool {
@@ -155,9 +156,23 @@ pub const Parser = struct {
         self.cur = self.lx.next();
     }
 
+    pub const Snapshot = struct { parser: Parser, diag_count: usize, node_count: usize };
+    pub fn snapshot(self: *Parser) Snapshot {
+        return .{ .parser = self.*, .diag_count = self.diags.items.items.len, .node_count = self.arena.nodes.items.len };
+    }
+    /// Undoes everything parsed since `saved`. Steps stay spent, so repeated attempts are bounded.
+    pub fn rewind(self: *Parser, saved: Snapshot) void {
+        const step_budget = self.step_budget;
+        const step_budget_exceeded = self.step_budget_exceeded;
+        self.* = saved.parser;
+        self.step_budget = step_budget;
+        self.step_budget_exceeded = step_budget_exceeded;
+        self.diags.items.shrinkRetainingCapacity(saved.diag_count);
+        self.arena.nodes.shrinkRetainingCapacity(saved.node_count);
+    }
+
     pub fn eatSemicolonOrASI(self: *Parser) !void {
         if (self.eat(.semicolon)) return;
-        if (self.opts.typescript) return;
         if (self.cur.kind == .eof or self.cur.kind == .rbrace) return;
         if (lexer_mod.token.hasNewlineBetween(self.lx.src, self.prev_end, self.cur.span.start)) return;
         return self.reportError(self.cur.span, "Expected ';'");
@@ -281,10 +296,7 @@ pub const Parser = struct {
             try body.append(self.alloc, stmt);
         }
         if (self.step_budget_exceeded) self.budgetError();
-        if (self.opts.jsx_automatic and (self.jsx_uses_jsx or self.jsx_uses_jsxs or self.jsx_uses_jsxdev or self.jsx_uses_fragment)) {
-            const import_id = try self.makeJsxRuntimeImport();
-            try body.insert(self.alloc, 0, import_id);
-        }
+        if (self.opts.jsx_automatic) try self.insertJsxRuntimeImports(&body);
         const span = @import("ast").Span{ .start = 0, .end = @intCast(self.src.len) };
         const program_id = try self.arena.pushProgram(.{ .body = try body.toOwnedSlice(self.alloc), .source_type = self.opts.source_type, .span = span });
         if (!self.opts.typescript and self.parse_error_count == 0) {
@@ -361,6 +373,7 @@ pub const Parser = struct {
     pub const parenFollowedByArrow = expressions.parenFollowedByArrow;
     pub const isArrowParamModifier = expressions.isArrowParamModifier;
     pub const parseParenExprOrArrow = expressions.parseParenExprOrArrow;
+    pub const finishParenArrow = expressions.finishParenArrow;
     pub const parseIdentExpr = expressions.parseIdentExpr;
     pub const parseObjectExpr = expressions.parseObjectExpr;
     pub const nextCanStartObjectMemberName = expressions.nextCanStartObjectMemberName;
@@ -371,12 +384,10 @@ pub const Parser = struct {
     pub const parseFnDeclStmt = declarations.parseFnDeclStmt;
     pub const parseFunctionExpression = declarations.parseFunctionExpression;
     pub const parseClassDeclStmt = declarations.parseClassDeclStmt;
-    pub const bracketGroupFollowedByMethodParams = declarations.bracketGroupFollowedByMethodParams;
-    pub const bracketGroupFollowedByColon = declarations.bracketGroupFollowedByColon;
     pub const bracketFollowedByMemberEnd = declarations.bracketFollowedByMemberEnd;
     pub const parseDecoratorList = declarations.parseDecoratorList;
     pub const peekIsIndexSignature = declarations.peekIsIndexSignature;
-    pub const ltStartsTypeArgsCall = declarations.ltStartsTypeArgsCall;
+    pub const eatTypeArgs = ts_types.eatTypeArgs;
     pub const parseClassDeclStmtWithDecorators = declarations.parseClassDeclStmtWithDecorators;
     pub const FnParams = declarations.FnParams;
     pub const parseFnParams = declarations.parseFnParams;
@@ -391,36 +402,30 @@ pub const Parser = struct {
     pub const skipBalanced = ts_types.skipBalanced;
     pub const skipTypeParams = ts_types.skipTypeParams;
     pub const parseTsType = ts_types.parseTsType;
-    pub const typeContinuesHere = ts_types.typeContinuesHere;
     pub const skipType = ts_types.skipType;
+    pub const readSlashAsDivision = ts_types.readSlashAsDivision;
 
     pub const jsxEnabled = jsx_helpers.jsxEnabled;
     pub const peekNextIsJsxTag = jsx_helpers.peekNextIsJsxTag;
-    pub const consumeJsxRaw = jsx_helpers.consumeJsxRaw;
-    pub const makeJsxRuntimeImport = jsx_helpers.makeJsxRuntimeImport;
-    pub const transformJsxToAst = jsx_helpers.transformJsxToAst;
+    pub const insertJsxRuntimeImports = jsx_helpers.insertJsxRuntimeImports;
+    pub const hasKeyAfterSpread = jsx_helpers.hasKeyAfterSpread;
     pub const jsxReadName = jsx_helpers.jsxReadName;
     pub const jsxDottedExprToNode = jsx_helpers.jsxDottedExprToNode;
     pub const jsxNameToNode = jsx_helpers.jsxNameToNode;
     pub const jsxFactoryExpr = jsx_helpers.jsxFactoryExpr;
     pub const jsxFragmentExpr = jsx_helpers.jsxFragmentExpr;
-    pub const jsxParseEmbeddedExpr = jsx_helpers.jsxParseEmbeddedExpr;
+    pub const jsxParseBraces = jsx_helpers.jsxParseBraces;
     pub const jsxBuildCallNode = jsx_helpers.jsxBuildCallNode;
     pub const jsxParseElementNode = jsx_helpers.jsxParseElementNode;
     pub const jsxParseAttrsNodes = jsx_helpers.jsxParseAttrsNodes;
     pub const jsxParseChildrenNodes = jsx_helpers.jsxParseChildrenNodes;
     pub const jsxSkipWs = jsx_helpers.skipWs;
-    pub const jsxScanBraceExpr = jsx_helpers.scanBraceExpr;
-    pub const jsxSkipTypeTokens = jsx_helpers.skipTypeTokens;
     pub const jsxIsValidIdent = jsx_helpers.isValidIdent;
 
     pub fn jsxEscapeString(self: *Parser, s: []const u8) ![]const u8 {
         return jsx_helpers.escapeString(self.alloc, s);
     }
 
-    pub const isStatementStartKind = ops.isStatementStartKind;
-    pub const typeTokenExpectsOperand = ops.typeTokenExpectsOperand;
-    pub const isTypeContinuationKind = ops.isTypeContinuationKind;
     pub const isParamNameStartKind = ops.isParamNameStartKind;
     pub const accessibilityFromName = ops.accessibilityFromName;
     pub const infixPrec = ops.infixPrec;

@@ -6,6 +6,8 @@ pub const types = @import("./types.zig");
 pub const jsx = @import("./jsx.zig");
 pub const ops = @import("./ops.zig");
 
+pub const TypeSkipper = @import("./type_skipper.zig").TypeSkipper;
+
 pub const Parser = state.Parser;
 pub const ParseOptions = state.ParseOptions;
 pub const SourceType = state.SourceType;

@@ -53,7 +53,7 @@ test "non-const enums are never inlined and keep their runtime object" {
     defer alloc.free(out);
 
     try testing.expect(std.mem.indexOf(u8, out, "E.A") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "var E = (function(_E)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "var E;\n(function(E) {") != null);
 }
 
 test "optional member access is not inlined" {

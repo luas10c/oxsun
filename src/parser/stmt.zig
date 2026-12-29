@@ -3,7 +3,6 @@ const ast = @import("ast");
 const lexer_mod = @import("lexer");
 const diagnostics = @import("diagnostics");
 const ops = @import("./ops.zig");
-const jsx_helpers = @import("./jsx.zig");
 const Parser = @import("./state.zig").Parser;
 
 fn expr_span(arena: *ast.Arena, id: ast.NodeId) ast.Span {
@@ -25,12 +24,14 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         self.advance();
         return try self.arena.push(.{ .empty_stmt = .{ .span = .{ .start = start_pos, .end = self.cur.span.start } } });
     }
-    if (self.opts.decorators and self.cur.kind == .at) {
+    if (self.cur.kind == .at) {
         const decorators = try self.parseDecoratorList();
+        eatAbstractOfClass(self);
         if (self.cur.kind == .kw_class) return self.parseClassDeclStmtWithDecorators(decorators);
         if (self.cur.kind == .kw_export) {
             self.advance();
             const is_default = self.eat(.kw_default);
+            eatAbstractOfClass(self);
             if (self.cur.kind == .kw_class) {
                 const class_id = try self.parseClassDeclStmtWithDecorators(decorators);
                 const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
@@ -42,7 +43,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         }
         return error.ParseError;
     }
-    if (self.cur.kind == .ident or self.cur.kind == .kw_await or self.cur.kind == .kw_yield) {
+    if (ops.isBindingNameKind(self.cur.kind)) {
         const nxt = self.lx.peek();
         if (nxt.kind == .colon) {
             const saved = self.cur;
@@ -98,30 +99,47 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         return self.parseVarDecl();
     }
     if (self.opts.typescript and self.cur.kind == .kw_enum) return self.parseEnumDeclStmt(false);
-    if (self.opts.typescript and (self.cur.kind == .kw_namespace or self.cur.kind == .kw_module)) return self.parseNamespaceDeclStmt();
+    if (self.opts.typescript and (self.cur.kind == .kw_namespace or self.cur.kind == .kw_module) and startsContextualDecl(self)) return self.parseNamespaceDeclStmt();
     if (self.opts.typescript and self.cur.kind == .kw_abstract and self.lx.peek().kind == .kw_class) {
         self.advance();
         return self.parseClassDeclStmt();
     }
-    const is_raw_type_kw = self.cur.kind == .kw_interface or self.cur.kind == .kw_type or
+    const is_raw_type_kw = ((self.cur.kind == .kw_interface or self.cur.kind == .kw_type) and startsContextualDecl(self)) or
         (self.cur.kind == .kw_declare and (self.lx.peek().kind == .kw_interface or self.lx.peek().kind == .kw_type));
     if (self.opts.typescript and is_raw_type_kw) {
         const raw_kind: @import("ast").RawDeclKind = if (self.cur.kind == .kw_interface or
             (self.cur.kind == .kw_declare and self.lx.peek().kind == .kw_interface)) .interface else .type_alias;
         if (self.cur.kind == .kw_declare) self.advance();
+        const name = self.lx.peek().raw;
         self.skipTsConstruct();
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
-        return try self.arena.push(.{ .raw_decl = .{ .kind = raw_kind, .span = sp } });
+        return try self.arena.push(.{ .raw_decl = .{ .kind = raw_kind, .name = name, .span = sp } });
     }
-    if (self.opts.typescript and self.cur.kind == .kw_declare) {
+    const next = self.lx.peek();
+    if (self.opts.typescript and next.kind == .lbrace and self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "global") and
+        !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, next.span.start))
+    {
+        // `declare` can be left out inside `declare module "x" {}`.
+        self.advance();
+        _ = try self.parseBlock();
+        return try self.arena.push(.{ .empty_stmt = .{ .span = .{ .start = start_pos, .end = self.cur.span.start } } });
+    }
+    if (self.opts.typescript and self.cur.kind == .kw_declare and startsContextualDecl(self)) {
         self.advance(); // declare
+        if (self.cur.kind == .ident) {
+            self.advance(); // global
+            _ = try self.parseBlock();
+            const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
+            return try self.arena.push(.{ .empty_stmt = .{ .span = sp } });
+        }
         const inner = try self.parseStatement();
         const node = self.arena.getMut(inner);
         switch (node.*) {
             .var_decl => |v| {
                 v.is_declare = true;
                 for (v.declarators) |d| {
-                    if (d.init != null) {
+                    // `declare const x = 1` gives `x` the literal type 1.
+                    if (d.init != null and (v.kind != .@"const" or d.type_ann != null)) {
                         return self.reportError(d.span, "Initializers are not allowed in ambient contexts.");
                     }
                 }
@@ -148,10 +166,19 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             const module_id = try self.arena.push(.{ .ident = .{ .name = "module", .span = esp } });
             const exports_id = try self.arena.push(.{ .ident = .{ .name = "exports", .span = esp } });
             const member = try self.arena.push(.{ .member_expr = .{ .object = module_id, .prop = exports_id, .computed = false, .optional = false, .span = esp } });
-            return try self.arena.push(.{ .assign_expr = .{ .op = .eq, .left = member, .right = target, .span = esp } });
+            const assignment = try self.arena.push(.{ .assign_expr = .{ .op = .eq, .left = member, .right = target, .span = esp } });
+            return try self.arena.push(.{ .expr_stmt = .{ .expr = assignment, .span = esp } });
+        }
+        if (self.opts.typescript and self.cur.kind == .kw_as and self.lx.peek().kind == .kw_namespace) {
+            // `export as namespace N;` only declares a global for type checking.
+            self.advance();
+            self.advance();
+            _ = try self.parseIdentExpr();
+            try self.eatSemicolonOrASI();
+            return try self.arena.push(.{ .empty_stmt = .{ .span = .{ .start = start_pos, .end = self.cur.span.start } } });
         }
         if (self.opts.typescript and self.cur.kind == .kw_type and
-            (self.lx.peek().kind == .ident or self.lx.peek().kind == .lt))
+            (ops.isBindingNameKind(self.lx.peek().kind) or self.lx.peek().kind == .lt))
         {
             const decl = try self.parseStatement();
             const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
@@ -216,12 +243,9 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             var specifiers = std.ArrayListUnmanaged(@import("ast").ExportSpecifier).empty;
             while (self.cur.kind != .rbrace and self.cur.kind != .eof) {
                 var spec_type_only = false;
-                if (self.cur.kind == .kw_type) {
-                    const next = self.lx.peek().kind;
-                    if (next != .comma and next != .rbrace and next != .kw_as and next != .eof) {
-                        spec_type_only = true;
-                        self.advance();
-                    }
+                if (self.cur.kind == .kw_type and typeModifiesSpecifier(self)) {
+                    spec_type_only = true;
+                    self.advance();
                 }
                 var local: @import("ast").NodeId = 0;
                 if (self.cur.kind == .ident or self.cur.kind == .string) {
@@ -343,9 +367,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
         try self.expect(.rparen);
         const body = try self.parseStatement();
         const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
-        const obj_stmt = try self.arena.push(.{ .expr_stmt = .{ .expr = obj, .span = expr_span(self.arena, obj) } });
-        const stmts = try self.alloc.dupe(@import("ast").NodeId, &.{ obj_stmt, body });
-        return try self.arena.push(.{ .block = .{ .body = stmts, .span = sp } });
+        return try self.arena.push(.{ .with_stmt = .{ .object = obj, .body = body, .span = sp } });
     }
     if (self.cur.kind == .kw_try) return self.parseTryStmt();
     if (self.cur.kind == .kw_switch) return self.parseSwitchStmt();
@@ -353,6 +375,43 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
     try self.eatSemicolonOrASI();
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
     return try self.arena.push(.{ .expr_stmt = .{ .expr = expr, .span = sp } });
+}
+
+/// Whether `type`, `interface`, `namespace`, `module` or `declare` starts a declaration here
+/// rather than being used as a plain name.
+fn startsContextualDecl(self: *Parser) bool {
+    const next = self.lx.peek();
+    if (lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, next.span.start)) return false;
+    return switch (self.cur.kind) {
+        .kw_declare => switch (next.kind) {
+            .kw_var, .kw_let, .kw_const, .kw_using, .kw_function, .kw_async, .kw_class, .kw_abstract, .kw_enum, .kw_interface, .kw_type, .kw_namespace, .kw_module, .kw_import, .kw_export => true,
+            .ident => std.mem.eql(u8, next.raw, "global"),
+            else => false,
+        },
+        .kw_module => next.kind == .string or ops.isBindingNameKind(next.kind),
+        else => ops.isBindingNameKind(next.kind),
+    };
+}
+
+fn eatAbstractOfClass(self: *Parser) void {
+    if (self.opts.typescript and self.cur.kind == .kw_abstract and self.lx.peek().kind == .kw_class) self.advance();
+}
+
+/// Whether the `type` that starts an import or export specifier is a modifier:
+/// `{ type T }` and `{ type as as T }` yes, `{ type }` and `{ type as T }` no.
+fn typeModifiesSpecifier(self: *Parser) bool {
+    var lx = self.lx;
+    const next = lx.next().kind;
+    if (next == .comma or next == .rbrace or next == .eof) return false;
+    if (next != .kw_as) return true;
+    return switch (lx.next().kind) {
+        .comma, .rbrace => true,
+        .kw_as => switch (lx.next().kind) {
+            .comma, .rbrace => false,
+            else => true,
+        },
+        else => false,
+    };
 }
 
 pub fn parseVarDecl(self: *Parser) anyerror!@import("ast").NodeId {
@@ -403,6 +462,9 @@ pub fn parseVarDeclCore(self: *Parser, forced_kind: ?@import("ast").VarKind, is_
 }
 
 pub fn parseBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
+    const saved_no_in = self.no_in_operator;
+    if (self.cur.kind == .lbrace or self.cur.kind == .lbracket) self.no_in_operator = false;
+    defer self.no_in_operator = saved_no_in;
     switch (self.cur.kind) {
         .ident, .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static, .kw_using => {
             const raw = self.cur.raw;
@@ -667,14 +729,20 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
 
     var is_type_only = false;
     if (self.cur.kind == .kw_type) {
-        is_type_only = true;
-        self.advance();
+        var lx = self.lx;
+        // `import type from "m"` and `import type, { a } from "m"` bind the name `type`.
+        is_type_only = switch (lx.next().kind) {
+            .kw_from => switch (lx.next().kind) {
+                .kw_from, .eq => true,
+                else => false,
+            },
+            .comma, .eq => false,
+            else => true,
+        };
+        if (is_type_only) self.advance();
     }
 
     var equals_local: ?@import("ast").NodeId = null;
-    if (is_type_only and self.cur.kind == .eq) {
-        equals_local = try self.arena.push(.{ .ident = .{ .name = "type", .span = self.cur.span } });
-    }
 
     var is_deferred = false;
     if (self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "defer") and self.lx.peek().kind == .star) {
@@ -744,12 +812,18 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
         _ = self.eat(.semicolon);
         const sp2 = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
         if (is_type_only) {
-            return try self.arena.push(.{ .block = .{ .body = &.{}, .span = sp2 } });
+            return try self.arena.push(.{ .empty_stmt = .{ .span = sp2 } });
         }
         const declarator = @import("ast").VarDeclarator{ .id = local, .init = init_expr, .type_ann = null, .span = sp2 };
         const declarators = try self.alloc.alloc(@import("ast").VarDeclarator, 1);
         declarators[0] = declarator;
-        return try self.arena.pushVarDecl(.{ .kind = .@"const", .declarators = declarators, .is_await = false, .span = sp2 });
+        const is_require = self.arena.get(init_expr).* == .call_expr;
+        return try self.arena.pushVarDecl(.{
+            .kind = if (is_require) .@"const" else .@"var",
+            .declarators = declarators,
+            .is_import_alias = true,
+            .span = sp2,
+        });
     }
 
     if (self.cur.kind == .kw_from) self.advance();
@@ -785,12 +859,9 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
 pub fn parseImportNamedList(self: *Parser, specifiers: *std.ArrayListUnmanaged(@import("ast").ImportSpecifier), base_type_only: bool) !void {
     while (self.cur.kind != .rbrace and self.cur.kind != .eof) {
         var spec_type_only = base_type_only;
-        if (self.cur.kind == .kw_type) {
-            const next = self.lx.peek().kind;
-            if (next != .comma and next != .rbrace and next != .kw_as and next != .eof) {
-                spec_type_only = true;
-                self.advance();
-            }
+        if (self.cur.kind == .kw_type and typeModifiesSpecifier(self)) {
+            spec_type_only = true;
+            self.advance();
         }
         var imported: @import("ast").NodeId = 0;
         if (self.cur.kind == .ident or self.cur.kind == .string) {

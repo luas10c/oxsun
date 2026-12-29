@@ -33,6 +33,8 @@ pub const VarDecl = struct {
     declarators: []VarDeclarator,
     is_await: bool = false,
     is_declare: bool = false,
+    /// `import x = N.y`, which only exists at runtime when `x` is used as a value.
+    is_import_alias: bool = false,
     span: Span,
 };
 
@@ -110,6 +112,12 @@ pub const WhileStmt = struct {
     cond: NodeId,
     body: NodeId,
     is_do: bool,
+    span: Span,
+};
+
+pub const WithStmt = struct {
+    object: NodeId,
+    body: NodeId,
     span: Span,
 };
 
@@ -603,6 +611,8 @@ pub const TsEnumDecl = struct {
 pub const TsNamespaceDecl = struct {
     id: NodeId,
     body: []NodeId,
+    /// `namespace A.B {}`: the body is the nested namespace, which is implicitly exported.
+    is_dotted: bool = false,
     span: Span,
 };
 
@@ -685,7 +695,13 @@ pub const JsxMemberExpr = struct {
     span: Span,
 };
 
-pub const ImportCall = struct { source: NodeId, attributes: []ImportAttribute, span: Span };
+pub const ImportCall = struct {
+    /// `defer` or `source` in `import.defer("m")`; empty for a plain `import("m")`.
+    phase: []const u8 = "",
+    source: NodeId,
+    options: ?NodeId = null,
+    span: Span,
+};
 
 pub const Node = union(enum) {
     program: *Program,
@@ -700,6 +716,7 @@ pub const Node = union(enum) {
     if_stmt: IfStmt,
     for_stmt: *ForStmt,
     while_stmt: WhileStmt,
+    with_stmt: WithStmt,
     switch_stmt: *SwitchStmt,
     try_stmt: *TryStmt,
     throw_stmt: ThrowStmt,
@@ -707,7 +724,7 @@ pub const Node = union(enum) {
     break_continue: BreakContinue,
     debugger_stmt: struct { span: Span },
     import_decl: *ImportDecl,
-    raw_decl: struct { kind: RawDeclKind, span: Span },
+    raw_decl: struct { kind: RawDeclKind, name: []const u8 = "", span: Span },
     export_decl: *ExportDecl,
     ident: Ident,
     num_lit: NumLit,
@@ -780,6 +797,7 @@ pub const Node = union(enum) {
             .if_stmt => |n| n.span,
             .for_stmt => |n| n.span,
             .while_stmt => |n| n.span,
+            .with_stmt => |n| n.span,
             .switch_stmt => |n| n.span,
             .try_stmt => |n| n.span,
             .throw_stmt => |n| n.span,

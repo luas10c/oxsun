@@ -2,27 +2,6 @@ const std = @import("std");
 const ast = @import("ast");
 const lexer_mod = @import("lexer");
 
-pub fn isStatementStartKind(k: lexer_mod.TokenKind) bool {
-    return switch (k) {
-        .kw_var, .kw_let, .kw_const, .kw_function, .kw_class, .kw_interface, .kw_type, .kw_enum, .kw_namespace, .kw_module, .kw_import, .kw_export, .kw_declare, .kw_abstract, .kw_async, .kw_await, .kw_yield, .kw_return, .kw_if, .kw_for, .kw_while, .kw_do, .kw_switch, .kw_try, .kw_throw, .kw_break, .kw_continue, .kw_typeof, .kw_void, .kw_delete, .kw_new, .kw_debugger, .kw_with, .kw_this, .kw_super, .kw_true, .kw_false, .kw_null, .kw_using => true,
-        else => false,
-    };
-}
-
-pub fn typeTokenExpectsOperand(k: lexer_mod.TokenKind) bool {
-    return switch (k) {
-        .pipe, .amp, .amp2, .caret, .question, .colon, .dot, .comma, .lt, .lt2, .gt2, .gt3, .arrow, .dotdotdot, .minus, .plus, .bang, .tilde, .star, .slash, .percent, .kw_extends, .kw_keyof, .kw_typeof, .kw_infer, .kw_readonly, .kw_is, .kw_new, .kw_in, .kw_of => true,
-        else => false,
-    };
-}
-
-pub fn isTypeContinuationKind(k: lexer_mod.TokenKind) bool {
-    return switch (k) {
-        .arrow, .pipe, .amp, .amp2, .caret, .question, .colon, .dot, .lbracket, .kw_extends => true,
-        else => false,
-    };
-}
-
 pub fn isParamNameStartKind(k: lexer_mod.TokenKind) bool {
     return isBindingNameKind(k) or k == .private_name or k == .lbrace or k == .lbracket or k == .dotdotdot;
 }
@@ -48,10 +27,17 @@ pub fn infixPrec(kind: lexer_mod.TokenKind) u8 {
         .amp2 => 6,
         .pipe2 => 5,
         .question2 => 5,
-        .dot, .lbracket, .lparen, .question_dot => 19,
-        .arrow => 0,
         .comma => 1,
         else => 0,
+    };
+}
+
+/// Whether a token can begin an expression, so `a<b>c` is a comparison and `a<b>;` is not.
+pub fn startsExpression(k: lexer_mod.TokenKind) bool {
+    if (isBindingNameKind(k)) return true;
+    return switch (k) {
+        .private_name, .number, .string, .regex, .template_no_sub, .template_head, .lparen, .lbracket, .lbrace, .slash, .slash_eq, .plus, .minus, .plus2, .minus2, .bang, .tilde, .lt, .at, .kw_this, .kw_super, .kw_null, .kw_true, .kw_false, .kw_function, .kw_class, .kw_new, .kw_delete, .kw_typeof, .kw_void, .kw_import, .kw_using => true,
+        else => false,
     };
 }
 
@@ -139,6 +125,10 @@ pub fn isBindingNameKind(k: lexer_mod.TokenKind) bool {
         .kw_get, .kw_set, .kw_async, .kw_await, .kw_yield, .kw_let, .kw_type, .kw_interface, .kw_namespace, .kw_declare, .kw_abstract, .kw_override, .kw_implements, .kw_readonly, .kw_satisfies, .kw_keyof, .kw_infer, .kw_never, .kw_unknown, .kw_is, .kw_module, .kw_accessor, .kw_from, .kw_as, .kw_of, .kw_static => true,
         else => false,
     };
+}
+
+pub fn isTypeNameKind(k: lexer_mod.TokenKind) bool {
+    return isBindingNameKind(k) or k == .kw_using;
 }
 
 pub fn keywordName(k: lexer_mod.TokenKind) []const u8 {

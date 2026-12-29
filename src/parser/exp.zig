@@ -3,7 +3,6 @@ const ast = @import("ast");
 const lexer_mod = @import("lexer");
 const diagnostics = @import("diagnostics");
 const ops = @import("./ops.zig");
-const jsx_helpers = @import("./jsx.zig");
 const Parser = @import("./state.zig").Parser;
 
 fn expr_span(arena: *ast.Arena, id: ast.NodeId) ast.Span {
@@ -34,12 +33,14 @@ pub fn parseAssign(self: *Parser) anyerror!@import("ast").NodeId {
 }
 
 pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
+    const in_cond_true = self.cur.span.start == self.cond_true_start;
     const left = try self.parseCond(1);
     if (self.cur.kind == .arrow) {
-        if (@import("lexer").token.hasNewlineBetween(self.lx.src, expr_span(self.arena, left).end, self.cur.span.start)) {
+        if (@import("lexer").token.hasNewlineBetween(self.lx.src, self.prev_end, self.cur.span.start)) {
             return self.reportError(self.cur.span, "Illegal newline before arrow");
         }
         self.advance();
+        if (in_cond_true) self.cond_true_start = self.cur.span.start;
         const saved_await_ctx = self.enterFunctionCtx(false, false);
         const body = self.parseArrowBody() catch |err| {
             self.restoreFunctionCtx(saved_await_ctx);
@@ -56,6 +57,7 @@ pub fn parseAssignInner(self: *Parser) anyerror!@import("ast").NodeId {
             return self.reportError(left_span(self.arena, left), "Invalid left-hand side in assignment");
         }
         self.advance();
+        if (in_cond_true) self.cond_true_start = self.cur.span.start;
         const right = try self.parseAssign();
         const sp = left_span(self.arena, left);
         return try self.arena.push(.{ .assign_expr = .{ .left = left, .op = ops.toAssignOp(op), .right = right, .span = sp } });
@@ -139,21 +141,24 @@ pub fn parseCond(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
 }
 
 pub fn parseCondInner(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
+    const in_cond_true = self.cur.span.start == self.cond_true_start;
     const test_expr = try self.parseBinary(min_prec);
-    if (self.cur.kind == .question and !(self.opts.typescript and switch (self.lx.peek().kind) {
+    if (self.cur.kind == .question and !isBareArrow(self, test_expr) and !(self.opts.typescript and switch (self.lx.peek().kind) {
         .colon, .eq, .comma, .rparen => true,
         else => false,
     })) {
         self.advance();
         const saved_no_in = self.no_in_operator;
         self.no_in_operator = false;
+        self.cond_true_start = self.cur.span.start;
         const cons = self.parseAssign() catch |err| {
             self.no_in_operator = saved_no_in;
             return err;
         };
         self.no_in_operator = saved_no_in;
         try self.expect(.colon);
-        const alt = try self.parseCond(1);
+        if (in_cond_true) self.cond_true_start = self.cur.span.start;
+        const alt = try self.parseAssign();
         const sp = expr_span(self.arena, test_expr);
         return try self.arena.push(.{ .cond_expr = .{ .cond = test_expr, .consequent = cons, .alternate = alt, .span = sp } });
     }
@@ -165,6 +170,7 @@ pub fn parseBinary(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
 
 pub fn parseBinaryInner(self: *Parser, min_prec: u8) anyerror!@import("ast").NodeId {
     var left = try self.parseUnary();
+    if (isBareArrow(self, left)) return left;
     var flat_chain: u32 = 0;
     while (true) {
         flat_chain += 1;
@@ -175,6 +181,20 @@ pub fn parseBinaryInner(self: *Parser, min_prec: u8) anyerror!@import("ast").Nod
         if (min_prec >= 1 and self.cur.kind == .comma) break;
         if (self.no_in_operator and self.cur.kind == .kw_in) break;
         if (self.decorator_stop_at_computed and self.cur.kind == .lbracket and self.bracketFollowedByMemberEnd()) break;
+        if (self.opts.typescript and (self.cur.kind == .kw_as or self.cur.kind == .kw_satisfies)) {
+            if (min_prec > ops.infixPrec(.lt)) break;
+            if (@import("lexer").token.hasNewlineBetween(self.lx.src, self.prev_end, self.cur.span.start)) break;
+            const is_as = self.cur.kind == .kw_as;
+            self.advance();
+            const ty_id = try self.parseTsType();
+            self.readSlashAsDivision();
+            const sp = expr_span(self.arena, left);
+            left = try self.arena.push(if (is_as)
+                .{ .ts_as_expr = .{ .expr = left, .type_ann = ty_id, .span = sp } }
+            else
+                .{ .ts_satisfies = .{ .expr = left, .type_ann = ty_id, .span = sp } });
+            continue;
+        }
         const prec = ops.infixPrec(self.cur.kind);
         if (prec == 0 or prec < min_prec) break;
         const op = self.cur.kind;
@@ -186,12 +206,13 @@ pub fn parseBinaryInner(self: *Parser, min_prec: u8) anyerror!@import("ast").Nod
                 else => {},
             }
         }
+        const left_has_parens = left == self.last_paren_expr;
         const right = try self.parseBinary(next_min);
         if (!self.opts.typescript) {
             const is_op_nullish = op == .question2;
             const is_op_logical = op == .amp2 or op == .pipe2;
             if (is_op_nullish or is_op_logical) {
-                if (left != self.last_paren_expr and self.arena.get(left).* == .binary_expr) {
+                if (!left_has_parens and self.arena.get(left).* == .binary_expr) {
                     const lop = self.arena.get(left).binary_expr.op;
                     if (is_op_nullish and (lop == .amp2 or lop == .pipe2)) {
                         return self.reportError(expr_span(self.arena, left), "Cannot mix '??' with '&&' or '||' without parentheses");
@@ -239,9 +260,11 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
             self.advance();
         }
         var arg: ?@import("ast").NodeId = null;
-        if (self.cur.kind != .semicolon and self.cur.kind != .comma and self.cur.kind != .rparen and self.cur.kind != .rbrace and self.cur.kind != .rbracket and self.cur.kind != .eof) {
-            arg = try self.parseAssign();
-        }
+        const ends_here = switch (self.cur.kind) {
+            .semicolon, .comma, .colon, .rparen, .rbrace, .rbracket, .template_middle, .template_tail, .kw_in, .kw_of, .eof => true,
+            else => @import("lexer").token.hasNewlineBetween(self.lx.src, kw_end, self.cur.span.start),
+        };
+        if (delegate or !ends_here) arg = try self.parseAssign();
         const sp = if (arg) |a| expr_span(self.arena, a) else self.cur.span;
         return try self.arena.push(.{ .yield_expr = .{ .argument = arg, .delegate = delegate, .span = sp } });
     }
@@ -286,7 +309,7 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
     }
     const expr = try self.parsePostfix();
     if ((self.cur.kind == .plus2 or self.cur.kind == .minus2) and
-        !@import("lexer").token.hasNewlineBetween(self.lx.src, expr_span(self.arena, expr).end, self.cur.span.start))
+        !@import("lexer").token.hasNewlineBetween(self.lx.src, self.prev_end, self.cur.span.start))
     {
         if (!isValidAssignTarget(self.arena, expr, false, self.opts.typescript)) {
             return self.reportError(expr_span(self.arena, expr), "Invalid left-hand side expression in postfix operation");
@@ -298,8 +321,40 @@ pub fn parseUnaryInner(self: *Parser) anyerror!@import("ast").NodeId {
     }
     return expr;
 }
+fn isOptionalChain(self: *Parser, expr: @import("ast").NodeId) bool {
+    var id = expr;
+    while (true) switch (self.arena.get(id).*) {
+        .member_expr => |m| if (m.optional) return true else {
+            id = m.object;
+        },
+        .call_expr => |c| if (c.optional) return true else {
+            id = c.callee;
+        },
+        .ts_non_null => |e| id = e.expr,
+        .ts_as_expr => |e| id = e.expr,
+        .ts_satisfies => |e| id = e.expr,
+        .ts_type_assert => |e| id = e.expr,
+        .ts_instantiation => |e| id = e.expr,
+        else => return false,
+    };
+}
+
+/// `() => {}` takes no operators, so a line that starts with `(` or `+` after it is a new statement.
+fn isBareArrow(self: *Parser, expr: @import("ast").NodeId) bool {
+    return expr != self.last_paren_expr and self.arena.get(expr).* == .arrow_fn;
+}
+
 pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
     var expr = try self.parsePrimary();
+    if (isBareArrow(self, expr)) return expr;
+    // `(a?.b).c` throws where `a?.b.c` short-circuits, so the parentheses have to survive.
+    if (expr == self.last_paren_expr) switch (self.cur.kind) {
+        .dot, .lbracket, .lparen, .bang, .template_no_sub, .template_head => if (isOptionalChain(self, expr)) {
+            const exprs = try self.alloc.dupe(@import("ast").NodeId, &.{expr});
+            expr = try self.arena.push(.{ .seq_expr = .{ .exprs = exprs, .span = expr_span(self.arena, expr) } });
+        },
+        else => {},
+    };
     var flat_chain: u32 = 0;
     var in_optional_chain = false;
     while (true) {
@@ -309,6 +364,13 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             return error.ParseError;
         }
         if (self.opts.typescript and self.cur.kind == .bang) {
+            if (@import("lexer").token.hasNewlineBetween(self.lx.src, self.prev_end, self.cur.span.start)) break;
+            // A `/` after `x!` divides, while after a prefix `!` it would open a regex.
+            if (self.lx.peeked) |next| if (next.kind == .regex) {
+                self.lx.pos = next.span.start;
+                self.lx.peeked = null;
+            };
+            self.lx.last_kind = .rparen;
             self.advance();
             const sp = expr_span(self.arena, expr);
             expr = try self.arena.push(.{ .ts_non_null = .{ .expr = expr, .span = sp } });
@@ -326,15 +388,14 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             self.advance();
             if (self.cur.kind == .lbracket) {
                 self.advance();
-                const prop = try self.parseExpr();
+                const prop = try parseComputedMember(self);
                 try self.expect(.rbracket);
                 const sp = expr_span(self.arena, expr);
                 expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = true, .optional = true, .span = sp } });
                 continue;
             }
-            if (self.opts.typescript and self.cur.kind == .lt and self.ltStartsTypeArgsCall()) {
+            if (self.eatTypeArgs()) {
                 in_optional_chain = true;
-                self.skipTypeParams();
                 if (self.cur.kind == .lparen) {
                     self.advance();
                     const args = try self.parseArguments();
@@ -366,12 +427,12 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
         } else if (self.cur.kind == .lbracket) {
             if (self.decorator_stop_at_computed and self.bracketFollowedByMemberEnd()) break;
             self.advance();
-            const prop = try self.parseExpr();
+            const prop = try parseComputedMember(self);
             try self.expect(.rbracket);
             const sp = expr_span(self.arena, expr);
             expr = try self.arena.push(.{ .member_expr = .{ .object = expr, .prop = prop, .computed = true, .optional = false, .span = sp } });
-        } else if (self.opts.typescript and self.cur.kind == .lt and self.ltStartsTypeArgsCall()) {
-            self.skipTypeParams();
+        } else if (self.eatTypeArgs()) {
+            continue;
         } else if (self.cur.kind == .lparen) {
             self.advance();
             const args = try self.parseArguments();
@@ -386,24 +447,20 @@ pub fn parsePostfix(self: *Parser) anyerror!@import("ast").NodeId {
             expr = try self.arena.push(.{ .tagged_template = .{ .tag = expr, .quasi = quasi, .span = sp } });
         } else break;
     }
-    if (self.opts.typescript) {
-        while (self.cur.kind == .kw_as or self.cur.kind == .kw_satisfies) {
-            const sp = expr_span(self.arena, expr);
-            if (self.cur.kind == .kw_as) {
-                self.advance();
-                const ty_id = try self.parseTsType();
-                expr = try self.arena.push(.{ .ts_as_expr = .{ .expr = expr, .type_ann = ty_id, .span = sp } });
-            } else {
-                self.advance();
-                const ty_id = try self.parseTsType();
-                expr = try self.arena.push(.{ .ts_satisfies = .{ .expr = expr, .type_ann = ty_id, .span = sp } });
-            }
-        }
-    }
     return expr;
 }
 
+fn parseComputedMember(self: *Parser) anyerror!@import("ast").NodeId {
+    const saved_no_in = self.no_in_operator;
+    self.no_in_operator = false;
+    defer self.no_in_operator = saved_no_in;
+    return self.parseExpr();
+}
+
 pub fn parseArguments(self: *Parser) anyerror![]@import("ast").Argument {
+    const saved_no_in = self.no_in_operator;
+    self.no_in_operator = false;
+    defer self.no_in_operator = saved_no_in;
     var args = std.ArrayListUnmanaged(@import("ast").Argument).empty;
     while (self.cur.kind != .rparen and self.cur.kind != .eof) {
         const spread = self.eat(.dotdotdot);
@@ -494,14 +551,15 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                     return self.reportError(self.cur.span, "Spread argument is not allowed in import call");
                 }
                 const source = try self.parseAssign();
+                var options: ?@import("ast").NodeId = null;
                 if (self.eat(.comma) and self.cur.kind != .rparen) {
-                    _ = try self.parseAssign();
+                    options = try self.parseAssign();
                     _ = self.eat(.comma);
                 }
                 try self.expect(.rparen);
                 return try self.arena.pushImportCall(.{
                     .source = source,
-                    .attributes = &.{},
+                    .options = options,
                     .span = sp0,
                 });
             }
@@ -526,14 +584,16 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                         return self.reportError(self.cur.span, "Spread argument is not allowed in import call");
                     }
                     const source = try self.parseAssign();
+                    var options: ?@import("ast").NodeId = null;
                     if (self.opts.typescript and self.eat(.comma) and self.cur.kind != .rparen) {
-                        _ = try self.parseAssign();
+                        options = try self.parseAssign();
                         _ = self.eat(.comma);
                     }
                     try self.expect(.rparen);
                     return try self.arena.pushImportCall(.{
+                        .phase = prop_name,
                         .source = source,
-                        .attributes = &.{},
+                        .options = options,
                         .span = sp0,
                     });
                 }
@@ -605,14 +665,22 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             {
                 return self.reportError(sp0, "Cannot use 'await' directly as operand of 'new'");
             }
-            while (self.cur.kind == .dot or self.cur.kind == .question_dot or self.cur.kind == .lbracket) {
-                if (self.cur.kind == .lbracket) {
+            while (true) {
+                if (self.opts.typescript and self.cur.kind == .bang and
+                    !@import("lexer").token.hasNewlineBetween(self.lx.src, self.prev_end, self.cur.span.start))
+                {
+                    self.advance();
+                } else if (self.cur.kind == .template_no_sub or self.cur.kind == .template_head) {
+                    const sp = expr_span(self.arena, callee);
+                    const quasi = try self.parseTemplateLiteral();
+                    callee = try self.arena.push(.{ .tagged_template = .{ .tag = callee, .quasi = quasi, .span = sp } });
+                } else if (self.cur.kind == .lbracket) {
                     self.advance(); // [
-                    const prop = try self.parseExpr();
+                    const prop = try parseComputedMember(self);
                     try self.expect(.rbracket);
                     const sp = expr_span(self.arena, callee);
                     callee = try self.arena.push(.{ .member_expr = .{ .object = callee, .prop = prop, .computed = true, .optional = false, .span = sp } });
-                } else {
+                } else if (self.cur.kind == .dot or self.cur.kind == .question_dot) {
                     const optional = self.cur.kind == .question_dot;
                     if (optional) {
                         return self.reportError(self.cur.span, "Optional chaining cannot appear in 'new' expression");
@@ -621,9 +689,8 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                     const prop = try self.parseIdentExpr();
                     const sp = expr_span(self.arena, callee);
                     callee = try self.arena.push(.{ .member_expr = .{ .object = callee, .prop = prop, .computed = false, .optional = optional, .span = sp } });
-                }
+                } else if (!self.eatTypeArgs()) break;
             }
-            if (self.opts.typescript and self.cur.kind == .lt) self.skipTypeParams();
             var args: []@import("ast").Argument = &.{};
             if (self.cur.kind == .lparen) {
                 self.advance();
@@ -649,6 +716,9 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
         },
         .lbracket => {
             self.advance();
+            const saved_no_in = self.no_in_operator;
+            self.no_in_operator = false;
+            defer self.no_in_operator = saved_no_in;
             var elems: std.ArrayListUnmanaged(?@import("ast").NodeId) = .empty;
             while (self.cur.kind != .rbracket and self.cur.kind != .eof) {
                 if (self.cur.kind == .comma) {
@@ -662,7 +732,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                     const sp = expr_span(self.arena, a);
                     try elems.append(self.alloc, try self.arena.push(.{ .spread_elem = .{ .argument = a, .span = sp } }));
                 } else try elems.append(self.alloc, try self.parseAssign());
-                if (self.cur.kind == .comma) self.advance();
+                if (self.cur.kind != .rbracket) try self.expect(.comma);
             }
             try self.expect(.rbracket);
             return try self.arena.push(.{ .array_expr = .{ .elements = try elems.toOwnedSlice(self.alloc), .span = sp0 } });
@@ -686,7 +756,7 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
             if (no_nl and self.cur.kind == .lparen and self.parenFollowedByArrow()) {
                 return self.parseParenExprOrArrow(true, sp0);
             }
-            if (no_nl and (self.cur.kind == .ident or self.cur.kind == .kw_of or self.cur.kind == .kw_await) and self.lx.peek().kind == .arrow) {
+            if (no_nl and ops.isBindingNameKind(self.cur.kind) and self.lx.peek().kind == .arrow) {
                 if (self.cur.kind == .kw_await) {
                     return self.reportError(self.cur.span, "Cannot use 'await' as an identifier in an async context");
                 }
@@ -717,18 +787,18 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 (self.jsxEnabled() or self.lx.peek().kind == .gt))
             {
                 var i: usize = self.cur.span.start;
-                const node = try self.jsxParseElementNode(self.src, &i, sp0);
+                const node = try self.jsxParseElementNode(&i);
                 self.lx.pos = @intCast(i);
                 self.lx.peeked = null;
                 self.lx.last_kind = .gt;
                 self.advance();
                 return node;
             }
-            if (self.opts.typescript and self.cur.kind == .lt) {
+            if (self.opts.typescript and (self.cur.kind == .lt or self.cur.kind == .lt2)) {
                 self.skipTypeParams();
                 return try self.parseUnary();
             }
-            if (!self.opts.typescript and switch (self.cur.kind) {
+            if (switch (self.cur.kind) {
                 .invalid, .semicolon, .rbrace, .rparen, .rbracket, .colon, .comma, .eof, .kw_else, .kw_catch, .kw_finally, .kw_case, .kw_default, .kw_instanceof, .kw_do, .kw_for, .kw_if, .kw_return, .kw_switch, .kw_throw, .kw_try, .kw_var, .kw_while, .kw_with, .kw_break, .kw_continue, .kw_debugger, .kw_export, .kw_extends, .kw_enum, .kw_const => true,
                 else => false,
             }) {
@@ -778,6 +848,9 @@ pub fn isArrowParamModifier(self: *Parser) bool {
 
 pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").Span) anyerror!@import("ast").NodeId {
     try self.expect(.lparen);
+    const saved_no_in = self.no_in_operator;
+    self.no_in_operator = false;
+    errdefer self.no_in_operator = saved_no_in;
     var items = std.ArrayListUnmanaged(@import("ast").NodeId).empty;
     var has_rest = false;
 
@@ -844,88 +917,27 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
         try items.append(self.alloc, item);
         if (!self.eat(.comma)) break;
     }
+    self.no_in_operator = saved_no_in;
     try self.expect(.rparen);
 
+    const in_cond_true = sp0.start == self.cond_true_start;
     if (self.opts.typescript and self.cur.kind == .colon) {
-        var clone = self.lx;
-        _ = jsx_helpers.skipTypeTokens(&clone, true);
-        if (clone.next().kind == .arrow) {
-            self.advance();
-            const saved_in_return = self.in_return_type;
-            self.in_return_type = true;
-            _ = try self.parseTsType();
-            self.in_return_type = saved_in_return;
+        const before = self.snapshot();
+        self.advance();
+        _ = try self.parseTsType();
+        if (self.cur.kind == .arrow) {
+            if (!in_cond_true) return self.finishParenArrow(items.items, is_async, sp0);
+            // `a ? (b) : c => d` reads as an arrow with a return type unless a `:` is still to come.
+            const attempt: ?@import("ast").NodeId = self.finishParenArrow(items.items, is_async, sp0) catch |err| switch (err) {
+                error.ParseError => null,
+                else => return err,
+            };
+            if (attempt) |arrow| if (self.cur.kind == .colon) return arrow;
         }
+        self.rewind(before);
     }
 
-    if (self.eat(.arrow)) {
-        var start_idx: usize = 0;
-        if (items.items.len > 0) {
-            const first = arena_item_kind: {
-                const n = self.arena.get(items.items[0]);
-                switch (n.*) {
-                    .ident => |id| break :arena_item_kind std.mem.eql(u8, id.name, "this"),
-                    .assign_expr => |a| break :arena_item_kind self.arena.get(a.left).* == .ident and std.mem.eql(u8, self.arena.get(a.left).ident.name, "this"),
-                    else => break :arena_item_kind false,
-                }
-            };
-            if (first) start_idx = 1;
-        }
-        const param_items = items.items[start_idx..];
-        const params = try self.alloc.alloc(@import("ast").NodeId, param_items.len);
-        const defaults = try self.alloc.alloc(?@import("ast").NodeId, param_items.len);
-        for (param_items, 0..) |item, i| {
-            switch (self.arena.get(item).*) {
-                .assign_expr => |a| if (a.op == .eq) {
-                    params[i] = try self.expressionToBindingPattern(a.left);
-                    defaults[i] = a.right;
-                } else {
-                    params[i] = try self.expressionToBindingPattern(item);
-                    defaults[i] = null;
-                },
-                else => {
-                    params[i] = try self.expressionToBindingPattern(item);
-                    defaults[i] = null;
-                },
-            }
-            if (is_async) {
-                const pnode = self.arena.get(params[i]).*;
-                if (pnode == .ident and std.mem.eql(u8, pnode.ident.name, "await")) {
-                    return self.reportError(pnode.ident.span, "Cannot use 'await' as an identifier in an async context");
-                }
-                if (defaults[i]) |def_id| {
-                    const dnode = self.arena.get(def_id).*;
-                    if (dnode == .ident and std.mem.eql(u8, dnode.ident.name, "await")) {
-                        return self.reportError(dnode.ident.span, "Cannot use 'await' as an identifier in an async context");
-                    }
-                    if (dnode == .arrow_fn) {
-                        for (dnode.arrow_fn.params) |ap| {
-                            const apn = self.arena.get(ap).*;
-                            if (apn == .ident and std.mem.eql(u8, apn.ident.name, "await")) {
-                                return self.reportError(apn.ident.span, "Cannot use 'await' as an identifier in an async context");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        const saved_await_ctx = self.enterFunctionCtx(is_async, false);
-        const body = self.parseArrowBody() catch |err| {
-            self.restoreFunctionCtx(saved_await_ctx);
-            return err;
-        };
-        self.restoreFunctionCtx(saved_await_ctx);
-        return try self.pushArrowFn(.{
-            .type_params = &.{},
-            .params = params,
-            .param_types = &.{},
-            .param_defaults = defaults,
-            .body = body,
-            .is_async = is_async,
-            .is_expr_body = self.arena.get(body).* != .block,
-            .span = sp0,
-        });
-    }
+    if (self.cur.kind == .arrow) return self.finishParenArrow(items.items, is_async, sp0);
 
     if (has_rest or items.items.len == 0) return error.ParseError;
     if (items.items.len == 1) {
@@ -938,6 +950,78 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
     } });
     self.last_paren_expr = seq_id;
     return seq_id;
+}
+
+/// Parses `=> body` for a parenthesized parameter list already read as expressions.
+pub fn finishParenArrow(self: *Parser, items: []const @import("ast").NodeId, is_async: bool, sp0: @import("ast").Span) anyerror!@import("ast").NodeId {
+    try self.expect(.arrow);
+    var start_idx: usize = 0;
+    if (items.len > 0) {
+        const first = arena_item_kind: {
+            const n = self.arena.get(items[0]);
+            switch (n.*) {
+                .ident => |id| break :arena_item_kind std.mem.eql(u8, id.name, "this"),
+                .assign_expr => |a| break :arena_item_kind self.arena.get(a.left).* == .ident and std.mem.eql(u8, self.arena.get(a.left).ident.name, "this"),
+                else => break :arena_item_kind false,
+            }
+        };
+        if (first) start_idx = 1;
+    }
+    const param_items = items[start_idx..];
+    const params = try self.alloc.alloc(@import("ast").NodeId, param_items.len);
+    const defaults = try self.alloc.alloc(?@import("ast").NodeId, param_items.len);
+    for (param_items, 0..) |item, i| {
+        switch (self.arena.get(item).*) {
+            .assign_expr => |a| if (a.op == .eq) {
+                params[i] = try self.expressionToBindingPattern(a.left);
+                defaults[i] = a.right;
+            } else {
+                params[i] = try self.expressionToBindingPattern(item);
+                defaults[i] = null;
+            },
+            else => {
+                params[i] = try self.expressionToBindingPattern(item);
+                defaults[i] = null;
+            },
+        }
+        if (is_async) {
+            const pnode = self.arena.get(params[i]).*;
+            if (pnode == .ident and std.mem.eql(u8, pnode.ident.name, "await")) {
+                return self.reportError(pnode.ident.span, "Cannot use 'await' as an identifier in an async context");
+            }
+            if (defaults[i]) |def_id| {
+                const dnode = self.arena.get(def_id).*;
+                if (dnode == .ident and std.mem.eql(u8, dnode.ident.name, "await")) {
+                    return self.reportError(dnode.ident.span, "Cannot use 'await' as an identifier in an async context");
+                }
+                if (dnode == .arrow_fn) {
+                    for (dnode.arrow_fn.params) |ap| {
+                        const apn = self.arena.get(ap).*;
+                        if (apn == .ident and std.mem.eql(u8, apn.ident.name, "await")) {
+                            return self.reportError(apn.ident.span, "Cannot use 'await' as an identifier in an async context");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (sp0.start == self.cond_true_start) self.cond_true_start = self.cur.span.start;
+    const saved_await_ctx = self.enterFunctionCtx(is_async, false);
+    const body = self.parseArrowBody() catch |err| {
+        self.restoreFunctionCtx(saved_await_ctx);
+        return err;
+    };
+    self.restoreFunctionCtx(saved_await_ctx);
+    return try self.pushArrowFn(.{
+        .type_params = &.{},
+        .params = params,
+        .param_types = &.{},
+        .param_defaults = defaults,
+        .body = body,
+        .is_async = is_async,
+        .is_expr_body = self.arena.get(body).* != .block,
+        .span = sp0,
+    });
 }
 
 pub fn parseIdentExpr(self: *Parser) anyerror!@import("ast").NodeId {

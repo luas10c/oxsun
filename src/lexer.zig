@@ -679,7 +679,23 @@ pub const Lexer = struct {
         return true;
     }
 
-    fn isValidRegexPattern(pattern: []const u8, has_u_or_v: bool) bool {
+    /// The `]` of a class with the `v` flag, which can have classes and set operators inside: `[\w--[aeiou]]`.
+    fn endOfClassSet(pattern: []const u8, start: usize) ?usize {
+        var depth: usize = 0;
+        var i = start;
+        while (i < pattern.len) : (i += 1) switch (pattern[i]) {
+            '\\' => i += 1,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if (depth == 0) return i;
+            },
+            else => {},
+        };
+        return null;
+    }
+
+    fn isValidRegexPattern(pattern: []const u8, has_u_or_v: bool, has_v: bool) bool {
         var i: usize = 0;
         var in_class = false;
         var group_names: [32][]const u8 = undefined;
@@ -759,6 +775,10 @@ pub const Lexer = struct {
                         else => return false,
                     }
                 }
+                continue;
+            }
+            if (c == '[' and has_v) {
+                i = endOfClassSet(pattern, i) orelse return false;
                 continue;
             }
             if (c == '[') {
@@ -855,9 +875,10 @@ pub const Lexer = struct {
                             const nend = std.mem.indexOfScalarPos(u8, pattern, nstart, '>') orelse return false;
                             const gname = pattern[nstart..nend];
                             if (!isValidRegexGroupName(gname)) return false;
-                            for (group_names[0..group_count]) |prev| {
+                            // Alternatives can use a name again: `(?<y>a)|(?<y>b)`.
+                            if (std.mem.indexOfScalar(u8, pattern, '|') == null) for (group_names[0..group_count]) |prev| {
                                 if (std.mem.eql(u8, prev, gname)) return false;
-                            }
+                            };
                             if (group_count < group_names.len) {
                                 group_names[group_count] = gname;
                                 group_count += 1;
@@ -993,8 +1014,9 @@ pub const Lexer = struct {
                     self.pos += 1;
                 }
                 const flags = self.src[flags_start..self.pos];
-                const has_u_or_v = std.mem.indexOfAny(u8, flags, "uv") != null;
-                if (!isValidRegexFlags(flags) or !isValidRegexPattern(self.src[start + 1 .. pat_end], has_u_or_v)) {
+                const has_v = std.mem.indexOfScalar(u8, flags, 'v') != null;
+                const has_u_or_v = has_v or std.mem.indexOfScalar(u8, flags, 'u') != null;
+                if (!isValidRegexFlags(flags) or !isValidRegexPattern(self.src[start + 1 .. pat_end], has_u_or_v, has_v)) {
                     return .{
                         .kind = .invalid,
                         .span = self.spanFrom(start, sl, sc),

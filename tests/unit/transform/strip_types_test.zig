@@ -64,12 +64,12 @@ test "declare members are dropped" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
-test "non-const enum is preserved as a runtime value (lowered by codegen)" {
+test "non-const enum is lowered to a runtime object" {
     const alloc = testing.allocator;
     const out = try stripAndRender("enum E { A, B = 2 }", alloc);
     defer alloc.free(out);
-    // stripTypes keeps `ts_enum`; the codegen lowers it to an IIFE.
-    try testing.expect(std.mem.indexOf(u8, out, "_E") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "(function(E) {") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "E[E[\"A\"] = 0] = \"A\";") != null);
 }
 
 test "const enum member access is inlined" {

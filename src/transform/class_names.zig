@@ -37,6 +37,7 @@ fn visitStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: NodeId, defau
             try visitStmt(arena, alloc, s.body, default_name);
         },
         .while_stmt => |s| try visitStmt(arena, alloc, s.body, default_name),
+        .with_stmt => |s| try visitStmt(arena, alloc, s.body, default_name),
         .switch_stmt => |s| {
             for (s.cases) |case| {
                 for (case.body) |child_id| try visitStmt(arena, alloc, child_id, default_name);
@@ -63,7 +64,7 @@ fn visitStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: NodeId, defau
 
 fn visitStmtOrExpr(arena: *ast.Arena, alloc: std.mem.Allocator, node_id: NodeId, default_name: []const u8) anyerror!void {
     switch (arena.get(node_id).*) {
-        .var_decl, .block, .if_stmt, .for_stmt, .while_stmt, .switch_stmt, .try_stmt, .labeled_stmt, .export_decl, .ts_namespace => try visitStmt(arena, alloc, node_id, default_name),
+        .var_decl, .block, .if_stmt, .for_stmt, .while_stmt, .with_stmt, .switch_stmt, .try_stmt, .labeled_stmt, .export_decl, .ts_namespace => try visitStmt(arena, alloc, node_id, default_name),
         else => try visitExpr(arena, alloc, node_id),
     }
 }

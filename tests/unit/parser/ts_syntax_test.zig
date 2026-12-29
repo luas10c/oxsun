@@ -8,6 +8,7 @@ fn renderTs(source: []const u8, alloc: std.mem.Allocator) ![]const u8 {
     var parsed = try util.parseTs(source, alloc);
     defer parsed.deinit();
     try testing.expect(!parsed.diags.hasErrors());
+    _ = try @import("transform").strip_types.stripTypes(&parsed.arena, parsed.alloc);
     return util.render(&parsed, alloc);
 }
 

@@ -3,7 +3,6 @@ const ast = @import("ast");
 const lexer_mod = @import("lexer");
 const diagnostics = @import("diagnostics");
 const ops = @import("./ops.zig");
-const jsx_helpers = @import("./jsx.zig");
 const Parser = @import("./state.zig").Parser;
 
 fn expr_span(arena: *ast.Arena, id: ast.NodeId) ast.Span {
@@ -111,61 +110,6 @@ pub fn parseClassDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
     return self.parseClassDeclStmtWithDecorators(&.{});
 }
 
-pub fn bracketGroupFollowedByMethodParams(self: *Parser) bool {
-    var lx = self.lx;
-    var depth: u32 = 1;
-    var scanned: u32 = 0;
-    while (scanned < 8192) : (scanned += 1) {
-        switch (lx.next().kind) {
-            .lbracket => depth += 1,
-            .rbracket => {
-                depth -= 1;
-                if (depth == 0) {
-                    if (lx.next().kind != .lparen) return false;
-                    var pdepth: u32 = 1;
-                    var scanned2: u32 = 0;
-                    while (scanned2 < 8192) : (scanned2 += 1) {
-                        switch (lx.next().kind) {
-                            .lparen => pdepth += 1,
-                            .rparen => {
-                                pdepth -= 1;
-                                if (pdepth == 0) {
-                                    const n = lx.next().kind;
-                                    return n == .colon or n == .lbrace;
-                                }
-                            },
-                            .eof => return false,
-                            else => {},
-                        }
-                    }
-                    return false;
-                }
-            },
-            .eof => return false,
-            else => {},
-        }
-    }
-    return false;
-}
-
-pub fn bracketGroupFollowedByColon(self: *Parser) bool {
-    var lx = self.lx;
-    var depth: u32 = 1;
-    var scanned: u32 = 0;
-    while (scanned < 8192) : (scanned += 1) {
-        switch (lx.next().kind) {
-            .lbracket => depth += 1,
-            .rbracket => {
-                depth -= 1;
-                if (depth == 0) return lx.next().kind == .colon;
-            },
-            .eof => return false,
-            else => {},
-        }
-    }
-    return false;
-}
-
 pub fn bracketFollowedByMemberEnd(self: *Parser) bool {
     var lx = self.lx;
     var depth: u32 = 1;
@@ -190,7 +134,10 @@ pub fn bracketFollowedByMemberEnd(self: *Parser) bool {
 }
 
 pub fn parseDecoratorList(self: *Parser) anyerror![]@import("ast").NodeId {
-    if (self.cur.kind == .at) self.saw_decorators = true;
+    if (self.cur.kind == .at) {
+        if (!self.opts.decorators) return self.reportError(self.cur.span, "Decorators are not enabled; set `jsc.parser.decorators`");
+        self.saw_decorators = true;
+    }
     const saved_in_decorator = self.in_decorator;
     self.in_decorator = true;
     defer self.in_decorator = saved_in_decorator;
@@ -213,52 +160,6 @@ pub fn peekIsIndexSignature(self: *Parser) bool {
     var t = lx.next().kind;
     if (t == .question) t = lx.next().kind;
     return t == .colon;
-}
-
-pub fn ltStartsTypeArgsCall(self: *Parser) bool {
-    var lx = self.lx;
-    var guard = lexer_mod.token.TypeArgsGuard{};
-    var depth: u32 = 1; // the current `<`
-    var nest: u32 = 0; // brackets opened since the current `<`
-    var scanned: u32 = 0;
-    while (scanned < 4096) : (scanned += 1) {
-        const t = lx.next();
-        if (!guard.accepts(t.kind)) return false;
-        switch (t.kind) {
-            .lt => depth += 1,
-            .gt => {
-                depth -= 1;
-                if (depth == 0) {
-                    const n = lx.next().kind;
-                    return n == .lparen or n == .question_dot or n == .template_no_sub or n == .template_head or (self.in_decorator and n == .rparen);
-                }
-            },
-            .gt2, .gt2_eq => {
-                depth -= @min(depth, 2);
-                if (depth == 0) {
-                    const n = lx.next().kind;
-                    return n == .lparen or n == .question_dot or n == .template_no_sub or n == .template_head or (self.in_decorator and n == .rparen);
-                }
-            },
-            .gt3, .gt3_eq => {
-                depth -= @min(depth, 3);
-                if (depth == 0) {
-                    const n = lx.next().kind;
-                    return n == .lparen or n == .question_dot or n == .template_no_sub or n == .template_head or (self.in_decorator and n == .rparen);
-                }
-            },
-            .lparen, .lbracket, .lbrace => nest += 1,
-            // Leaving the enclosing brackets or statement means `<` was a comparison.
-            .rparen, .rbracket, .rbrace => {
-                if (nest == 0) return false;
-                nest -= 1;
-            },
-            .semicolon => if (nest == 0) return false,
-            .eof => return false,
-            else => {},
-        }
-    }
-    return false;
 }
 
 pub fn parseClassDeclStmtWithDecorators(self: *Parser, decorators: []@import("ast").NodeId) anyerror!@import("ast").NodeId {
@@ -309,10 +210,7 @@ pub fn parseFnParams(self: *Parser) anyerror!FnParams {
 
     while (self.cur.kind != .rparen and self.cur.kind != .eof) {
         if (self.eat(.comma)) continue;
-        const param_decorators = if (self.opts.decorators)
-            try self.parseDecoratorList()
-        else
-            &.{};
+        const param_decorators = try self.parseDecoratorList();
 
         var param_access: ?@import("ast").Accessibility = null;
         var param_readonly = false;
@@ -320,11 +218,14 @@ pub fn parseFnParams(self: *Parser) anyerror!FnParams {
             while (true) {
                 switch (self.cur.kind) {
                     .kw_readonly => {
+                        if (!ops.isParamNameStartKind(self.lx.peek().kind)) break;
                         param_readonly = true;
                         self.advance();
                     },
                     .kw_override, .kw_abstract, .kw_declare, .kw_static => {
                         if (!ops.isParamNameStartKind(self.lx.peek().kind)) break;
+                        // `override x` alone declares a property too.
+                        if (self.cur.kind == .kw_override and param_access == null) param_access = .public;
                         self.advance();
                     },
                     .ident => {
@@ -432,7 +333,7 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
         if (self.eat(.semicolon)) continue;
 
         var member_decorators: []@import("ast").NodeId = &.{};
-        if (self.opts.decorators) {
+        if (self.cur.kind == .at) {
             self.decorator_stop_at_computed = true;
             member_decorators = self.parseDecoratorList() catch |err| {
                 self.decorator_stop_at_computed = false;
@@ -675,9 +576,15 @@ pub fn parseClassBody(self: *Parser) anyerror![]@import("ast").ClassMember {
 }
 
 pub fn nextCanStartMemberName(self: *Parser) bool {
-    return switch (self.lx.peek().kind) {
-        .lparen, .semicolon, .eq, .colon, .question, .rbrace => false,
-        else => true,
+    const next = self.lx.peek();
+    switch (next.kind) {
+        .lparen, .semicolon, .eq, .colon, .question, .bang, .comma, .rbrace => return false,
+        else => {},
+    }
+    return switch (self.cur.kind) {
+        .kw_static, .kw_get, .kw_set => true,
+        // `abstract` and the like name a field when the line ends after them.
+        else => !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, next.span.start),
     };
 }
 
@@ -708,6 +615,7 @@ pub fn parseEnumDeclStmt(self: *Parser, is_const: bool) anyerror!@import("ast").
                     self.advance();
                     break :blk try self.arena.push(.{ .num_lit = .{ .raw = raw, .span = sp } });
                 },
+                .lbracket, .template_no_sub => try self.parsePropKey(),
                 else => if (ops.keywordName(self.cur.kind).len > 0) try self.parseIdentExpr() else return error.ParseError,
             };
             var initv: ?@import("ast").NodeId = null;
@@ -731,18 +639,17 @@ pub fn parseNamespaceDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
     self.advance(); // namespace/module
     var id: ?@import("ast").NodeId = null;
     var dotted: std.ArrayListUnmanaged(@import("ast").NodeId) = .empty;
-    if (self.cur.kind == .ident or self.cur.kind == .string) {
-        if (ops.isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr() else {
-            const raw = self.cur.raw;
-            const sp = self.cur.span;
-            self.advance();
-            id = try self.arena.pushStrLit(.{ .raw = raw, .value = try self.stringValue(raw), .span = sp });
-        }
+    // `module "name"` only augments another module's types.
+    const is_ambient = self.cur.kind == .string;
+    if (is_ambient) {
+        self.advance();
+    } else if (ops.isBindingNameKind(self.cur.kind)) {
+        id = try self.parseIdentExpr();
     }
     if (id) |first_id| {
         try dotted.append(self.alloc, first_id);
         while (self.eat(.dot)) {
-            if (self.cur.kind != .ident) return error.ParseError;
+            if (!ops.isPropertyNameKind(self.cur.kind)) return error.ParseError;
             try dotted.append(self.alloc, try self.parseIdentExpr());
         }
     }
@@ -757,13 +664,19 @@ pub fn parseNamespaceDeclStmt(self: *Parser) anyerror!@import("ast").NodeId {
         body = try stmts.toOwnedSlice(self.alloc);
     }
     const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
+    if (is_ambient) return try self.arena.push(.{ .empty_stmt = .{ .span = sp } });
     if (dotted.items.len > 1) {
         var current_body = body;
         var idx = dotted.items.len;
         var result: @import("ast").NodeId = 0;
         while (idx > 0) {
             idx -= 1;
-            result = try self.arena.pushTsNamespace(.{ .id = dotted.items[idx], .body = current_body, .span = sp });
+            result = try self.arena.pushTsNamespace(.{
+                .id = dotted.items[idx],
+                .body = current_body,
+                .is_dotted = idx + 1 < dotted.items.len,
+                .span = sp,
+            });
             current_body = try self.alloc.dupe(@import("ast").NodeId, &.{result});
         }
         return result;

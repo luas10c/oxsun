@@ -1,21 +1,8 @@
 const std = @import("std");
 const ast = @import("parser").ast;
+const bindings = @import("bindings.zig");
+const enums_namespaces = @import("enums_namespaces.zig");
 const NodeId = ast.NodeId;
-
-const ConstEnumValue = union(enum) {
-    number: []const u8,
-    string: []const u8,
-};
-
-const ConstEnumInfo = struct {
-    members: std.StringHashMapUnmanaged(ConstEnumValue) = .empty,
-};
-
-const CrossModuleEnumRef = struct {
-    source_file: []const u8,
-    enum_name: []const u8,
-    member_name: []const u8,
-};
 
 pub const StripOptions = struct {
     lower_using: bool = false,
@@ -36,22 +23,14 @@ pub fn stripTypesWithOptions(arena: *ast.Arena, alloc: std.mem.Allocator, opts: 
 
 fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOptions) !bool {
     const lower_using = opts.lower_using;
-    const treat_const_enum_as_enum = opts.treat_const_enum_as_enum;
     var has_jsx_nodes = false;
-    var const_enums = std.StringHashMapUnmanaged(ConstEnumInfo){};
-    var cross_module_refs = std.ArrayListUnmanaged(CrossModuleEnumRef).empty;
-    defer {
-        var it = const_enums.valueIterator();
-        while (it.next()) |info| info.members.deinit(alloc);
-        const_enums.deinit(alloc);
-        cross_module_refs.deinit(alloc);
-    }
-
-    var exported = std.AutoHashMapUnmanaged(u32, void).empty;
-    defer exported.deinit(alloc);
-    if (!treat_const_enum_as_enum) {
-        try collectConstEnums(arena, alloc, &const_enums, &exported);
-    }
+    var program_id: ?NodeId = null;
+    var has_enums_or_namespaces = false;
+    var type_names = std.StringHashMapUnmanaged(void).empty;
+    defer type_names.deinit(alloc);
+    // `export declare` still decides what a name refers to inside a namespace, so these go last.
+    var ambient = std.ArrayListUnmanaged(NodeId).empty;
+    defer ambient.deinit(alloc);
 
     var i: u32 = 0;
     while (i < arena.nodes.items.len) : (i += 1) {
@@ -61,55 +40,28 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOption
             else => {},
         }
         switch (node.*) {
-            .ts_interface, .ts_type_alias, .raw_decl => {
+            .raw_decl => |d| {
+                try type_names.put(alloc, d.name, {});
+                node.* = .{ .empty_stmt = .{ .span = d.span } };
+            },
+            .ts_interface, .ts_type_alias => {
                 node.* = .{ .empty_stmt = .{ .span = node.span() } };
             },
-            .ts_enum => |e| {
-                if (e.is_const) {
-                    if (treat_const_enum_as_enum) {
-                        e.is_const = false;
-                    } else if (!exported.contains(@intCast(i))) {
-                        node.* = .{ .empty_stmt = .{ .span = e.span } };
-                    }
-                }
-            },
-            .var_decl => |v| {
-                if (v.is_declare) {
-                    node.* = .{ .empty_stmt = .{ .span = v.span } };
-                }
-            },
-            .fn_decl => |f| {
-                if (f.is_declare) {
-                    node.* = .{ .empty_stmt = .{ .span = f.span } };
-                }
-            },
+            .ts_enum, .ts_namespace => has_enums_or_namespaces = true,
+            .var_decl => |v| if (v.is_declare or v.is_import_alias) try ambient.append(alloc, i),
+            .fn_decl => |f| if (f.is_declare) try ambient.append(alloc, i),
             .class_decl => |c| {
                 if (c.is_declare) {
-                    node.* = .{ .empty_stmt = .{ .span = c.span } };
+                    try ambient.append(alloc, i);
                     continue;
                 }
-                if (lower_using) {
-                    for (c.body) |*m| {
-                        if (m.kind == .auto_accessor) m.kind = .field;
-                    }
-                }
-                var dropped = false;
-                for (c.body) |m| {
-                    const is_callable = m.kind == .method or m.kind == .getter or m.kind == .setter or m.kind == .constructor;
-                    const skip = (m.value == null and is_callable) or m.is_declare;
-                    if (skip) dropped = true;
-                }
-                if (dropped) {
-                    var kept = std.ArrayListUnmanaged(ast.ClassMember).empty;
-                    for (c.body) |m| {
-                        const is_callable = m.kind == .method or m.kind == .getter or m.kind == .setter or m.kind == .constructor;
-                        const skip = (m.value == null and is_callable) or m.is_declare;
-                        if (!skip) try kept.append(alloc, m);
-                    }
-                    c.body = try kept.toOwnedSlice(alloc);
-                }
+                c.body = try runtimeMembers(alloc, c.body, lower_using);
             },
+            .class_expr => |c| c.body = try runtimeMembers(alloc, c.body, lower_using),
             .import_decl => |imp| {
+                for (imp.specifiers) |s| {
+                    if (imp.is_type_only or s.is_type_only) try type_names.put(alloc, arena.get(s.local).ident.name, {});
+                }
                 if (imp.is_type_only) {
                     node.* = .{ .empty_stmt = .{ .span = imp.span } };
                     continue;
@@ -132,28 +84,15 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOption
             },
             .export_decl => |exp| {
                 switch (exp.kind) {
-                    .decl => |decl_id| {
-                        const child_is_declare = switch (arena.get(decl_id).*) {
+                    .decl, .default_decl => |decl_id| {
+                        const is_ambient = switch (arena.get(decl_id).*) {
                             .var_decl => |v| v.is_declare,
                             .fn_decl => |f| f.is_declare,
                             .class_decl => |c| c.is_declare,
+                            .empty_stmt => true,
                             else => false,
                         };
-                        if (child_is_declare) {
-                            node.* = .{ .empty_stmt = .{ .span = exp.span } };
-                            continue;
-                        }
-                        switch (arena.get(decl_id).*) {
-                            .empty_stmt, .ts_interface, .ts_type_alias, .raw_decl => {
-                                node.* = .{ .empty_stmt = .{ .span = exp.span } };
-                                continue;
-                            },
-                            .ts_enum => |e| if (e.is_const and !treat_const_enum_as_enum) {
-                                node.* = .{ .empty_stmt = .{ .span = exp.span } };
-                                continue;
-                            },
-                            else => {},
-                        }
+                        if (is_ambient) try ambient.append(alloc, i);
                     },
                     .named => |*n| {
                         if (n.is_type_only) {
@@ -171,7 +110,7 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOption
                             }
                             n.specifiers = try kept.toOwnedSlice(alloc);
                         }
-                        if (n.specifiers.len == 0 and n.source == null) {
+                        if (n.specifiers.len == 0 and (dropped or n.source == null)) {
                             node.* = .{ .empty_stmt = .{ .span = exp.span } };
                         }
                     },
@@ -184,17 +123,13 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOption
                     else => {},
                 }
             },
-            .member_expr => |m| {
-                if (try inlineConstEnumMember(arena, alloc, &const_enums, &cross_module_refs, m)) |replacement| {
-                    node.* = replacement;
-                }
-            },
             .ts_as_expr => |e| node.* = arena.get(e.expr).*,
             .ts_satisfies => |e| node.* = arena.get(e.expr).*,
             .ts_instantiation => |e| node.* = arena.get(e.expr).*,
             .ts_non_null => |e| node.* = arena.get(e.expr).*,
             .ts_type_assert => |e| node.* = arena.get(e.expr).*,
             .program => |p| {
+                program_id = i;
                 if (lower_using) {
                     const new_body = try wrapUsingInBody(arena, alloc, p.body);
                     arena.getMut(i).program.body = new_body;
@@ -212,259 +147,96 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOption
             else => {},
         }
     }
+    if (program_id) |id| {
+        if (has_enums_or_namespaces) {
+            try enums_namespaces.lower(arena, alloc, id, &type_names, .{ .preserve_const_enums = opts.treat_const_enum_as_enum });
+        }
+        for (ambient.items) |node_id| {
+            const node = arena.getMut(node_id);
+            if (node.* == .var_decl and !node.var_decl.is_declare) {
+                // This alias is used, so it is a variable from here on.
+                node.var_decl.is_import_alias = false;
+                continue;
+            }
+            const span = node.span();
+            node.* = .{ .empty_stmt = .{ .span = span } };
+        }
+        if (type_names.count() > 0) try dropTypeExports(arena, alloc, id, &type_names);
+    }
     return has_jsx_nodes;
 }
 
-fn collectConstEnums(
-    arena: *const ast.Arena,
-    alloc: std.mem.Allocator,
-    const_enums: *std.StringHashMapUnmanaged(ConstEnumInfo),
-    exported: *std.AutoHashMapUnmanaged(u32, void),
-) !void {
-    var has_const_enum = false;
-    for (arena.nodes.items) |node| {
-        if (node == .ts_enum and node.ts_enum.is_const) {
-            has_const_enum = true;
-            break;
-        }
+/// Drops overloads, abstract members and `declare` fields, which have no runtime counterpart.
+fn runtimeMembers(alloc: std.mem.Allocator, body: []ast.ClassMember, lower_accessors: bool) ![]ast.ClassMember {
+    var kept: usize = 0;
+    for (body) |*m| {
+        if (lower_accessors and m.kind == .auto_accessor) m.kind = .field;
+        if (isRuntimeMember(m)) kept += 1;
     }
-    if (!has_const_enum) return;
+    if (kept == body.len) return body;
+    const out = try alloc.alloc(ast.ClassMember, kept);
+    var i: usize = 0;
+    for (body) |*m| if (isRuntimeMember(m)) {
+        out[i] = m.*;
+        i += 1;
+    };
+    return out;
+}
 
-    for (arena.nodes.items) |node| {
-        switch (node) {
-            .export_decl => |exp| switch (exp.kind) {
-                .decl => |id| try exported.put(alloc, @intCast(id), {}),
-                .default_decl => |id| try exported.put(alloc, @intCast(id), {}),
-                else => {},
-            },
-            .ts_enum => |e| {
-                if (!e.is_const) continue;
+fn isRuntimeMember(m: *const ast.ClassMember) bool {
+    if (m.is_declare) return false;
+    return switch (m.kind) {
+        .method, .getter, .setter, .constructor => m.value != null,
+        .field, .auto_accessor => !m.is_abstract,
+        .static_block => true,
+    };
+}
 
-                const enum_name = arena.get(e.id).ident.name;
-                var info = ConstEnumInfo{};
-                var next_auto_value: ?i64 = 0;
+/// Removes `export { T }` and `export default T` when `T` only names a type of this file.
+fn dropTypeExports(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: NodeId, type_names: *std.StringHashMapUnmanaged(void)) !void {
+    const Values = struct {
+        arena: *ast.Arena,
+        type_names: *std.StringHashMapUnmanaged(void),
 
-                for (e.members) |member| {
-                    if (arena.get(member.id).* == .spread_elem) {
-                        const spread = arena.get(member.id).spread_elem;
-                        const source_name = switch (arena.get(spread.argument).*) {
-                            .ident => |id| id.name,
-                            else => continue,
-                        };
-                        if (const_enums.get(source_name)) |source_info| {
-                            var it = source_info.members.iterator();
-                            while (it.next()) |entry| {
-                                try info.members.put(alloc, entry.key_ptr.*, entry.value_ptr.*);
-                            }
-                        }
-                        continue;
-                    }
-                    const member_name = switch (arena.get(member.id).*) {
-                        .ident => |id| id.name,
-                        .str_lit => |s| s.value,
-                        else => continue,
-                    };
-                    const value = if (member.init) |init_id| blk: {
-                        const explicit = try constEnumInitValue(arena, alloc, init_id);
-                        next_auto_value = switch (explicit) {
-                            .number => |raw| (std.fmt.parseInt(i64, raw, 10) catch 0) + 1,
-                            .string => null,
-                        };
-                        break :blk explicit;
-                    } else blk: {
-                        const current = next_auto_value orelse 0;
-                        next_auto_value = current + 1;
-                        break :blk ConstEnumValue{ .number = try std.fmt.allocPrint(alloc, "{d}", .{current}) };
-                    };
-                    try info.members.put(alloc, member_name, value);
+        /// A name that is also a value, such as a class merged with an interface, stays exported.
+        pub fn bind(self: @This(), id: NodeId) !void {
+            _ = self.type_names.remove(self.arena.get(id).ident.name);
+        }
+    };
+    const body = arena.get(program_id).program.body;
+    const values = Values{ .arena = arena, .type_names = type_names };
+    try bindings.hoisted(arena, body, values);
+    try bindings.lexical(arena, body, values);
+    // Type-only imports are already gone.
+    for (body) |stmt| switch (arena.get(stmt).*) {
+        .import_decl => |i| for (i.specifiers) |s| try values.bind(s.local),
+        else => {},
+    };
+    if (type_names.count() == 0) return;
+
+    for (body) |stmt| switch (arena.get(stmt).*) {
+        .export_decl => |exp| switch (exp.kind) {
+            .named => |*n| {
+                if (n.source != null) continue;
+                var kept = std.ArrayListUnmanaged(ast.ExportSpecifier).empty;
+                for (n.specifiers) |s| {
+                    if (!type_names.contains(arena.get(s.local).ident.name)) try kept.append(alloc, s);
                 }
-
-                try const_enums.put(alloc, enum_name, info);
+                if (kept.items.len == n.specifiers.len) continue;
+                n.specifiers = try kept.toOwnedSlice(alloc);
+                if (n.specifiers.len == 0) arena.getMut(stmt).* = .{ .empty_stmt = .{ .span = exp.span } };
+            },
+            .default_decl => |d| {
+                const value = arena.get(d).*;
+                if (value != .expr_stmt) continue;
+                const name = arena.get(value.expr_stmt.expr).*;
+                if (name == .ident and type_names.contains(name.ident.name)) {
+                    arena.getMut(stmt).* = .{ .empty_stmt = .{ .span = exp.span } };
+                }
             },
             else => {},
-        }
-    }
-}
-
-fn parseConstNumber(raw: []const u8) f64 {
-    var s = raw;
-    var neg = false;
-    if (s.len > 0 and s[0] == '-') {
-        neg = true;
-        s = s[1..];
-    }
-    if (s.len > 0 and s[0] == '+') s = s[1..];
-    if (s.len > 0 and s[s.len - 1] == 'n') s = s[0 .. s.len - 1];
-    var base: u8 = 10;
-    var digits = s;
-    if (s.len > 2 and s[0] == '0') {
-        if (s[1] == 'x' or s[1] == 'X') {
-            base = 16;
-            digits = s[2..];
-        } else if (s[1] == 'b' or s[1] == 'B') {
-            base = 2;
-            digits = s[2..];
-        } else if (s[1] == 'o' or s[1] == 'O') {
-            base = 8;
-            digits = s[2..];
-        }
-    }
-    var val: f64 = 0;
-    if (base == 10) {
-        val = std.fmt.parseFloat(f64, digits) catch 0;
-    } else {
-        const i = std.fmt.parseInt(u64, digits, base) catch 0;
-        val = @floatFromInt(i);
-    }
-    if (neg) val = -val;
-    return val;
-}
-
-fn int32(x: f64) i32 {
-    const t = @trunc(x);
-    var r: i64 = @intFromFloat(t);
-    r = r & 0xFFFFFFFF;
-    if (r >= 0x80000000) r -= 0x100000000;
-    return @intCast(r);
-}
-
-fn formatConstNumber(alloc: std.mem.Allocator, v: f64) ![]const u8 {
-    if (std.math.isNan(v)) return try alloc.dupe(u8, "NaN");
-    if (std.math.isInf(v)) return try alloc.dupe(u8, if (v > 0) "Infinity" else "-Infinity");
-    if (v == @trunc(v) and @abs(v) <= 9007199254740992.0) {
-        return try std.fmt.allocPrint(alloc, "{d}", .{@as(i64, @intFromFloat(v))});
-    }
-    return try std.fmt.allocPrint(alloc, "{d}", .{v});
-}
-
-fn evalConstExpr(arena: *const ast.Arena, alloc: std.mem.Allocator, id: NodeId) anyerror!ConstEnumValue {
-    switch (arena.get(id).*) {
-        .num_lit => |n| return ConstEnumValue{ .number = try formatConstNumber(alloc, parseConstNumber(n.raw)) },
-        .str_lit => |s| return ConstEnumValue{ .string = s.value },
-        .unary_expr => |u| {
-            const inner = try evalConstExpr(arena, alloc, u.argument);
-            switch (inner) {
-                .number => |raw| {
-                    const x = parseConstNumber(raw);
-                    const res: f64 = switch (u.op) {
-                        .minus => -x,
-                        .plus => x,
-                        .tilde => @floatFromInt(~int32(x)),
-                        else => x,
-                    };
-                    return ConstEnumValue{ .number = try formatConstNumber(alloc, res) };
-                },
-                .string => return inner,
-            }
         },
-        .binary_expr => |b| {
-            const l = try evalConstExpr(arena, alloc, b.left);
-            const r = try evalConstExpr(arena, alloc, b.right);
-            if (b.op == .plus and (l == .string or r == .string)) {
-                const ls: []const u8 = if (l == .string) l.string else l.number;
-                const rs: []const u8 = if (r == .string) r.string else r.number;
-                const out = try alloc.alloc(u8, ls.len + rs.len);
-                @memcpy(out[0..ls.len], ls);
-                @memcpy(out[ls.len..], rs);
-                return ConstEnumValue{ .string = out };
-            }
-            if (l == .number and r == .number) {
-                const a = parseConstNumber(l.number);
-                const c = parseConstNumber(r.number);
-                const res: f64 = switch (b.op) {
-                    .plus => a + c,
-                    .minus => a - c,
-                    .star => a * c,
-                    .slash => a / c,
-                    .percent => a - @trunc(a / c) * c,
-                    .star2 => std.math.pow(f64, a, c),
-                    .amp => @floatFromInt(int32(a) & int32(c)),
-                    .pipe => @floatFromInt(int32(a) | int32(c)),
-                    .caret => @floatFromInt(int32(a) ^ int32(c)),
-                    .lt2 => @floatFromInt(int32(a) << @as(u5, @intCast(int32(c) & 31))),
-                    .gt2 => @floatFromInt(int32(a) >> @as(u5, @intCast(int32(c) & 31))),
-                    .gt3 => blk: {
-                        const ua: u32 = @bitCast(int32(a));
-                        const sh: u5 = @intCast(int32(c) & 31);
-                        break :blk @floatFromInt(ua >> sh);
-                    },
-                    else => 0,
-                };
-                return ConstEnumValue{ .number = try formatConstNumber(alloc, res) };
-            }
-            return ConstEnumValue{ .number = "0" };
-        },
-        else => return ConstEnumValue{ .number = "0" },
-    }
-}
-
-fn constEnumInitValue(arena: *const ast.Arena, alloc: std.mem.Allocator, init_id: NodeId) !ConstEnumValue {
-    return evalConstExpr(arena, alloc, init_id);
-}
-
-fn quoteJsString(alloc: std.mem.Allocator, s: []const u8) ![]const u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer out.deinit(alloc);
-    try out.append(alloc, '"');
-    for (s) |c| switch (c) {
-        '"' => try out.appendSlice(alloc, "\\\""),
-        '\\' => try out.appendSlice(alloc, "\\\\"),
-        '\n' => try out.appendSlice(alloc, "\\n"),
-        '\r' => try out.appendSlice(alloc, "\\r"),
-        '\t' => try out.appendSlice(alloc, "\\t"),
-        else => try out.append(alloc, c),
-    };
-    try out.append(alloc, '"');
-    return out.toOwnedSlice(alloc);
-}
-
-fn inlineConstEnumMember(
-    arena: *const ast.Arena,
-    alloc: std.mem.Allocator,
-    const_enums: *const std.StringHashMapUnmanaged(ConstEnumInfo),
-    cross_module_refs: *std.ArrayListUnmanaged(CrossModuleEnumRef),
-    m: ast.MemberExpr,
-) !?ast.Node {
-    if (m.optional) return null;
-
-    const enum_name = switch (arena.get(m.object).*) {
-        .ident => |id| id.name,
-        else => return null,
-    };
-
-    const member_name = if (m.computed) switch (arena.get(m.prop).*) {
-        .str_lit => |s| s.value,
-        else => return null,
-    } else switch (arena.get(m.prop).*) {
-        .ident => |id| id.name,
-        else => return null,
-    };
-
-    const info = const_enums.get(enum_name) orelse {
-        try cross_module_refs.append(alloc, .{
-            .source_file = "",
-            .enum_name = enum_name,
-            .member_name = member_name,
-        });
-        return null;
-    };
-    const value = info.members.get(member_name) orelse return null;
-    const comment = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ enum_name, member_name });
-
-    return switch (value) {
-        .number => |raw| ast.Node{ .num_lit = .{
-            .raw = try std.fmt.allocPrint(alloc, "{s} /* {s} */", .{ raw, comment }),
-            .span = m.span,
-        } },
-        .string => |raw| blk: {
-            const sl = try alloc.create(ast.StrLit);
-            sl.* = .{
-                .raw = try std.fmt.allocPrint(alloc, "{s} /* {s} */", .{ try quoteJsString(alloc, raw), comment }),
-                .value = raw,
-                .span = m.span,
-            };
-            break :blk ast.Node{ .str_lit = sl };
-        },
+        else => {},
     };
 }
 

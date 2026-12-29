@@ -11,6 +11,7 @@ test {
     // unit: core
     _ = @import("unit/core/cache_test.zig");
     _ = @import("unit/core/checker_test.zig");
+    _ = @import("unit/core/compile_test.zig");
     _ = @import("unit/core/diagnostics_test.zig");
     _ = @import("unit/core/fast_strip_test.zig");
     // unit: resolver

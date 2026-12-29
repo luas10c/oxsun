@@ -1038,6 +1038,8 @@ pub const Checker = struct {
                 _ = try self.inferExpr(ws.cond, scope);
                 try self.checkStmt(ws.body, scope);
             },
+            // Names in the body may be properties of the object, so nothing can be said about them.
+            .with_stmt => |ws| _ = try self.inferExpr(ws.object, scope),
             .switch_stmt => |ss| {
                 _ = try self.inferExpr(ss.disc, scope);
                 var sw_scope = Scope{ .parent = scope };

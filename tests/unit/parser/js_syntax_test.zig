@@ -5,7 +5,7 @@ const util = @import("../../util.zig");
 const strip_types = @import("transform").strip_types;
 
 fn renderTs(source: []const u8, alloc: std.mem.Allocator) ![]const u8 {
-    var parsed = try util.parseTs(source, alloc);
+    var parsed = try util.parse(source, alloc, .{ .typescript = true, .jsx = true, .decorators = true });
     defer parsed.deinit();
     try testing.expect(!parsed.diags.hasErrors());
     return util.render(&parsed, alloc);
@@ -377,7 +377,7 @@ test "numeric separators, form-feed whitespace, and dynamic import trailing comm
     try testing.expect(std.mem.indexOf(u8, out, "0x1_F") != null);
     try testing.expect(std.mem.indexOf(u8, out, "0b1_0") != null);
     try testing.expect(std.mem.indexOf(u8, out, ".1_01e1_0") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "import('./x.js')") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "import('./x.js', {})") != null);
 }
 
 test "edge cases: yield spread, for-of in, async of arrow, let, using newline, @await/@yield" {
