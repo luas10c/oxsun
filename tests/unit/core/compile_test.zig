@@ -931,6 +931,20 @@ test "side-effect import preserves import attributes when enabled" {
     var result = try core.compiler.compile("import \"./x.json\" with { type: \"json\" };", "a.js", cfg, testing.io, testing.allocator);
     defer result.deinit(testing.allocator);
     try testing.expectEqualStrings("\"use strict\";\nimport \"./x.json\" with { type: \"json\" };\n", result.code);
+    try testing.expectEqual(0, result.diagnostics.len);
+}
+
+test "import attributes warn when keepImportAttributes is false" {
+    const cfg = core.config.Config{
+        .target = .es2024,
+        .keep_import_attributes = false,
+        .parser = .{ .syntax = .ecmascript },
+    };
+    var result = try core.compiler.compile("import data from \"./x.json\" with { type: \"json\" };", "a.js", cfg, testing.io, testing.allocator);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(1, result.diagnostics.len);
+    try testing.expectEqual(.warn, result.diagnostics[0].severity);
+    try testing.expect(std.mem.indexOf(u8, result.diagnostics[0].message, "keepImportAttributes") != null);
 }
 
 test "top-level using keeps export declarations outside try" {

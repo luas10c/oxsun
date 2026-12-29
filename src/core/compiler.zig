@@ -144,13 +144,14 @@ fn validateImportAttributeTarget(
     source: []const u8,
     filename: []const u8,
     target: config.Target,
+    keep_import_attributes: bool,
     program_id: ast.NodeId,
     diags: *DiagnosticList,
     lines: *LazyLineIndex,
 ) !void {
     const program = arena.get(program_id).program;
     for (program.body) |stmt_id| {
-        try validateImportAttributeTargetNode(arena, alloc, source, filename, target, stmt_id, diags, lines);
+        try validateImportAttributeTargetNode(arena, alloc, source, filename, target, keep_import_attributes, stmt_id, diags, lines);
     }
 }
 
@@ -160,6 +161,7 @@ fn validateImportAttributeTargetNode(
     source: []const u8,
     filename: []const u8,
     target: config.Target,
+    keep_import_attributes: bool,
     node_id: ast.NodeId,
     diags: *DiagnosticList,
     lines: *LazyLineIndex,
@@ -168,18 +170,18 @@ fn validateImportAttributeTargetNode(
     switch (node) {
         .import_decl => |imp| {
             if (imp.attributes.len > 0) {
-                try validateImportAttributeSyntax(alloc, source, filename, target, imp.attribute_syntax, imp.span, diags, lines);
+                try validateImportAttributeSyntax(alloc, source, filename, target, keep_import_attributes, imp.attribute_syntax, imp.span, diags, lines);
             }
         },
         .export_decl => |exp| switch (exp.kind) {
             .named => |n| {
                 if (n.attributes.len > 0) {
-                    try validateImportAttributeSyntax(alloc, source, filename, target, n.attribute_syntax, exp.span, diags, lines);
+                    try validateImportAttributeSyntax(alloc, source, filename, target, keep_import_attributes, n.attribute_syntax, exp.span, diags, lines);
                 }
             },
             .all => |a| {
                 if (a.attributes.len > 0) {
-                    try validateImportAttributeSyntax(alloc, source, filename, target, a.attribute_syntax, exp.span, diags, lines);
+                    try validateImportAttributeSyntax(alloc, source, filename, target, keep_import_attributes, a.attribute_syntax, exp.span, diags, lines);
                 }
             },
             else => {},
@@ -193,6 +195,7 @@ fn validateImportAttributeSyntax(
     source: []const u8,
     filename: []const u8,
     target: config.Target,
+    keep_import_attributes: bool,
     syntax: ast.ImportAttributeSyntax,
     span: ast.Span,
     diags: *DiagnosticList,
@@ -214,6 +217,20 @@ fn validateImportAttributeSyntax(
         try diags.add(alloc, .{
             .severity = .err,
             .message = m,
+            .filename = filename,
+            .line = lc.line,
+            .col = lc.col,
+            .source_line = diagnostics.sourceLineAt(source, span.start),
+            .len = span.len(),
+        });
+        return;
+    }
+
+    if (!keep_import_attributes) {
+        const lc = lines.lookup(alloc, source, span.start);
+        try diags.add(alloc, .{
+            .severity = .warn,
+            .message = "import attributes will be removed because `keepImportAttributes` is false; hint: set `keepImportAttributes: true` to preserve them",
             .filename = filename,
             .line = lc.line,
             .col = lc.col,
@@ -431,7 +448,7 @@ pub fn compileWithArena(
         };
     }
 
-    if (p.saw_imports) try validateImportAttributeTarget(&node_arena, a, source, filename, cfg.target, program_id, &diags, &p.lines);
+    if (p.saw_imports) try validateImportAttributeTarget(&node_arena, a, source, filename, cfg.target, cfg.keep_import_attributes, program_id, &diags, &p.lines);
     if (diags.hasErrors()) {
         return CompileResult{
             .code = try alloc.dupe(u8, ""),
