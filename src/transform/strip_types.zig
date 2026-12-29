@@ -166,7 +166,6 @@ fn stripTypesImpl(arena: *ast.Arena, alloc: std.mem.Allocator, opts: StripOption
     return has_jsx_nodes;
 }
 
-/// Drops overloads, abstract members and `declare` fields, which have no runtime counterpart.
 fn runtimeMembers(alloc: std.mem.Allocator, body: []ast.ClassMember, lower_accessors: bool) ![]ast.ClassMember {
     var kept: usize = 0;
     for (body) |*m| {
@@ -192,7 +191,6 @@ fn isRuntimeMember(m: *const ast.ClassMember) bool {
     };
 }
 
-/// Removes `export { T }` and `export default T` when `T` only names a type of this file.
 fn dropTypeExports(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: NodeId, type_names: *std.StringHashMapUnmanaged(void)) !void {
     const Values = struct {
         arena: *ast.Arena,

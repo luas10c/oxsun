@@ -36,7 +36,6 @@ pub fn escapeString(alloc: std.mem.Allocator, s: []const u8) ![]const u8 {
     return out.toOwnedSlice(alloc);
 }
 
-/// Appends `s` as the inside of a double-quoted string.
 pub fn appendEscaped(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, s: []const u8) !void {
     var rest = s;
     while (std.mem.indexOfAny(u8, rest, "\\\"\n\r\t")) |at| {
@@ -84,7 +83,6 @@ pub fn peekNextIsJsxTag(self: *Parser) bool {
     }
     return false;
 }
-/// Imports what the automatic runtime needs, at the top of `body`.
 pub fn insertJsxRuntimeImports(self: *Parser, body: *std.ArrayListUnmanaged(@import("ast").NodeId)) anyerror!void {
     const base: []const u8 = if (self.opts.jsx_import_source.len > 0) self.opts.jsx_import_source else "react";
     const suffix: []const u8 = if (self.opts.jsx_dev) "/jsx-dev-runtime" else "/jsx-runtime";
@@ -121,7 +119,6 @@ fn makeImport(self: *Parser, source: []const u8, names: []const [2][]const u8) a
     });
 }
 
-/// Reads `name`, `a.b` or `a:b`. Spaces and comments may surround the `.` and `:`.
 pub fn jsxReadName(self: *Parser, src: []const u8, i: *usize) ![]const u8 {
     const start = i.*;
     skipNameChars(src, i);
@@ -165,7 +162,6 @@ pub fn jsxDottedExprToNode(self: *Parser, name: []const u8, span: @import("ast")
     return node;
 }
 
-/// Whether a tag stands for an element such as `div` rather than a component in scope.
 pub fn isIntrinsicName(name: []const u8) bool {
     if (std.mem.indexOfAny(u8, name, ":-") != null) return true;
     return name[0] >= 'a' and name[0] <= 'z' and std.mem.indexOfScalar(u8, name, '.') == null and !std.mem.eql(u8, name, "this");
@@ -509,8 +505,6 @@ pub fn jsxParseChildrenNodes(self: *Parser, i: *usize) anyerror![]@import("ast")
     return children.toOwnedSlice(self.alloc);
 }
 
-/// The string a run of JSX text stands for: lines are trimmed where they break, blank lines
-/// drop out and the rest is joined with a space. Null when nothing is left.
 pub fn textValue(alloc: std.mem.Allocator, raw: []const u8) !?[]const u8 {
     if (raw.len > 0 and std.mem.indexOfAny(u8, raw, "&\r\n") == null) return raw;
     var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -528,7 +522,6 @@ pub fn textValue(alloc: std.mem.Allocator, raw: []const u8) !?[]const u8 {
     return if (out.items.len == 0) null else out.items;
 }
 
-/// Replaces `&name;`, `&#123;` and `&#x1F;`. Anything else stays as written.
 pub fn decodeEntities(alloc: std.mem.Allocator, raw: []const u8) ![]const u8 {
     if (std.mem.indexOfScalar(u8, raw, '&') == null) return raw;
     var out: std.ArrayListUnmanaged(u8) = .empty;

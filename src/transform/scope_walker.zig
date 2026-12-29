@@ -1,25 +1,21 @@
-//! Visits a syntax tree in source order and reports its scopes, declarations and references.
 const std = @import("std");
 const ast = @import("parser").ast;
 const bindings = @import("bindings.zig");
 const NodeId = ast.NodeId;
 
 pub const ScopeKind = enum {
-    /// The parameters of a function and the name of a function expression. The body is a scope inside.
     function,
     body,
     block,
-    /// The parameter of a `catch`. The block is a scope inside.
     catch_clause,
-    /// Any name used inside can turn out to be a property.
+    /// Names inside may resolve to object properties.
     with,
 };
 
 pub const Declaration = enum {
     variable,
-    /// `var`, which belongs to the closest body and not to the closest block.
     hoisted,
-    /// A function, class or parameter property, where the name itself can be observed.
+    /// Name itself is observable (function, class, parameter property).
     name,
 };
 
@@ -45,7 +41,6 @@ pub fn ScopeWalker(comptime Handler: type) type {
             if (id) |x| try self.visit(x);
         }
 
-        /// A function body, class static block, namespace or program. Its `var` declarations stay inside.
         pub fn visitBody(self: Self, body: []const NodeId) anyerror!void {
             try self.handler.open(.body, body);
             try bindings.hoisted(self.arena, body, self.handler);
@@ -106,7 +101,6 @@ pub fn ScopeWalker(comptime Handler: type) type {
             self.handler.close();
         }
 
-        /// The default values and computed keys of a declared pattern. The names in it are not references.
         fn visitPattern(self: Self, id: NodeId, declaration: Declaration) anyerror!void {
             switch (self.arena.get(id).*) {
                 .ident => try self.handler.declares(id, declaration),

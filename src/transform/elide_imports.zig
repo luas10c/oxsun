@@ -6,7 +6,6 @@ const Declaration = scope_walker.Declaration;
 const NodeId = ast.NodeId;
 const ScopeKind = scope_walker.ScopeKind;
 
-/// Marks imports that are never used as a value as type-only or `declare`, so `stripTypes` removes them.
 pub fn elideTypeOnlyImports(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) !void {
     const root = arena.get(program_id);
     if (root.* != .program) return;
@@ -33,7 +32,6 @@ pub fn elideTypeOnlyImports(arena: *ast.Arena, alloc: std.mem.Allocator, program
     };
     if (finder.imports.count() == 0) return;
 
-    // A value declared next to an import of the same name can only mean the import is a type.
     const walker = finder.walker();
     try walker.visit(program_id);
     try finder.visitUsedAliases();
@@ -60,13 +58,9 @@ const Finder = struct {
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
     imports: std.StringHashMapUnmanaged(Import) = .empty,
-    /// Shadowed names of the scopes being visited, innermost last.
     shadows: std.ArrayListUnmanaged([]const u8) = .empty,
-    /// Shadow depths that aliases of the scopes being visited replaced.
     hidden: std.ArrayListUnmanaged(struct { name: []const u8, depth: u32 }) = .empty,
-    /// How long the lists above were when each scope being visited was opened.
     scopes: std.ArrayListUnmanaged(struct { shadows: usize, hidden: usize }) = .empty,
-    /// `import x = N.y` declarations that no value reference was found for yet.
     aliases: std.ArrayListUnmanaged(NodeId) = .empty,
 
     fn walker(self: *Finder) scope_walker.ScopeWalker(Finder) {

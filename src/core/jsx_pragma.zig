@@ -1,6 +1,4 @@
-//! Per-file JSX settings from the comments before the first statement:
-//! `/** @jsx h */`, `/** @jsxFrag Fragment */`, `/** @jsxImportSource preact */`, `/** @jsxRuntime classic */`.
-//! They win over the project's settings. Like in `tsc`, only block comments count and the last pragma wins.
+//! Per-file JSX pragmas before the first statement; block comments only, last wins (matches `tsc`).
 const std = @import("std");
 const config = @import("./config.zig");
 
@@ -36,7 +34,6 @@ pub fn apply(source: []const u8, react: *config.ReactTransformConfig) void {
     if (wants_automatic and react.jsx_runtime == .classic) react.jsx_runtime = .automatic;
 }
 
-/// Yields the text inside each block comment that comes before any code.
 const LeadingComments = struct {
     source: []const u8,
     pos: usize = 0,

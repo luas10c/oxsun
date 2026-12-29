@@ -1,13 +1,3 @@
-//! Lowers `enum` and `namespace` declarations to plain JavaScript.
-//!
-//! The emitted code has the same shape as `tsc`:
-//!
-//!     var E;
-//!     (function (E) { E[E["A"] = 0] = "A"; })(E || (E = {}));
-//!
-//! Inside these bodies some names do not live in a JavaScript scope: enum members and exported
-//! namespace variables are properties of the object being built. The pass therefore walks the program
-//! with a scope chain and qualifies every reference to such a name (`x` becomes `N.x`).
 const std = @import("std");
 const ast = @import("parser").ast;
 const bindings = @import("bindings.zig");
@@ -15,7 +5,6 @@ const NodeId = ast.NodeId;
 const Span = ast.Span;
 
 pub const Options = struct {
-    /// Keep `const enum` declarations and references as if they were regular enums.
     preserve_const_enums: bool = false,
 };
 
@@ -35,7 +24,6 @@ pub fn lower(
     program.body = try l.lowerScopeBody(program.body, .{ .kind = .top, .is_top_level = true });
 }
 
-/// A constant enum member, or null when the value is only known at runtime.
 const Value = union(enum) { number: f64, string: []const u8 };
 
 const EnumInfo = struct {
@@ -59,8 +47,6 @@ const Export = struct {
     namespace: ?*NamespaceInfo = null,
 };
 
-/// The function wrapped around an enum or namespace body. Its parameter is named after the declaration
-/// unless something inside the body declares the same name.
 const Container = struct {
     name: []const u8,
     refs: std.ArrayListUnmanaged(NodeId) = .empty,
@@ -117,8 +103,6 @@ const Lowering = struct {
             else => "",
         };
     }
-
-    // ---- scopes ----
 
     fn pushScope(self: *Lowering, scope: *Scope) void {
         scope.parent = self.scope;
@@ -330,8 +314,6 @@ const Lowering = struct {
         }
     };
 
-    // ---- constant evaluation ----
-
     fn evaluateEnum(self: *Lowering, e: *ast.TsEnumDecl, info: *EnumInfo) !void {
         var next: ?f64 = 0;
         for (e.members) |m| {
@@ -454,8 +436,6 @@ const Lowering = struct {
         };
     }
 
-    // ---- node construction ----
-
     fn ident(self: *Lowering, name: []const u8, span: Span) !NodeId {
         const id = try self.arena.push(.{ .ident = .{ .name = name, .span = span } });
         try self.generated.put(self.alloc, id, {});
@@ -510,7 +490,6 @@ const Lowering = struct {
         return std.fmt.allocPrint(self.alloc, "{s} /* {s} */", .{ raw, text });
     }
 
-    /// `(function (name) { body })(argument);`
     fn wrapBody(self: *Lowering, c: *Container, body: []NodeId, argument: NodeId, span: Span) !NodeId {
         const f = try self.alloc.create(ast.FnExpr);
         f.* = .{
@@ -546,16 +525,12 @@ const Lowering = struct {
         for (c.refs.items) |id| self.arena.getMut(id).ident.name = name;
     }
 
-    // ---- statements ----
-
-    /// Visits a statement list whose `var`s are already declared, and lowers the enums and namespaces in it.
     fn lowerScopeBody(self: *Lowering, body: []NodeId, kind: BodyKind) anyerror![]NodeId {
         try self.declareLexical(body, kind);
         for (body) |stmt| try self.visitStmt(stmt, kind);
         return self.emitBody(body, kind);
     }
 
-    /// Runs after every reference in the scope was visited, so it is known which const enums can go away.
     fn emitBody(self: *Lowering, body: []NodeId, kind: BodyKind) anyerror![]NodeId {
         const changes = kind.kind == .namespace or for (body) |stmt| {
             switch (self.node(self.declarationOf(stmt))) {
@@ -784,7 +759,6 @@ const Lowering = struct {
         });
     }
 
-    /// A statement that is the whole body of `if`, a loop or a label.
     fn visitBodyStmt(self: *Lowering, id: NodeId) anyerror!void {
         switch (self.node(id)) {
             // Lowering turns one declaration into two statements, which need a list to live in.
@@ -897,8 +871,6 @@ const Lowering = struct {
             else => try self.visitExpr(id),
         }
     }
-
-    // ---- expressions ----
 
     fn visitFunction(self: *Lowering, name: ?NodeId, params: []const NodeId, defaults: []const ?NodeId, body: NodeId) anyerror!void {
         var scope = Scope{ .parent = null };
@@ -1188,7 +1160,6 @@ fn evaluateBinary(op: ast.BinOp, a: f64, b: f64) ?f64 {
     };
 }
 
-/// Formats like JavaScript's `Number.prototype.toString`.
 fn formatNumber(alloc: std.mem.Allocator, v: f64) ![]const u8 {
     if (std.math.isNan(v)) return "NaN";
     if (std.math.isInf(v)) return if (v > 0) "Infinity" else "-Infinity";

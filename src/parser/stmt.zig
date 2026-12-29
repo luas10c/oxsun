@@ -127,7 +127,7 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
     if (self.opts.typescript and self.cur.kind == .kw_declare and startsContextualDecl(self)) {
         self.advance(); // declare
         if (self.cur.kind == .ident) {
-            self.advance(); // global
+            self.advance();
             _ = try self.parseBlock();
             const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
             return try self.arena.push(.{ .empty_stmt = .{ .span = sp } });

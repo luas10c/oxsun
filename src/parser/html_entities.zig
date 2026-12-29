@@ -1,4 +1,3 @@
-//! Named character references JSX text and attributes may use.
 const std = @import("std");
 
 pub const map = std.StaticStringMap(u21).initComptime(.{

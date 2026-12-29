@@ -20,7 +20,6 @@ pub const CodegenOptions = struct {
     remove_comments: bool = true,
     comments: []const Comment = &.{},
     cjs_output: bool = false,
-    /// The `#!` line of the source, without its line break.
     shebang: []const u8 = "",
     initial_buffer_capacity: usize = 0,
     buf_alloc: ?std.mem.Allocator = null,

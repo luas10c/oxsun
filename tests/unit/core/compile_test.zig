@@ -1,10 +1,7 @@
-//! What the whole pipeline prints for a source file. The outputs match `tsc`, apart from its line breaks and
-//! `Object.defineProperty` for parameter properties.
 const std = @import("std");
 const testing = std.testing;
 const core = @import("core");
 
-/// Compiles with a source map, which keeps the compiler from taking the fast path.
 fn compile(filename: []const u8, source: []const u8) !core.compiler.CompileResult {
     var cfg = core.config.Config{ .source_maps = true, .parser = .{ .decorators = true } };
     cfg.transform.legacy_decorator = true;

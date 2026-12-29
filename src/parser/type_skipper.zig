@@ -5,20 +5,15 @@ const Lexer = lexer_mod.Lexer;
 const Token = lexer_mod.Token;
 const TokenKind = lexer_mod.TokenKind;
 
-/// Walks over TypeScript types by the language grammar, so it stops exactly where a type ends.
-/// Bracketed groups are skipped as balanced tokens without looking inside.
 pub const TypeSkipper = struct {
     lx: Lexer,
     cur: Token,
-    /// End of the token before `cur`.
     prev_end: u32,
-    /// Tokens this may still read.
     steps: usize,
     depth: u32 = 0,
 
     const MAX_DEPTH = 256;
 
-    /// `lx` must be positioned right before the first token of the type.
     pub fn init(lx: Lexer) TypeSkipper {
         var self = TypeSkipper{ .lx = lx, .cur = undefined, .prev_end = 0, .steps = std.math.maxInt(usize) };
         self.prev_end = if (lx.peeked) |t| t.span.start else lx.pos;
@@ -50,7 +45,6 @@ pub const TypeSkipper = struct {
         return !lexer_mod.token.hasNewlineBetween(self.lx.src, self.cur.span.end, self.lx.peek().span.start);
     }
 
-    /// Re-reads from `pos`, which must be inside `cur` or at its end.
     fn relexFrom(self: *TypeSkipper, pos: u32) void {
         self.lx.pos = pos;
         self.lx.peeked = null;
@@ -75,7 +69,6 @@ pub const TypeSkipper = struct {
         }
     }
 
-    /// Skips a `<...>` list. Tokens such as `>>` and `>=` are split when only part of them closes it.
     pub fn skipTypeParams(self: *TypeSkipper) void {
         if (self.cur.kind != .lt and self.cur.kind != .lt2) return;
         var depth: u32 = 0;
@@ -106,7 +99,6 @@ pub const TypeSkipper = struct {
                 .gt, .gt_eq => 1,
                 .gt2, .gt2_eq => 2,
                 .gt3, .gt3_eq => 3,
-                // Not a type list after all.
                 .eof, .rparen, .rbracket, .rbrace, .semicolon => return,
                 else => {
                     self.advance();
@@ -161,7 +153,6 @@ pub const TypeSkipper = struct {
         };
     }
 
-    /// Skips one type. Consumes nothing when the current token cannot start one.
     pub fn skipType(self: *TypeSkipper) void {
         self.skipTypeIn(false);
     }
@@ -189,7 +180,6 @@ pub const TypeSkipper = struct {
         }
     }
 
-    /// `x is`, `this is`, `asserts x` and `asserts x is`, up to the type that follows.
     fn skipPredicatePrefix(self: *TypeSkipper) void {
         if (self.cur.kind == .ident and std.mem.eql(u8, self.cur.raw, "asserts") and self.nextOnSameLine()) {
             const next = self.lx.peek().kind;
@@ -313,7 +303,6 @@ pub const TypeSkipper = struct {
         return true;
     }
 
-    /// `A.B.C<T>`
     fn skipReference(self: *TypeSkipper) void {
         self.advance();
         self.skipReferenceRest();
@@ -327,7 +316,6 @@ pub const TypeSkipper = struct {
         if (self.onSameLine()) self.skipTypeParams();
     }
 
-    /// Skips `interface Name<T> extends A, B { ... }`, starting at `interface`.
     pub fn skipInterface(self: *TypeSkipper) void {
         self.advance();
         if (ops.isTypeNameKind(self.cur.kind)) self.advance();
@@ -339,7 +327,6 @@ pub const TypeSkipper = struct {
         self.skipBalanced(.lbrace, .rbrace);
     }
 
-    /// Skips `type Name<T> = Type;`, starting at `type`. False when there is no `= Type`.
     pub fn skipTypeAlias(self: *TypeSkipper) bool {
         self.advance();
         if (ops.isTypeNameKind(self.cur.kind)) self.advance();
