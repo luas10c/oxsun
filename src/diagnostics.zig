@@ -31,6 +31,19 @@ pub const DiagnosticList = struct {
     }
 };
 
+/// The line around `offset`, for `Diagnostic.source_line`. A line that no terminal could show, as in
+/// minified files, is null.
+pub fn sourceLineAt(src: []const u8, offset: u32) ?[]const u8 {
+    const max_len = 2048;
+    const pos: usize = @min(@as(usize, offset), src.len);
+    const from = pos -| max_len;
+    const to = @min(pos + max_len, src.len);
+    const start = if (std.mem.lastIndexOfAny(u8, src[from..pos], "\r\n")) |i| from + i + 1 else from;
+    const end = std.mem.indexOfAnyPos(u8, src[0..to], pos, "\r\n") orelse to;
+    if (start == from and from > 0 or end == to and to < src.len) return null;
+    return src[start..end];
+}
+
 const Palette = struct {
     reset: []const u8,
     bold_bright: []const u8,

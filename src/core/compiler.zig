@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const parser = @import("parser");
+const LazyLineIndex = @import("lexer").token.LazyLineIndex;
 const ast = @import("ast");
 const pipeline = @import("transform").pipeline;
 const class_names = @import("transform").class_names;
@@ -144,10 +145,11 @@ fn validateImportAttributeTarget(
     target: config.Target,
     program_id: ast.NodeId,
     diags: *DiagnosticList,
+    lines: *LazyLineIndex,
 ) !void {
     const program = arena.get(program_id).program;
     for (program.body) |stmt_id| {
-        try validateImportAttributeTargetNode(arena, alloc, source, filename, target, stmt_id, diags);
+        try validateImportAttributeTargetNode(arena, alloc, source, filename, target, stmt_id, diags, lines);
     }
 }
 
@@ -159,23 +161,24 @@ fn validateImportAttributeTargetNode(
     target: config.Target,
     node_id: ast.NodeId,
     diags: *DiagnosticList,
+    lines: *LazyLineIndex,
 ) !void {
     const node = arena.get(node_id).*;
     switch (node) {
         .import_decl => |imp| {
             if (imp.attributes.len > 0) {
-                try validateImportAttributeSyntax(alloc, source, filename, target, imp.attribute_syntax, imp.span, diags);
+                try validateImportAttributeSyntax(alloc, source, filename, target, imp.attribute_syntax, imp.span, diags, lines);
             }
         },
         .export_decl => |exp| switch (exp.kind) {
             .named => |n| {
                 if (n.attributes.len > 0) {
-                    try validateImportAttributeSyntax(alloc, source, filename, target, n.attribute_syntax, exp.span, diags);
+                    try validateImportAttributeSyntax(alloc, source, filename, target, n.attribute_syntax, exp.span, diags, lines);
                 }
             },
             .all => |a| {
                 if (a.attributes.len > 0) {
-                    try validateImportAttributeSyntax(alloc, source, filename, target, a.attribute_syntax, exp.span, diags);
+                    try validateImportAttributeSyntax(alloc, source, filename, target, a.attribute_syntax, exp.span, diags, lines);
                 }
             },
             else => {},
@@ -192,6 +195,7 @@ fn validateImportAttributeSyntax(
     syntax: ast.ImportAttributeSyntax,
     span: ast.Span,
     diags: *DiagnosticList,
+    lines: *LazyLineIndex,
 ) !void {
     const msg: ?[]const u8 = switch (target) {
         .es2020, .es2022 => if (syntax == .with)
@@ -205,25 +209,17 @@ fn validateImportAttributeSyntax(
     };
 
     if (msg) |m| {
-        const lc = @import("lexer").token.lineColAt(source, span.start);
+        const lc = lines.lookup(alloc, source, span.start);
         try diags.add(alloc, .{
             .severity = .err,
             .message = m,
             .filename = filename,
             .line = lc.line,
             .col = lc.col,
-            .source_line = sourceLineForSpan(source, span),
+            .source_line = diagnostics.sourceLineAt(source, span.start),
             .len = span.len(),
         });
     }
-}
-
-fn sourceLineForSpan(source: []const u8, span: ast.Span) ?[]const u8 {
-    if (span.start > source.len) return null;
-    const start_idx = @as(usize, span.start);
-    const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..start_idx], '\n')) |nl| nl + 1 else 0;
-    const line_end = std.mem.indexOfScalarPos(u8, source, line_start, '\n') orelse source.len;
-    return source[line_start..line_end];
 }
 
 fn addDuplicateIdentifierDiagnostic(
@@ -233,9 +229,10 @@ fn addDuplicateIdentifierDiagnostic(
     name: []const u8,
     span: ast.Span,
     diags: *DiagnosticList,
+    lines: *LazyLineIndex,
 ) !void {
     const msg = try std.fmt.allocPrint(alloc, "Duplicate identifier '{s}'", .{name});
-    const lc = @import("lexer").token.lineColAt(source, span.start);
+    const lc = lines.lookup(alloc, source, span.start);
 
     try diags.add(alloc, .{
         .severity = .err,
@@ -243,7 +240,7 @@ fn addDuplicateIdentifierDiagnostic(
         .filename = filename,
         .line = lc.line,
         .col = lc.col,
-        .source_line = sourceLineForSpan(source, span),
+        .source_line = diagnostics.sourceLineAt(source, span.start),
         .len = span.len(),
     });
 }
@@ -255,6 +252,7 @@ fn validateDuplicateImportBindings(
     filename: []const u8,
     program_id: ast.NodeId,
     diags: *DiagnosticList,
+    lines: *LazyLineIndex,
 ) !void {
     var seen = std.StringHashMap(ast.Span).init(alloc);
     defer seen.deinit();
@@ -281,6 +279,7 @@ fn validateDuplicateImportBindings(
                             name,
                             span,
                             diags,
+                            lines,
                         );
                     } else {
                         try seen.put(name, span);
@@ -414,7 +413,7 @@ pub fn compileWithArena(
         return err;
     };
 
-    if (p.saw_imports) try validateDuplicateImportBindings(&node_arena, a, source, filename, program_id, &diags);
+    if (p.saw_imports) try validateDuplicateImportBindings(&node_arena, a, source, filename, program_id, &diags, &p.lines);
     if (diags.hasErrors()) {
         return CompileResult{
             .code = try alloc.dupe(u8, ""),
@@ -424,7 +423,7 @@ pub fn compileWithArena(
         };
     }
 
-    if (p.saw_imports) try validateImportAttributeTarget(&node_arena, a, source, filename, cfg.target, program_id, &diags);
+    if (p.saw_imports) try validateImportAttributeTarget(&node_arena, a, source, filename, cfg.target, program_id, &diags, &p.lines);
     if (diags.hasErrors()) {
         return CompileResult{
             .code = try alloc.dupe(u8, ""),

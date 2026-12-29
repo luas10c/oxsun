@@ -61,6 +61,7 @@ pub const Parser = struct {
     saw_module_specifier: bool = false,
     last_paren_expr: u32 = std.math.maxInt(u32),
     prev_end: u32 = 0,
+    lines: lexer_mod.token.LazyLineIndex = .{},
 
     pub fn init(src: []const u8, filename: []const u8, node_arena: *@import("ast").Arena, alloc: std.mem.Allocator, diags: *diagnostics.DiagnosticList, opts: ParseOptions) Parser {
         var p = Parser{
@@ -176,25 +177,19 @@ pub const Parser = struct {
     const MAX_EXPR_DEPTH: u32 = 1024;
     const MAX_STMT_DEPTH: u32 = 512;
 
-    fn sourceLineAt(src: []const u8, offset: u32) []const u8 {
-        if (src.len == 0) return "";
-        const pos: usize = @min(@as(usize, offset), src.len);
-        var start = pos;
-        while (start > 0 and src[start - 1] != '\n' and src[start - 1] != '\r') : (start -= 1) {}
-        var end = pos;
-        while (end < src.len and src[end] != '\n' and src[end] != '\r') : (end += 1) {}
-        return src[start..end];
+    pub fn lineCol(self: *Parser, offset: u32) lexer_mod.token.LineCol {
+        return self.lines.lookup(self.alloc, self.src, offset);
     }
 
     pub fn reportError(self: *Parser, span: @import("ast").Span, message: []const u8) error{ParseError} {
-        const lc = lexer_mod.token.lineColAt(self.src, span.start);
+        const lc = self.lineCol(span.start);
         self.diags.add(self.alloc, .{
             .severity = .err,
             .message = message,
             .filename = self.filename,
             .line = lc.line,
             .col = lc.col,
-            .source_line = sourceLineAt(self.src, span.start),
+            .source_line = diagnostics.sourceLineAt(self.src, span.start),
             .len = span.len(),
         }) catch {};
         return error.ParseError;
@@ -203,14 +198,14 @@ pub const Parser = struct {
     pub fn depthError(self: *Parser) void {
         if (self.depth_error_reported) return;
         self.depth_error_reported = true;
-        const lc = lexer_mod.token.lineColAt(self.src, self.cur.span.start);
+        const lc = self.lineCol(self.cur.span.start);
         self.diags.add(self.alloc, .{
             .severity = .err,
             .message = "maximum nesting depth exceeded",
             .filename = self.filename,
             .line = lc.line,
             .col = lc.col,
-            .source_line = sourceLineAt(self.src, self.cur.span.start),
+            .source_line = diagnostics.sourceLineAt(self.src, self.cur.span.start),
             .len = 1,
         }) catch {};
     }
@@ -219,14 +214,14 @@ pub const Parser = struct {
         self.step_budget_exceeded = true;
         if (self.budget_error_reported) return;
         self.budget_error_reported = true;
-        const lc = lexer_mod.token.lineColAt(self.src, self.cur.span.start);
+        const lc = self.lineCol(self.cur.span.start);
         self.diags.add(self.alloc, .{
             .severity = .err,
             .message = "parser step budget exceeded",
             .filename = self.filename,
             .line = lc.line,
             .col = lc.col,
-            .source_line = sourceLineAt(self.src, self.cur.span.start),
+            .source_line = diagnostics.sourceLineAt(self.src, self.cur.span.start),
             .len = 1,
         }) catch {};
     }
@@ -269,14 +264,14 @@ pub const Parser = struct {
                 if (err == error.OutOfMemory) return err;
                 if (self.parse_error_count < 50) {
                     self.parse_error_count += 1;
-                    const lc = lexer_mod.token.lineColAt(self.src, self.cur.span.start);
+                    const lc = self.lineCol(self.cur.span.start);
                     self.diags.add(self.alloc, .{
                         .severity = .err,
                         .message = "parse error",
                         .filename = self.filename,
                         .line = lc.line,
                         .col = lc.col,
-                        .source_line = sourceLineAt(self.src, self.cur.span.start),
+                        .source_line = diagnostics.sourceLineAt(self.src, self.cur.span.start),
                         .len = @max(self.cur.span.len(), 1),
                     }) catch {};
                 }
@@ -295,14 +290,14 @@ pub const Parser = struct {
         if (!self.opts.typescript and self.parse_error_count == 0) {
             if (@import("./early_errors.zig").checkProgram(self.arena, self.alloc, program_id)) |ee| {
                 self.parse_error_count += 1;
-                const lc = lexer_mod.token.lineColAt(self.src, ee.span.start);
+                const lc = self.lineCol(ee.span.start);
                 self.diags.add(self.alloc, .{
                     .severity = .err,
                     .message = ee.message,
                     .filename = self.filename,
                     .line = lc.line,
                     .col = lc.col,
-                    .source_line = sourceLineAt(self.src, ee.span.start),
+                    .source_line = diagnostics.sourceLineAt(self.src, ee.span.start),
                     .len = @max(ee.span.len(), 1),
                 }) catch {};
             }

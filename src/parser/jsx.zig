@@ -601,7 +601,7 @@ pub fn jsxBuildCallNode(
             const fn_escaped = try escapeString(self.alloc, self.filename);
             const fn_raw = try std.fmt.allocPrint(self.alloc, "\"{s}\"", .{fn_escaped});
             const fn_val = try self.arena.pushStrLit(.{ .raw = fn_raw, .value = self.filename, .span = span });
-            const lc = lexer_mod.token.lineColAt(self.lx.src, span.start);
+            const lc = self.lineCol(span.start);
             const line_raw = try std.fmt.allocPrint(self.alloc, "{d}", .{lc.line});
             const line_val = try self.arena.push(.{ .num_lit = .{ .raw = line_raw, .span = span } });
             const col_raw = try std.fmt.allocPrint(self.alloc, "{d}", .{lc.col});

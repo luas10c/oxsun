@@ -89,6 +89,21 @@ pub const LineIndex = struct {
     }
 };
 
+/// A `LineIndex` that is built by the first lookup, since most files need none.
+pub const LazyLineIndex = struct {
+    index: ?LineIndex = null,
+
+    pub fn lookup(self: *LazyLineIndex, alloc: std.mem.Allocator, src: []const u8, offset: u32) LineCol {
+        if (self.index == null) self.index = LineIndex.build(alloc, src) catch return lineColAt(src, offset);
+        return self.index.?.lookup(@min(offset, @as(u32, @intCast(src.len))));
+    }
+
+    pub fn deinit(self: *LazyLineIndex, alloc: std.mem.Allocator) void {
+        if (self.index) |*index| index.deinit(alloc);
+        self.index = null;
+    }
+};
+
 pub const TokenKind = enum {
     number,
     string,

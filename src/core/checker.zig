@@ -124,7 +124,7 @@ pub const Checker = struct {
     files_loaded: usize = 0,
     shared_files_loaded: ?*usize = null,
     /// Built on the first report so files without errors don't pay for it.
-    line_index: ?lexer.token.LineIndex = null,
+    lines: lexer.token.LazyLineIndex = .{},
 
     const MAX_IMPORT_DEPTH: u8 = 8;
     const MAX_IMPORTED_FILES: usize = 64;
@@ -162,27 +162,16 @@ pub const Checker = struct {
 
     fn report(self: *Checker, span: Span, comptime fmt: []const u8, args: anytype) !void {
         const msg = try std.fmt.allocPrint(self.alloc, fmt, args);
-        if (self.line_index == null) self.line_index = try lexer.token.LineIndex.build(self.alloc, self.source);
-        const lc = self.line_index.?.lookup(span.start);
+        const lc = self.lines.lookup(self.alloc, self.source, span.start);
         try self.diags.add(self.alloc, .{
             .severity = .err,
             .message = msg,
             .filename = self.filename,
             .line = lc.line,
             .col = lc.col,
-            .source_line = sourceLineForSpan(self.source, span),
+            .source_line = diagnostics.sourceLineAt(self.source, span.start),
             .len = @max(span.len(), 1),
         });
-    }
-
-    fn sourceLineForSpan(source: []const u8, span: Span) ?[]const u8 {
-        if (source.len == 0) return "";
-        const pos: usize = @min(@as(usize, span.start), source.len);
-        var start = pos;
-        while (start > 0 and source[start - 1] != '\n' and source[start - 1] != '\r') : (start -= 1) {}
-        var end = pos;
-        while (end < source.len and source[end] != '\n' and source[end] != '\r') : (end += 1) {}
-        return source[start..end];
     }
 
     fn boxType(self: *Checker, ty: Type) !*const Type {
