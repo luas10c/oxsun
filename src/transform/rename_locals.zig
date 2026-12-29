@@ -1,7 +1,3 @@
-//! Gives the variables and parameters inside functions short names.
-//!
-//! Functions, classes and parameter properties keep their names, which programs can read, and so does
-//! everything that `eval` or `with` can reach.
 const std = @import("std");
 const ast = @import("ast");
 const scope_walker = @import("scope_walker.zig");
@@ -34,9 +30,7 @@ pub fn renameLocals(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: Nod
 const Scope = struct {
     kind: scope_walker.ScopeKind,
     parent: ?u32,
-    /// Its own variables.
     symbols: std.ArrayListUnmanaged(u32) = .empty,
-    /// Variables of enclosing scopes that are used in this scope or in one inside.
     captured: std.ArrayListUnmanaged(u32) = .empty,
     /// `eval` or `with` can look names up here.
     is_dynamic: bool = false,
@@ -45,10 +39,8 @@ const Scope = struct {
 const Symbol = struct {
     name: []const u8,
     scope: u32,
-    /// The symbol of an enclosing scope that this one hides.
     hides: ?u32,
     is_kept: bool = false,
-    /// Index in `Renamer.names`.
     new_name: ?u32 = null,
 };
 
@@ -59,13 +51,9 @@ const Renamer = struct {
     symbols: std.ArrayListUnmanaged(Symbol) = .empty,
     uses: std.ArrayListUnmanaged(struct { node: NodeId, symbol: u32 }) = .empty,
     current: ?u32 = null,
-    /// The symbol each name stands for in the current scope.
     visible: std.StringHashMapUnmanaged(u32) = .empty,
-    /// Pairs of scope and symbol that are in `Scope.captured`.
     captures: std.AutoHashMapUnmanaged([2]u32, void) = .empty,
-    /// Names that something which is not renamed has.
     kept: std.StringHashMapUnmanaged(void) = .empty,
-    /// Short names, shortest first.
     names: std.ArrayListUnmanaged([]const u8) = .empty,
     next_name: usize = 0,
     has_escaped_names: bool = false,
@@ -83,8 +71,6 @@ const Renamer = struct {
             else => null,
         };
     }
-
-    // ---- what the scope walker reports ----
 
     pub fn open(self: *Renamer, kind: scope_walker.ScopeKind, _: []const NodeId) !void {
         try self.scopes.append(self.alloc, .{ .kind = kind, .parent = self.current });
@@ -169,8 +155,6 @@ const Renamer = struct {
         while (next) |scope| : (next = self.scopes.items[scope].parent) self.scopes.items[scope].is_dynamic = true;
     }
 
-    // ---- choosing names ----
-
     fn chooseNames(self: *Renamer) !void {
         for (self.symbols.items) |*symbol| {
             if (self.scopes.items[symbol.scope].is_dynamic) symbol.is_kept = true;
@@ -224,8 +208,6 @@ const Renamer = struct {
             if (!isReserved(name) and !self.kept.contains(name)) return self.alloc.dupe(u8, name);
         }
     }
-
-    // ---- applying them ----
 
     /// `{ name }` becomes `{ name: name }` where the variable gets another name.
     fn expandShorthands(self: *Renamer) !void {

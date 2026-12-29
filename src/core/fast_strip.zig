@@ -1,8 +1,3 @@
-//! Copies the source to the output and leaves out the types, without building an AST.
-//!
-//! `Scanner` walks statements and expressions by the language grammar, so it knows at every token whether a
-//! type can start there. Whatever it does not recognize makes it give up, and the caller uses the full parser.
-//! It never guesses: a wrong turn ends at a token that does not fit, not in wrong output.
 const std = @import("std");
 const lexer_mod = @import("lexer");
 const parser = @import("parser");
@@ -207,15 +202,12 @@ const Scanner = struct {
         try self.leaveOutBefore(m.start);
     }
 
-    // ---- types ----
-
     fn skipType(self: *Scanner) Error!void {
         const before = self.start();
         self.cursor.skipType();
         if (self.start() == before) return error.Unsupported;
     }
 
-    /// `: Type`
     fn annotation(self: *Scanner) Error!void {
         if (!self.syntax.is_ts or self.kind() != .colon) return;
         const from = self.start();
@@ -224,7 +216,6 @@ const Scanner = struct {
         try self.leaveOutBefore(from);
     }
 
-    /// `<T, U>` of a declaration.
     fn typeParams(self: *Scanner) Error!void {
         if (!self.syntax.is_ts or (self.kind() != .lt and self.kind() != .lt2)) return;
         const from = self.start();
@@ -233,7 +224,6 @@ const Scanner = struct {
         try self.leaveOut(from, self.cursor.prev_end);
     }
 
-    /// `<T, U>` of a call. False when `<` is a comparison.
     fn typeArgs(self: *Scanner) Error!bool {
         if (!self.syntax.is_ts) return false;
         var ahead = self.cursor;
@@ -243,8 +233,6 @@ const Scanner = struct {
         try self.leaveOut(from, self.cursor.prev_end);
         return true;
     }
-
-    // ---- statements ----
 
     const Position = enum {
         /// In a list, where a declaration of a type can go away.
@@ -344,7 +332,6 @@ const Scanner = struct {
         }
     }
 
-    /// A label or an expression.
     fn nameStatement(self: *Scanner) Error!void {
         if (ops.isBindingNameKind(self.kind()) and self.peek() == .colon) {
             self.advance();
@@ -453,7 +440,6 @@ const Scanner = struct {
         return ops.isTypeNameKind(self.peek()) and self.nextOnSameLine();
     }
 
-    /// `interface N { ... }` or `type N = T`
     fn typeDeclaration(self: *Scanner, m: Mark, position: Position) Error!void {
         if (position != .in_list) return error.Unsupported;
         if (self.kind() == .kw_interface) {
@@ -540,8 +526,6 @@ const Scanner = struct {
         self.advance();
     }
 
-    // ---- functions and classes ----
-
     fn functionDeclaration(self: *Scanner, m: Mark, position: Position) Error!void {
         if (self.kind() != .kw_function) return error.Unsupported;
         try self.functionHead();
@@ -559,7 +543,6 @@ const Scanner = struct {
         try self.signature();
     }
 
-    /// `<T>(a: A): R`
     fn signature(self: *Scanner) Error!void {
         try self.typeParams();
         try self.parameters();
@@ -668,7 +651,7 @@ const Scanner = struct {
         if (self.eat(.semicolon)) return;
         const m = self.mark();
         const is_type_only = try self.memberModifiers();
-        if (self.kind() == .lbrace) return self.block(); // static { ... }
+        if (self.kind() == .lbrace) return self.block();
 
         if (self.syntax.is_ts and self.kind() == .lbracket and self.startsIndexSignature()) {
             self.cursor.skipBalanced(.lbracket, .rbracket);
@@ -706,7 +689,6 @@ const Scanner = struct {
         if (is_method or is_type_only) try self.leaveOutSince(m);
     }
 
-    /// Returns whether the member is `declare` or `abstract`.
     fn memberModifiers(self: *Scanner) Error!bool {
         var is_type_only = false;
         while (true) {
@@ -731,7 +713,6 @@ const Scanner = struct {
         }
     }
 
-    /// Whether the current word is a modifier rather than the name of the member.
     fn modifiesMember(self: *Scanner) bool {
         return switch (self.peek()) {
             .lparen, .lt, .semicolon, .eq, .colon, .question, .bang, .comma, .rbrace, .eof => false,
@@ -746,8 +727,6 @@ const Scanner = struct {
         var lx = self.cursor.lx;
         return ops.isBindingNameKind(lx.next().kind) and lx.next().kind == .colon;
     }
-
-    // ---- expressions ----
 
     const Context = struct {
         /// Whether `a, b` is one expression here.
@@ -804,15 +783,13 @@ const Scanner = struct {
         }
     }
 
-    /// Unary operators, a primary expression and what follows it, such as calls.
-    /// Returns whether it is an arrow function.
     fn operand(self: *Scanner, context: Context) Error!bool {
         while (true) switch (self.kind()) {
             .bang, .tilde, .plus, .minus, .plus2, .minus2, .kw_typeof, .kw_void, .kw_delete => self.advance(),
             .kw_new => {
                 self.advance();
                 if (self.eat(.dot)) {
-                    self.advance(); // new.target
+                    self.advance();
                     try self.suffixes();
                     return false;
                 }
@@ -907,7 +884,6 @@ const Scanner = struct {
         return false;
     }
 
-    /// `x` or `x => body`
     fn name(self: *Scanner, context: Context) Error!bool {
         self.advance();
         if (self.kind() == .arrow and self.cursor.onSameLine()) {
@@ -963,7 +939,6 @@ const Scanner = struct {
         };
     }
 
-    /// `[expression]`
     fn index(self: *Scanner) Error!void {
         const outer = self.open_conditionals;
         self.open_conditionals = 0;
@@ -973,7 +948,6 @@ const Scanner = struct {
         try self.expect(.rbracket);
     }
 
-    /// Array elements or arguments, up to and including `close`.
     fn list(self: *Scanner, close: TokenKind) Error!void {
         const outer = self.open_conditionals;
         self.open_conditionals = 0;
@@ -1035,8 +1009,6 @@ const Scanner = struct {
         try self.expect(.rbrace);
     }
 
-    // ---- arrow functions ----
-
     fn arrow(self: *Scanner, context: Context) Error!void {
         try self.parameters();
         try self.annotation();
@@ -1050,7 +1022,6 @@ const Scanner = struct {
         try self.expression(.{ .no_in = context.no_in });
     }
 
-    /// Whether the current `(` opens the parameters of an arrow function.
     fn startsArrow(self: *Scanner) Error!bool {
         var lx = self.cursor.lx;
         switch (lx.next().kind) {
@@ -1100,9 +1071,6 @@ const Scanner = struct {
         };
     }
 
-    // ---- JSX ----
-
-    /// Lowers the element that starts at the current `<`.
     fn jsxElement(self: *Scanner) Error!void {
         try self.copyTo(self.start());
         var pos = self.start();
@@ -1134,7 +1102,7 @@ const Scanner = struct {
         const call = self.out.items.len;
         try self.emit("_jsx(");
 
-        pos.* += 1; // <
+        pos.* += 1;
         const tag = self.jsxName(pos);
         if (tag.len == 0) {
             if (self.byteAt(pos.*) != '>') return error.Unsupported;
@@ -1236,7 +1204,6 @@ const Scanner = struct {
         }
     }
 
-    /// Emits the children separated by commas, up to and including `</tag>`. Returns how many there are.
     fn jsxChildren(self: *Scanner, pos: *usize, tag: []const u8) Error!usize {
         const src = self.src;
         var count: usize = 0;
@@ -1284,7 +1251,6 @@ const Scanner = struct {
 
     const Braces = enum { empty, expression, spread };
 
-    /// Copies `expression }` or `...expression }`. `pos` starts after the `{` and ends after the `}`.
     fn jsxBraces(self: *Scanner, pos: *usize) Error!Braces {
         const outer = self.open_conditionals;
         self.open_conditionals = 0;

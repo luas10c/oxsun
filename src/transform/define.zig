@@ -119,19 +119,14 @@ pub fn applyDefines(
     }
 }
 
-/// Where names refer to something outside of this file.
 const Uses = struct {
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
-    /// How many enclosing scopes declare the first name of a define.
     declared: std.StringHashMapUnmanaged(u32) = .empty,
-    /// Names of the scopes being visited, innermost last.
     names: std.ArrayListUnmanaged([]const u8) = .empty,
     scopes: std.ArrayListUnmanaged(usize) = .empty,
 
-    /// Identifiers that no scope of the file declares.
     free: std.AutoHashMapUnmanaged(NodeId, void) = .empty,
-    /// What `=`, `++`, `delete` or a loop writes to.
     assigned: std.AutoHashMapUnmanaged(NodeId, void) = .empty,
     callees: std.AutoHashMapUnmanaged(NodeId, void) = .empty,
 
@@ -212,7 +207,6 @@ const Uses = struct {
     }
 };
 
-/// `a` of `a.b.c`
 fn rootOf(arena: *const ast.Arena, id: NodeId) NodeId {
     var root = id;
     while (arena.get(root).* == .member_expr) root = arena.get(root).member_expr.object;

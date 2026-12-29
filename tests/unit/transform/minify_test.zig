@@ -1,4 +1,3 @@
-//! Tests for src/transform/minify.zig and src/transform/rename_locals.zig
 const std = @import("std");
 const testing = std.testing;
 const core = @import("core");

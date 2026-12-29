@@ -119,7 +119,6 @@ fn optimizeNestedStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: Node
     }
 }
 
-/// Declarations take effect in the whole body, so they stay after `return` as well.
 fn isNeededWhenUnreachable(arena: *const ast.Arena, stmt_id: NodeId) bool {
     return switch (arena.get(stmt_id).*) {
         .fn_decl, .class_decl, .export_decl, .import_decl => true,
@@ -221,7 +220,6 @@ fn foldExpr(arena: *ast.Arena, alloc: std.mem.Allocator, id: NodeId) anyerror!No
     }
 }
 
-/// The literal for two string literals after each other, when their text can just be joined.
 fn joinStrings(alloc: std.mem.Allocator, left: []const u8, right: []const u8) !?[]const u8 {
     if (left.len < 2 or right.len < 2 or left[0] != right[0]) return null;
     // `"\0" + "1"` is not `"\01"`.
