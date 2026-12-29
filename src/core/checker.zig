@@ -1823,7 +1823,9 @@ pub const Checker = struct {
             _ = lx.next();
             if (lx.peek().kind == .rbracket) {
                 _ = lx.next();
-                base = .{ .array = try self.boxType(base) };
+                // Boxed first: the assignment writes the new tag before it evaluates its payload.
+                const elem = try self.boxType(base);
+                base = .{ .array = elem };
             } else {
                 lx.* = save;
                 break;

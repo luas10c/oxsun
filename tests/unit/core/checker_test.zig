@@ -395,3 +395,18 @@ test "reports line and column for every error across LF, CRLF and CR" {
         try testing.expect(d.col >= 1 and d.col <= lineColAt(src, @intCast(init)).col);
     }
 }
+
+test "array types that allocate while they are resolved do not crash" {
+    const src =
+        \\const a: string[] = ["b"];
+        \\const c: Array<{ d: number }[]> = [];
+        \\let e: string[][][] = [];
+        \\e = [[["f"]]];
+        \\c.push([{ d: 1 }]);
+        \\export { a };
+        \\
+    ;
+    var res = try compileWithCheck(src, "a.ts", true, testing.allocator);
+    defer res.deinit(testing.allocator);
+    try expectNoErrors(res);
+}
