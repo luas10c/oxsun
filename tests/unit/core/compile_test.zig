@@ -352,14 +352,9 @@ test "statements: regular expressions with set notation and repeated names" {
     );
 }
 
-test "statements: export assignment ends with a semicolon" {
-    try expectCompiled("a.ts",
-        \\export = a;
-        \\(b)();
-    ,
-        \\module.exports = a;
-        \\b();
-    );
+test "statements: export assignment reports ESM error with hint" {
+    try expectError("a.ts", "export = a;\n(b)();", "use `export default` instead of `export =` in ESM output");
+    try expectError("a.ts", "import fs = require(\"node:fs\");", "use `import` syntax instead of `import = require()` in ESM output");
 }
 
 test "statements: only a declared type is removed from an export list" {
@@ -977,4 +972,19 @@ test "regex starting with equals after async arrow block on next line" {
     defer result.deinit(testing.allocator);
     try testing.expectEqual(0, result.diagnostics.len);
     try testing.expect(std.mem.indexOf(u8, result.code, "/=/g.test(y);") != null);
+}
+
+test "const and using require initializers in TypeScript outside ambient declarations" {
+    try expectError("a.ts", "const y!: number;", "Missing initializer in const/using declaration");
+    try expectError("a.ts", "using z!: number;", "Missing initializer in const/using declaration");
+    var ok_var = try compile("a.ts", "var w!: number;\nlet x!: number;\ndeclare const d: number;");
+    defer ok_var.deinit(testing.allocator);
+    try testing.expectEqual(0, ok_var.diagnostics.len);
+}
+
+test "deeply nested conditional arrow return type does not hit step budget" {
+    const src = "a ? (b) : c => " ** 25 ++ "d;";
+    var result = try compile("a.ts", src);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(0, result.diagnostics.len);
 }

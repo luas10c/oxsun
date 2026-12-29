@@ -173,19 +173,18 @@ test "class extends with type arguments parses" {
     try testing.expect(std.mem.indexOf(u8, out, "const y = 1;") != null);
 }
 
-test "import assignment lowers to a require binding" {
-    const alloc = testing.allocator;
-    const out = try renderTs("import A = require(\"./a\");\nA.prototype;\n", alloc);
-    defer alloc.free(out);
-    try testing.expect(std.mem.indexOf(u8, out, "require(\"./a\")") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "A.prototype;") != null);
+test "import assignment with require reports ESM error" {
+    var parsed = try util.parseTs("import A = require(\"./a\");\nA.prototype;\n", testing.allocator);
+    defer parsed.deinit();
+    try testing.expect(parsed.diags.hasErrors());
+    try testing.expectEqualStrings("use `import` syntax instead of `import = require()` in ESM output", parsed.diags.items.items[0].message);
 }
 
-test "export assignment lowers to module.exports" {
-    const alloc = testing.allocator;
-    const out = try renderTs("class A {}\nexport = A;\n", alloc);
-    defer alloc.free(out);
-    try testing.expect(std.mem.indexOf(u8, out, "module.exports = A") != null);
+test "export assignment reports ESM error" {
+    var parsed = try util.parseTs("class A {}\nexport = A;\n", testing.allocator);
+    defer parsed.deinit();
+    try testing.expect(parsed.diags.hasErrors());
+    try testing.expectEqualStrings("use `export default` instead of `export =` in ESM output", parsed.diags.items.items[0].message);
 }
 
 test "class field type stops at next member without semicolon" {

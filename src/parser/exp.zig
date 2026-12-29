@@ -922,7 +922,7 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
     try self.expect(.rparen);
 
     const in_cond_true = sp0.start == self.cond_true_start;
-    if (self.opts.typescript and self.cur.kind == .colon) {
+    if (self.opts.typescript and self.cur.kind == .colon and !self.failed_cond_arrows.contains(sp0.start)) {
         const before = self.snapshot();
         self.advance();
         _ = try self.parseTsType();
@@ -934,6 +934,7 @@ pub fn parseParenExprOrArrow(self: *Parser, is_async: bool, sp0: @import("ast").
                 else => return err,
             };
             if (attempt) |arrow| if (self.cur.kind == .colon) return arrow;
+            try self.failed_cond_arrows.put(self.alloc, sp0.start, {});
         }
         self.rewind(before);
     }

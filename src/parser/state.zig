@@ -57,6 +57,8 @@ pub const Parser = struct {
     /// Start of the branch between `?` and `:`, where `(a) : T => b` is only an arrow
     /// function if another `:` follows its body.
     cond_true_start: u32 = std.math.maxInt(u32),
+    failed_cond_arrows: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    in_declare: bool = false,
     decorator_stop_at_computed: bool = false,
     in_decorator: bool = false,
     no_in_operator: bool = false,
@@ -165,9 +167,11 @@ pub const Parser = struct {
     pub fn rewind(self: *Parser, saved: Snapshot) void {
         const step_budget = self.step_budget;
         const step_budget_exceeded = self.step_budget_exceeded;
+        const failed_cond_arrows = self.failed_cond_arrows;
         self.* = saved.parser;
         self.step_budget = step_budget;
         self.step_budget_exceeded = step_budget_exceeded;
+        self.failed_cond_arrows = failed_cond_arrows;
         self.diags.items.shrinkRetainingCapacity(saved.diag_count);
         self.arena.nodes.shrinkRetainingCapacity(saved.node_count);
     }

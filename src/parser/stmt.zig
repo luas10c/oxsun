@@ -132,6 +132,9 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             const sp = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
             return try self.arena.push(.{ .empty_stmt = .{ .span = sp } });
         }
+        const saved_declare = self.in_declare;
+        self.in_declare = true;
+        defer self.in_declare = saved_declare;
         const inner = try self.parseStatement();
         const node = self.arena.getMut(inner);
         switch (node.*) {
@@ -163,6 +166,9 @@ pub fn parseStatementInner(self: *Parser) anyerror!@import("ast").NodeId {
             const esp = self.cur.span;
             const target = try self.parseAssign();
             _ = self.eat(.semicolon);
+            if (!self.in_declare) {
+                return self.reportError(.{ .start = start_pos, .end = esp.end }, "use `export default` instead of `export =` in ESM output");
+            }
             const module_id = try self.arena.push(.{ .ident = .{ .name = "module", .span = esp } });
             const exports_id = try self.arena.push(.{ .ident = .{ .name = "exports", .span = esp } });
             const member = try self.arena.push(.{ .member_expr = .{ .object = module_id, .prop = exports_id, .computed = false, .optional = false, .span = esp } });
@@ -443,7 +449,7 @@ pub fn parseVarDeclCore(self: *Parser, forced_kind: ?@import("ast").VarKind, is_
         if (self.cur.kind == .eq) {
             self.advance();
             init_node = try self.parseAssign();
-        } else if (!self.opts.typescript and (vkind == .using or vkind == .@"const")) {
+        } else if (!self.in_declare and (vkind == .using or vkind == .@"const")) {
             return self.reportError(self.cur.span, "Missing initializer in const/using declaration");
         }
         const dspan = @import("ast").Span{ .start = start_pos, .end = self.cur.span.start };
@@ -818,6 +824,9 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
         const declarators = try self.alloc.alloc(@import("ast").VarDeclarator, 1);
         declarators[0] = declarator;
         const is_require = self.arena.get(init_expr).* == .call_expr;
+        if (is_require and !self.in_declare) {
+            return self.reportError(sp2, "use `import` syntax instead of `import = require()` in ESM output");
+        }
         return try self.arena.pushVarDecl(.{
             .kind = if (is_require) .@"const" else .@"var",
             .declarators = declarators,
