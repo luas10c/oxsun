@@ -24,10 +24,12 @@ test {
     _ = @import("unit/transform/class_names_test.zig");
     _ = @import("unit/transform/const_enum_test.zig");
     _ = @import("unit/transform/decorators_test.zig");
+    _ = @import("unit/transform/define_test.zig");
     _ = @import("unit/transform/elide_imports_test.zig");
     _ = @import("unit/transform/interop_test.zig");
     _ = @import("unit/transform/jsx_test.zig");
     _ = @import("unit/transform/json5_test.zig");
+    _ = @import("unit/transform/minify_test.zig");
     _ = @import("unit/transform/module_interop_test.zig");
     _ = @import("unit/transform/output_options_test.zig");
     _ = @import("unit/transform/pipeline_test.zig");

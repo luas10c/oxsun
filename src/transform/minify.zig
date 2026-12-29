@@ -1,28 +1,30 @@
 const std = @import("std");
 const ast = @import("ast");
 
+const bindings = @import("bindings.zig");
+const renameLocals = @import("rename_locals.zig").renameLocals;
 const NodeId = ast.NodeId;
-
-const MANGLE_ALPHA = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$";
 
 pub fn minifyProgram(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) !void {
     const prog = arena.get(program_id);
     if (prog.* != .program) return;
-    const body = try optimizeStmtList(arena, alloc, prog.program.body);
+    const body = try optimizeStmtList(arena, alloc, prog.program.body, .program);
     arena.getMut(program_id).program.body = body;
+    try renameLocals(arena, alloc, program_id);
 }
 
-fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, old_body: []const NodeId) anyerror![]NodeId {
+fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, old_body: []const NodeId, list: enum { program, inner }) anyerror![]NodeId {
     var out = std.ArrayListUnmanaged(NodeId).empty;
     var terminated = false;
 
     for (old_body) |stmt_id| {
-        if (terminated) break;
+        // What is at the top can be exported.
+        if (terminated and list == .inner and !isNeededWhenUnreachable(arena, stmt_id)) continue;
         const tag = std.meta.activeTag(arena.get(stmt_id).*);
         switch (tag) {
             .empty_stmt => continue,
             .block => {
-                const sub = try optimizeStmtList(arena, alloc, arena.get(stmt_id).block.body);
+                const sub = try optimizeStmtList(arena, alloc, arena.get(stmt_id).block.body, .inner);
                 arena.getMut(stmt_id).block.body = sub;
                 try out.append(alloc, stmt_id);
             },
@@ -68,14 +70,15 @@ fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, old_body: []con
                 arena.getMut(stmt_id).if_stmt.cond = cond_id;
 
                 if (evalConstBool(arena, cond_id)) |b| {
-                    if (b) {
-                        try optimizeNestedStmt(arena, alloc, cons_id);
-                        try out.append(alloc, cons_id);
-                    } else if (alt_opt) |alt_id| {
-                        try optimizeNestedStmt(arena, alloc, alt_id);
-                        try out.append(alloc, alt_id);
+                    const taken = if (b) cons_id else alt_opt;
+                    const dropped = if (b) alt_opt else cons_id;
+                    if (dropped == null or !bindings.declaresVar(arena, dropped.?)) {
+                        if (taken) |id| {
+                            try optimizeNestedStmt(arena, alloc, id);
+                            try out.append(alloc, id);
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 try optimizeNestedStmt(arena, alloc, cons_id);
                 if (alt_opt) |alt_id| try optimizeNestedStmt(arena, alloc, alt_id);
@@ -83,20 +86,19 @@ fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, old_body: []con
             },
             .fn_decl => {
                 const body_id = arena.get(stmt_id).fn_decl.body;
-                const opt = try optimizeStmtList(arena, alloc, arena.get(body_id).block.body);
+                const opt = try optimizeStmtList(arena, alloc, arena.get(body_id).block.body, .inner);
                 arena.getMut(body_id).block.body = opt;
-                try mangleFunctionLocals(arena, alloc, arena.get(stmt_id).fn_decl.params, body_id);
                 try out.append(alloc, stmt_id);
             },
             .export_decl => {
                 const kind = arena.get(stmt_id).export_decl.kind;
                 switch (kind) {
                     .decl => |d| {
-                        const res = try optimizeStmtList(arena, alloc, &.{d});
+                        const res = try optimizeStmtList(arena, alloc, &.{d}, .program);
                         if (res.len > 0) arena.getMut(stmt_id).export_decl.kind = .{ .decl = res[0] };
                     },
                     .default_decl => |d| {
-                        const res = try optimizeStmtList(arena, alloc, &.{d});
+                        const res = try optimizeStmtList(arena, alloc, &.{d}, .program);
                         if (res.len > 0) arena.getMut(stmt_id).export_decl.kind = .{ .default_decl = res[0] };
                     },
                     else => {},
@@ -112,26 +114,30 @@ fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, old_body: []con
 
 fn optimizeNestedStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: NodeId) anyerror!void {
     if (arena.get(stmt_id).* == .block) {
-        const sub = try optimizeStmtList(arena, alloc, arena.get(stmt_id).block.body);
+        const sub = try optimizeStmtList(arena, alloc, arena.get(stmt_id).block.body, .inner);
         arena.getMut(stmt_id).block.body = sub;
     }
+}
+
+/// Declarations take effect in the whole body, so they stay after `return` as well.
+fn isNeededWhenUnreachable(arena: *const ast.Arena, stmt_id: NodeId) bool {
+    return switch (arena.get(stmt_id).*) {
+        .fn_decl, .class_decl, .export_decl, .import_decl => true,
+        else => bindings.declaresVar(arena, stmt_id),
+    };
 }
 
 fn foldExpr(arena: *ast.Arena, alloc: std.mem.Allocator, id: NodeId) anyerror!NodeId {
     switch (arena.get(id).*) {
         .unary_expr => |u| {
+            // `delete true && x.y` does not delete anything, `delete x.y` does.
+            if (u.op == .delete) return id;
             const arg = try foldExpr(arena, alloc, u.argument);
             arena.getMut(id).unary_expr.argument = arg;
             const span = arena.get(id).unary_expr.span;
             if (u.op == .bang) {
                 if (evalConstBool(arena, arg)) |b| {
                     return arena.push(.{ .bool_lit = .{ .value = !b, .span = span } });
-                }
-            }
-            if (u.op == .minus) {
-                if (parseSimpleNum(arena, arg)) |n| {
-                    const raw = try std.fmt.allocPrint(alloc, "{d}", .{-n});
-                    return arena.push(.{ .num_lit = .{ .raw = raw, .span = span } });
                 }
             }
             return id;
@@ -154,11 +160,10 @@ fn foldExpr(arena: *ast.Arena, alloc: std.mem.Allocator, id: NodeId) anyerror!No
                 }
             }
             if (b.op == .plus and arena.get(left).* == .str_lit and arena.get(right).* == .str_lit) {
-                const lv = arena.get(left).str_lit.value;
-                const rv = arena.get(right).str_lit.value;
-                const joined = try std.fmt.allocPrint(alloc, "{s}{s}", .{ lv, rv });
-                const raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{joined});
-                return arena.pushStrLit(.{ .raw = raw, .value = joined, .span = span });
+                if (try joinStrings(alloc, arena.get(left).str_lit.raw, arena.get(right).str_lit.raw)) |raw| {
+                    const value = try std.mem.concat(alloc, u8, &.{ arena.get(left).str_lit.value, arena.get(right).str_lit.value });
+                    return arena.pushStrLit(.{ .raw = raw, .value = value, .span = span });
+                }
             }
             if (parseSimpleNum(arena, left)) |ln| {
                 if (parseSimpleNum(arena, right)) |rn| {
@@ -172,6 +177,9 @@ fn foldExpr(arena: *ast.Arena, alloc: std.mem.Allocator, id: NodeId) anyerror!No
                     };
                     if (val) |v| {
                         const raw = try std.fmt.allocPrint(alloc, "{d}", .{v});
+                        const source_len = arena.get(left).num_lit.raw.len + 1 + arena.get(right).num_lit.raw.len;
+                        // `1 / 3` is shorter than its value, and only a positive number is a literal.
+                        if (!std.math.isFinite(v) or std.math.signbit(v) or raw.len > source_len) return id;
                         return arena.push(.{ .num_lit = .{ .raw = raw, .span = span } });
                     }
                     const bval: ?bool = switch (b.op) {
@@ -213,6 +221,14 @@ fn foldExpr(arena: *ast.Arena, alloc: std.mem.Allocator, id: NodeId) anyerror!No
     }
 }
 
+/// The literal for two string literals after each other, when their text can just be joined.
+fn joinStrings(alloc: std.mem.Allocator, left: []const u8, right: []const u8) !?[]const u8 {
+    if (left.len < 2 or right.len < 2 or left[0] != right[0]) return null;
+    // `"\0" + "1"` is not `"\01"`.
+    if (std.ascii.isDigit(right[1]) and std.mem.indexOfScalar(u8, left, '\\') != null) return null;
+    return try std.mem.concat(alloc, u8, &.{ left[0 .. left.len - 1], right[1..] });
+}
+
 fn evalConstBool(arena: *const ast.Arena, id: NodeId) ?bool {
     return switch (arena.get(id).*) {
         .bool_lit => |b| b.value,
@@ -231,122 +247,4 @@ fn parseSimpleNum(arena: *const ast.Arena, id: NodeId) ?f64 {
         .num_lit => |n| std.fmt.parseFloat(f64, n.raw) catch null,
         else => null,
     };
-}
-
-fn mangleFunctionLocals(arena: *ast.Arena, alloc: std.mem.Allocator, params: []const NodeId, body_id: NodeId) !void {
-    if (arena.get(body_id).* != .block) return;
-    if (containsEval(arena, arena.get(body_id).block.body)) return;
-
-    var mapping = std.StringHashMapUnmanaged([]const u8).empty;
-    defer mapping.deinit(alloc);
-    var counter: usize = 0;
-
-    for (params) |p| {
-        if (arena.get(p).* == .ident) {
-            const name = arena.get(p).ident.name;
-            if (name.len > 1 and !mapping.contains(name)) {
-                const short = try nextShortName(alloc, &counter);
-                try mapping.put(alloc, name, short);
-            }
-        }
-    }
-    for (arena.get(body_id).block.body) |sid| {
-        if (arena.get(sid).* != .var_decl) continue;
-        for (arena.get(sid).var_decl.declarators) |d| {
-            if (arena.get(d.id).* != .ident) continue;
-            const name = arena.get(d.id).ident.name;
-            if (name.len > 1 and !mapping.contains(name)) {
-                const short = try nextShortName(alloc, &counter);
-                try mapping.put(alloc, name, short);
-            }
-        }
-    }
-
-    if (mapping.count() == 0) return;
-    for (params) |p| rewriteIdents(arena, p, &mapping);
-    rewriteIdentsInStmts(arena, arena.get(body_id).block.body, &mapping);
-}
-
-fn containsEval(arena: *const ast.Arena, stmts: []const NodeId) bool {
-    for (stmts) |sid| {
-        switch (arena.get(sid).*) {
-            .expr_stmt => |e| if (arena.get(e.expr).* == .call_expr) {
-                const callee = arena.get(arena.get(e.expr).call_expr.callee);
-                if (callee.* == .ident and std.mem.eql(u8, callee.ident.name, "eval")) return true;
-            },
-            else => {},
-        }
-    }
-    return false;
-}
-
-fn nextShortName(alloc: std.mem.Allocator, counter: *usize) ![]const u8 {
-    const idx = counter.*;
-    counter.* += 1;
-    if (idx < MANGLE_ALPHA.len) {
-        const s = try alloc.alloc(u8, 1);
-        s[0] = MANGLE_ALPHA[idx];
-        return s;
-    }
-    const base = MANGLE_ALPHA[idx % MANGLE_ALPHA.len];
-    const num = idx / MANGLE_ALPHA.len;
-    return try std.fmt.allocPrint(alloc, "{c}{d}", .{ base, num });
-}
-
-fn rewriteIdentsInStmts(arena: *ast.Arena, stmts: []const NodeId, map: *const std.StringHashMapUnmanaged([]const u8)) void {
-    for (stmts) |sid| rewriteIdents(arena, sid, map);
-}
-
-fn rewriteIdents(arena: *ast.Arena, id: NodeId, map: *const std.StringHashMapUnmanaged([]const u8)) void {
-    switch (arena.getMut(id).*) {
-        .ident => |*x| {
-            if (map.get(x.name)) |short| x.name = short;
-        },
-        .block => |b| rewriteIdentsInStmts(arena, b.body, map),
-        .var_decl => |vd| for (vd.declarators) |d| {
-            rewriteIdents(arena, d.id, map);
-            if (d.init) |init_id| rewriteIdents(arena, init_id, map);
-        },
-        .expr_stmt => |e| rewriteIdents(arena, e.expr, map),
-        .return_stmt => |r| if (r.argument) |a| rewriteIdents(arena, a, map),
-        .throw_stmt => |t| rewriteIdents(arena, t.argument, map),
-        .if_stmt => |s| {
-            rewriteIdents(arena, s.cond, map);
-            rewriteIdents(arena, s.consequent, map);
-            if (s.alternate) |alt| rewriteIdents(arena, alt, map);
-        },
-        .binary_expr => |b| {
-            rewriteIdents(arena, b.left, map);
-            rewriteIdents(arena, b.right, map);
-        },
-        .unary_expr => |u| rewriteIdents(arena, u.argument, map),
-        .assign_expr => |a| {
-            rewriteIdents(arena, a.left, map);
-            rewriteIdents(arena, a.right, map);
-        },
-        .cond_expr => |c| {
-            rewriteIdents(arena, c.cond, map);
-            rewriteIdents(arena, c.consequent, map);
-            rewriteIdents(arena, c.alternate, map);
-        },
-        .call_expr => |c| {
-            rewriteIdents(arena, c.callee, map);
-            for (c.args) |arg| rewriteIdents(arena, arg.expr, map);
-        },
-        .member_expr => |m| {
-            rewriteIdents(arena, m.object, map);
-            if (m.computed) rewriteIdents(arena, m.prop, map);
-        },
-        .array_expr => |a| for (a.elements) |el| if (el) |eid| rewriteIdents(arena, eid, map),
-        .object_expr => |o| for (o.props) |p| switch (p) {
-            .kv => |kv| {
-                if (kv.computed) rewriteIdents(arena, kv.key, map);
-                rewriteIdents(arena, kv.value, map);
-            },
-            .shorthand => |sh| rewriteIdents(arena, sh, map),
-            .spread => |sp| rewriteIdents(arena, sp, map),
-            .method => |m| rewriteIdents(arena, m.value, map),
-        },
-        else => {},
-    }
 }

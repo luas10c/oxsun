@@ -63,6 +63,16 @@ pub fn hoistedFrom(arena: *const ast.Arena, id: NodeId, visitor: anytype) anyerr
     }
 }
 
+pub fn declaresVar(arena: *const ast.Arena, stmt_id: NodeId) bool {
+    const Finder = struct {
+        pub fn bind(_: @This(), _: NodeId) !void {
+            return error.Found;
+        }
+    };
+    hoistedFrom(arena, stmt_id, Finder{}) catch return true;
+    return false;
+}
+
 pub fn declarationOf(arena: *const ast.Arena, id: NodeId) NodeId {
     var decl = id;
     while (true) switch (arena.get(decl).*) {
