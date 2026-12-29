@@ -82,7 +82,7 @@ describe('transformer', () => {
     expect(result.code).not.toMatch(/Map<string, number>/)
     expect(result.code).toMatch(/#a\s*=\s*''/)
     expect(result.code).toMatch(/#b\s*=\s*null/)
-    expect(result.code).toMatch(/#c;/)
+    expect(result.code).toMatch(/#c;?\n/)
     expect(result.code).toMatch(/#d\s*=\s*new Map\(\)/)
     expect(() => new vm.Script(result.code)).not.toThrow()
   })

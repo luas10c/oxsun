@@ -247,51 +247,6 @@ pub const TokenKind = enum {
     invalid,
 };
 
-/// Tells type arguments from a comparison while scanning the tokens after a `<`.
-/// Feed it every token; once `accepts` returns false the `<` was a comparison.
-pub const TypeArgsGuard = struct {
-    nest: u32 = 0,
-    saw_extends: bool = false,
-    prev: TokenKind = .lt,
-
-    pub fn accepts(self: *TypeArgsGuard, k: TokenKind) bool {
-        const expects_type = switch (self.prev) {
-            .lt, .comma, .pipe, .amp, .question, .colon, .arrow, .eq, .kw_extends => true,
-            else => false,
-        };
-        self.prev = k;
-        switch (k) {
-            .lparen, .lbracket, .lbrace => self.nest += 1,
-            .rparen, .rbracket, .rbrace => self.nest -|= 1,
-            .kw_extends => self.saw_extends = true,
-            .amp2,
-            .pipe2,
-            .question2,
-            .eq2,
-            .eq3,
-            .bang_eq,
-            .bang_eq2,
-            .lt_eq,
-            .star,
-            .star2,
-            .slash,
-            .percent,
-            .caret,
-            .plus2,
-            .minus2,
-            => return false,
-            // Inside brackets these can be optional markers or mapped type modifiers.
-            .plus, .question_dot, .kw_instanceof => return self.nest > 0,
-            // Conditional type.
-            .question => return self.nest > 0 or self.saw_extends,
-            // Negative literal type.
-            .minus => return self.nest > 0 or expects_type,
-            else => {},
-        }
-        return true;
-    }
-};
-
 pub const Token = struct {
     kind: TokenKind,
     span: Span,

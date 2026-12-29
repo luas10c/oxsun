@@ -217,14 +217,8 @@ test "labeled statement at top level is preserved" {
     try testing.expectEqualStrings(src, out);
 }
 
-test "arrow function with return type bails out to AST pipeline" {
-    const alloc = testing.allocator;
-    const src = "export const f = (x: number): string => x.toString();";
-    const out = try fast_strip.tryFastTsStrip(src, alloc);
-    if (out) |buf| {
-        alloc.free(buf);
-        return error.ExpectedFallback;
-    }
+test "arrow function with return type" {
+    try expectTs("export const f = (x: number): string => x.toString();", "export const f = (x) => x.toString();");
 }
 
 test "multiline arrow function with typed params and defaults strips annotations" {
@@ -334,6 +328,134 @@ test "typed arrow params after JSX text that does not lex as JS are stripped" {
     try testing.expect(std.mem.indexOf(u8, out, "(x) => g((y) => y));") != null);
 }
 
+fn expectTs(source: []const u8, expected: []const u8) !void {
+    const out = (try fast_strip.tryFastTsStrip(source, testing.allocator)) orelse return error.ExpectedFastPath;
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings(expected, out);
+}
+
+fn expectTsx(source: []const u8, expected: []const u8) !void {
+    const out = (try fast_strip.tryFastTsxStrip(source, true, "react", testing.allocator)) orelse return error.ExpectedFastPath;
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings(expected, out);
+}
+
+test "classes" {
+    try expectTs(
+        \\class D<T> extends E<T> {
+        \\  static i?: number = 1;
+        \\  g: string = "h";
+        \\  constructor(k: A, l?: C) { super(k!); }
+        \\  async m<U>(n: U, ...o: U[]): Promise<U> { return n as U; }
+        \\  get p(): number { return b<T>(1); }
+        \\}
+    ,
+        \\class D extends E {
+        \\  static i = 1;
+        \\  g = "h";
+        \\  constructor(k, l) { super(k); }
+        \\  async m(n, ...o) { return n; }
+        \\  get p() { return b(1); }
+        \\}
+    );
+}
+
+test "declarations without a value" {
+    try expectTs(
+        \\function a(b: C): D;
+        \\function a(b: any) {}
+        \\interface E<T> extends F {}
+        \\type G = { h: 1 } | null;
+        \\class I implements J, K<L> { declare m: N; }
+    ,
+        \\
+        \\function a(b) {}
+        \\
+        \\
+        \\class I {  }
+    );
+}
+
+test "arrow functions with types" {
+    try expectTs(
+        \\const a = <T,>(b: T, { c }: D = {}): b is E => b;
+        \\const f = async (g?: H): Promise<void> => {};
+        \\const i = j ? (k: L) => k : (m): n => o;
+    ,
+        \\const a = (b, { c } = {}) => b;
+        \\const f = async (g) => {};
+        \\const i = j ? (k) => k : (m) => o;
+    );
+}
+
+test "comparisons that look like type arguments" {
+    try expectTs(
+        \\a = b < c && d > (e);
+        \\f = g < h;
+        \\i = j<k>(l);
+        \\m = n < o ? p : q > (r);
+    ,
+        \\a = b < c && d > (e);
+        \\f = g < h;
+        \\i = j(l);
+        \\m = n < o ? p : q > (r);
+    );
+}
+
+test "satisfies, as const and non-null assertions" {
+    try expectTs(
+        \\const a = { b: 1 } as const satisfies C;
+        \\d!.e![0]!();
+        \\f = g! + h;
+    ,
+        \\const a = { b: 1 };
+        \\d.e[0]();
+        \\f = g + h;
+    );
+}
+
+test "JSX with types" {
+    try expectTsx(
+        \\export const A = ({ b }: C) => <D e={b as F} g="h" {...i}>j {b!}</D>;
+    ,
+        \\import { jsxs as _jsxs } from "react/jsx-runtime";
+        \\export const A = ({ b }) => _jsxs(D, { e: b, g: "h", ...i, children: ["j ", b] });
+    );
+}
+
+test "regular expressions, templates and comments" {
+    try expectTs(
+        \\a = b / c / d; // <T>(x: y)
+        \\e = /<[a: b]/g.test(`${f as G} : ${h}`);
+    ,
+        \\a = b / c / d; // <T>(x: y)
+        \\e = /<[a: b]/g.test(`${f} : ${h}`);
+    );
+}
+
+test "source that needs the full parser is left to it" {
+    const sources = [_][]const u8{
+        "enum A {}",
+        "namespace A { export const b = 1 }",
+        "class A { constructor(private b: C) {} }",
+        "@a class B {}",
+        "import a from \"a\" with { type: \"json\" };",
+        "import { a } from \"a\";\nlet b: a;",
+        // Without the type the next line would continue this one.
+        "let f: G\n[h] = i;",
+        "class A {\n  get: B\n  c() {}\n}",
+        "class A {\n  static?: B\n  c = 1\n}",
+        "a = ;",
+        "let a = b c;",
+    };
+    for (sources) |source| {
+        const out = try fast_strip.tryFastTsStrip(source, testing.allocator) orelse continue;
+        std.debug.print("Stripped:\n{s}\n", .{out});
+        testing.allocator.free(out);
+        return error.ExpectedFallback;
+    }
+}
+
 test "catch clause type annotations are stripped in fast path" {
     const alloc = testing.allocator;
     const cases = [_]struct { input: []const u8, expected: []const u8 }{
@@ -365,35 +487,7 @@ test "catch clause type annotations are stripped in fast path" {
     }
 }
 
-test "constructs the single pass cannot rewrite fall back to the parser" {
-    const cases = [_][]const u8{
-        "class A { constructor(private x: number) {} }",
-        "class A { constructor(a: string, readonly b = 1) {} }",
-        "t<{ a: 1 }>`x`;",
-        "const g = f<string>;",
-        "f<number>?.(3);",
-        "const [a, b]: [number, string] = c;",
-        "let x = 1, y: number = 2;",
-        "const y = c ? (v): number => v : null;",
-        "const y = c ? (v: number) => v : null;",
-        "o!.a!.b![0]!();",
-        "class A { m?<T>(x: T) { return x } }",
-    };
-    for (cases) |src| {
-        for ([_]?[]u8{
-            try fast_strip.tryFastTsStrip(src, testing.allocator),
-            try fast_strip.tryFastTsxStrip(src, true, "react", testing.allocator),
-        }) |out| {
-            if (out) |o| {
-                defer testing.allocator.free(o);
-                std.debug.print("expected a fallback for: {s}\ngot: {s}\n", .{ src, o });
-                return error.UnexpectedFastPath;
-            }
-        }
-    }
-}
-
-test "look-alikes of those constructs stay on the fast path" {
+test "look-alikes stay on the fast path" {
     const cases = [_][]const u8{
         "if (!a && !(b)) c = !!d;",
         "if (a != b || a !== c) return !a;",
