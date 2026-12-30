@@ -29,9 +29,16 @@ async function fileExists(path: string): Promise<boolean> {
 }
 
 export async function loadConfig(customPath?: string, cwd: string = process.cwd()): Promise<Config | null> {
-  const target = customPath ?? 'dyndot.config.js'
-  const fullPath = isAbsolute(target) ? target : resolve(cwd, target)
-  if (!(await fileExists(fullPath))) return null
+  const candidates = customPath ? [customPath] : ['oxsun.config.js', 'dyndot.config.js']
+  let fullPath: string | null = null
+  for (const target of candidates) {
+    const p = isAbsolute(target) ? target : resolve(cwd, target)
+    if (await fileExists(p)) {
+      fullPath = p
+      break
+    }
+  }
+  if (!fullPath) return null
 
   try {
     const fileUrl = pathToFileURL(fullPath).href + `?t=${Date.now()}`

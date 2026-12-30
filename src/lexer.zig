@@ -390,12 +390,30 @@ pub const Lexer = struct {
         };
     }
 
+    fn isUnicodeWhitespaceAt(src: []const u8, pos: usize) bool {
+        if (pos + 1 < src.len and src[pos] == 0xC2 and src[pos + 1] == 0xA0) return true;
+        if (pos + 2 < src.len) {
+            const b0 = src[pos];
+            const b1 = src[pos + 1];
+            const b2 = src[pos + 2];
+            if (b0 == 0xEF and b1 == 0xBB and b2 == 0xBF) return true;
+            if (b0 == 0xE2 and b1 == 0x80 and ((b2 >= 0x80 and b2 <= 0x8B) or b2 == 0xA8 or b2 == 0xA9 or b2 == 0xAF)) return true;
+            if (b0 == 0xE1 and b1 == 0x9A and b2 == 0x80) return true;
+            if (b0 == 0xE2 and b1 == 0x81 and b2 == 0x9F) return true;
+            if (b0 == 0xE3 and b1 == 0x80 and b2 == 0x80) return true;
+        }
+        return false;
+    }
+
     fn readTemplateMiddleOrTail(self: *Lexer) Token {
         const start = self.pos;
         const sl = self.line;
         const sc = self.col();
-        const has_expr = self.scanTemplateSegment() == .expr;
-        const kind: TokenKind = if (has_expr) .template_middle else .template_tail;
+        const kind: TokenKind = switch (self.scanTemplateSegment()) {
+            .expr => .template_middle,
+            .closed => .template_tail,
+            .eof => .invalid,
+        };
         if (kind == .template_middle) {
             if (self.template_depth < 64) {
                 self.template_stack[self.template_depth] = self.brace_depth;
@@ -523,7 +541,10 @@ pub const Lexer = struct {
         self.advance(); // eat '#'
         while (self.pos < self.src.len) {
             const ch = self.src[self.pos];
-            if (std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$' or ch > 127) {
+            if (std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$') {
+                self.pos += 1;
+            } else if (ch > 127) {
+                if (isUnicodeWhitespaceAt(self.src, self.pos)) break;
                 self.pos += 1;
             } else if (ch == '\\' and self.scanUnicodeEscape()) {
                 continue;
@@ -551,7 +572,10 @@ pub const Lexer = struct {
         }
         while (self.pos < self.src.len) {
             const c = self.src[self.pos];
-            if (IS_IDENT_CONT[c] or c > 127) {
+            if (IS_IDENT_CONT[c]) {
+                self.pos += 1;
+            } else if (c > 127) {
+                if (isUnicodeWhitespaceAt(self.src, self.pos)) break;
                 self.pos += 1;
             } else if (c == '\\' and self.scanUnicodeEscape()) {
                 continue;
@@ -594,6 +618,25 @@ pub const Lexer = struct {
             .kw_get,
             .kw_set,
             .kw_static,
+            .kw_async,
+            .kw_let,
+            .kw_type,
+            .kw_interface,
+            .kw_namespace,
+            .kw_declare,
+            .kw_abstract,
+            .kw_override,
+            .kw_implements,
+            .kw_readonly,
+            .kw_satisfies,
+            .kw_keyof,
+            .kw_infer,
+            .kw_never,
+            .kw_unknown,
+            .kw_is,
+            .kw_module,
+            .kw_accessor,
+            .kw_using,
             .template_tail,
             .template_no_sub,
             .rparen,

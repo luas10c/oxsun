@@ -592,7 +592,11 @@ pub fn parseEnumDeclStmt(self: *Parser, is_const: bool) anyerror!@import("ast").
     const start_pos = self.cur.span.start;
     self.advance(); // enum
     var id: @import("ast").NodeId = 0;
-    if (ops.isBindingNameKind(self.cur.kind)) id = try self.parseIdentExpr();
+    if (ops.isBindingNameKind(self.cur.kind)) {
+        id = try self.parseIdentExpr();
+    } else {
+        return self.reportError(self.cur.span, "Expected enum name");
+    }
     if (self.cur.kind == .lbrace) {
         self.advance();
         var members: std.ArrayListUnmanaged(@import("ast").TsEnumMember) = .empty;

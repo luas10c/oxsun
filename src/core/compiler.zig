@@ -389,7 +389,7 @@ pub fn compileWithArena(
 
     if (!cfg.source_maps and !cfg.inline_source_map and !cfg.declaration and !cfg.minify and
         !cfg.check and !cfg.remove_comments and !cfg.transform.treat_const_enum_as_enum and
-        !cfg.transform.react.refresh and
+        !cfg.keep_class_names and !cfg.transform.react.refresh and
         (cfg.transform.react.compiler == null or !cfg.transform.react.compiler.?.enabled) and
         cfg.paths.len == 0 and cfg.base_url == null and cfg.defines.len == 0)
     {
@@ -539,6 +539,7 @@ pub fn compileWithArena(
         .source_name = filename,
         .source_root = source_root,
         .source_content = if (cfg.inline_sources) source else null,
+        .source_text = if (cfg.source_maps or cfg.inline_source_map) source else null,
         .keep_import_attributes = cfg.keep_import_attributes,
         .import_attribute_syntax = switch (cfg.target) {
             .es2020, .es2022 => .assert,

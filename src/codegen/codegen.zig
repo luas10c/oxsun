@@ -15,6 +15,7 @@ pub const CodegenOptions = struct {
     source_name: []const u8 = "",
     source_root: ?[]const u8 = null,
     source_content: ?[]const u8 = null,
+    source_text: ?[]const u8 = null,
     keep_import_attributes: bool = false,
     import_attribute_syntax: ast.ImportAttributeSyntax = .with,
     remove_comments: bool = true,
@@ -66,7 +67,7 @@ pub const Codegen = struct {
             sm.source_root = opts.source_root;
             cg.source_idx = try sm.addSource(opts.source_name, opts.source_content);
             cg.source_map = sm;
-            if (opts.source_content) |content| {
+            if (opts.source_text orelse opts.source_content) |content| {
                 cg.line_index = try @import("lexer").token.LineIndex.build(alloc, content);
             }
         }
@@ -912,6 +913,28 @@ pub const Codegen = struct {
         try self.w(";");
     }
 
+    fn isSimpleIdent(s: []const u8) bool {
+        if (s.len == 0) return false;
+        for (s, 0..) |ch, i| {
+            const ok_ch = if (i == 0)
+                std.ascii.isAlphabetic(ch) or ch == '_' or ch == '$'
+            else
+                std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$';
+            if (!ok_ch) return false;
+        }
+        return true;
+    }
+
+    fn writeEscapedStrContent(self: *Codegen, s: []const u8) !void {
+        for (s) |ch| switch (ch) {
+            '"' => try self.w("\\\""),
+            '\\' => try self.w("\\\\"),
+            '\n' => try self.w("\\n"),
+            '\r' => try self.w("\\r"),
+            else => try self.wb(ch),
+        };
+    }
+
     fn genImportAttributes(self: *Codegen, attrs: []const ast.ImportAttribute) !void {
         switch (self.opts.import_attribute_syntax) {
             .assert => try self.w(" assert { "),
@@ -919,9 +942,15 @@ pub const Codegen = struct {
         }
         for (attrs, 0..) |a, i| {
             if (i > 0) try self.w(", ");
-            try self.w(a.key);
+            if (isSimpleIdent(a.key)) {
+                try self.w(a.key);
+            } else {
+                try self.wb('"');
+                try self.writeEscapedStrContent(a.key);
+                try self.wb('"');
+            }
             try self.w(": \"");
-            try self.w(a.value);
+            try self.writeEscapedStrContent(a.value);
             try self.wb('"');
         }
         try self.w(" }");

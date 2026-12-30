@@ -1028,3 +1028,43 @@ test "DoS: exponential const enum chain finishes quickly" {
     defer result.deinit(testing.allocator);
     try testing.expectEqual(0, result.diagnostics.len);
 }
+
+test "fast_strip ASI: dropped declaration on new line before call falls back safely" {
+    const src = "const a = 1\ntype T = number; (x)();\n";
+    var result = try core.compiler.compile(src, "a.ts", .{}, testing.io, testing.allocator);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(0, result.diagnostics.len);
+    try testing.expect(std.mem.indexOf(u8, result.code, "const a = 1;") != null);
+}
+
+test "minify preserves property key in destructuring assignment defaults" {
+    const src = "export function f(obj: any) { let myLongVar; ({ myLongVar = 1 } = obj); return myLongVar; }";
+    var result = try core.compiler.compile(src, "a.ts", .{ .minify = true }, testing.io, testing.allocator);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(0, result.diagnostics.len);
+    try testing.expect(std.mem.indexOf(u8, result.code, "myLongVar:") != null);
+}
+
+test "source map emits non-empty mappings even when inline_sources is false" {
+    const cfg = core.config.Config{
+        .source_maps = true,
+        .inline_sources = false,
+    };
+    var result = try core.compiler.compile("export const x: number = 1;\n", "a.ts", cfg, testing.io, testing.allocator);
+    defer result.deinit(testing.allocator);
+    const map = result.map orelse return error.MissingSourceMap;
+    try testing.expect(std.mem.indexOf(u8, map, "\"mappings\":\"\"") == null);
+}
+
+test "lexer separates Unicode line separator and allows contextual keyword division" {
+    var r1 = try compile("a.js", "function f() { return\u{2028}1; }");
+    defer r1.deinit(testing.allocator);
+    try testing.expectEqual(0, r1.diagnostics.len);
+    try testing.expect(std.mem.indexOf(u8, r1.code, "return;") != null);
+
+    var r2 = try compile("a.js", "export const x = async / 2 + type / 3 + module / 4;");
+    defer r2.deinit(testing.allocator);
+    try testing.expectEqual(0, r2.diagnostics.len);
+
+    try expectError("a.ts", "enum {}", "Expected enum name");
+}

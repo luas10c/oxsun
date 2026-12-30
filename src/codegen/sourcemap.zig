@@ -82,17 +82,20 @@ pub const SourceMap = struct {
         defer if (content_json) |c| self.alloc.free(c);
 
         if (self.source_root) |root| {
+            var root_esc = std.ArrayListUnmanaged(u8).empty;
+            defer root_esc.deinit(self.alloc);
+            try appendJsonEscaped(&root_esc, self.alloc, root);
             if (content_json) |c| {
                 return std.fmt.allocPrint(
                     self.alloc,
                     "{{\"version\":3,\"sourceRoot\":\"{s}\",\"sources\":[{s}],\"sourcesContent\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
-                    .{ root, sources_json, c, names_json, mappings_json },
+                    .{ root_esc.items, sources_json, c, names_json, mappings_json },
                 );
             }
             return std.fmt.allocPrint(
                 self.alloc,
                 "{{\"version\":3,\"sourceRoot\":\"{s}\",\"sources\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
-                .{ root, sources_json, names_json, mappings_json },
+                .{ root_esc.items, sources_json, names_json, mappings_json },
             );
         }
         if (content_json) |c| {
@@ -196,6 +199,12 @@ fn appendJsonEscaped(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator,
             '\n' => try out.appendSlice(alloc, "\\n"),
             '\r' => try out.appendSlice(alloc, "\\r"),
             '\t' => try out.appendSlice(alloc, "\\t"),
+            0x08 => try out.appendSlice(alloc, "\\b"),
+            0x0C => try out.appendSlice(alloc, "\\f"),
+            0x00...0x07, 0x0B, 0x0E...0x1F => {
+                const hex = "0123456789abcdef";
+                try out.appendSlice(alloc, &.{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0xf] });
+            },
             else => try out.append(alloc, c),
         }
     }

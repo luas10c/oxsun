@@ -21,16 +21,17 @@ export function createTransformer(options: TransformOptions = {}): OxsunJestTran
       ? { ...options, sourcemap: true }
       : options
 
-  const hasExplicitParser = baseOptions.jsc?.parser != null
+  const userParser = baseOptions.jsc?.parser
+  const hasExplicitSyntax = userParser?.syntax != null
 
   const optsByExt: readonly [TransformOptions, TransformOptions, TransformOptions, TransformOptions] =
-    hasExplicitParser
+    hasExplicitSyntax
       ? [baseOptions, baseOptions, baseOptions, baseOptions]
       : [
-          withParser(baseOptions, TS_PARSER),
-          withParser(baseOptions, TSX_PARSER),
-          withParser(baseOptions, JS_PARSER),
-          withParser(baseOptions, JSX_PARSER),
+          withParser(baseOptions, { ...TS_PARSER, ...userParser }),
+          withParser(baseOptions, { ...TSX_PARSER, ...userParser }),
+          withParser(baseOptions, { ...JS_PARSER, ...userParser }),
+          withParser(baseOptions, { ...JSX_PARSER, ...userParser }),
         ]
 
   const cachePrefix = buildCachePrefix(baseOptions)
@@ -39,7 +40,7 @@ export function createTransformer(options: TransformOptions = {}): OxsunJestTran
     canInstrument: false,
 
     process(sourceText: string, sourcePath: string): TransformedSource {
-      const opts = hasExplicitParser ? baseOptions : optsByExt[classifyExtension(sourcePath)]
+      const opts = hasExplicitSyntax ? baseOptions : optsByExt[classifyExtension(sourcePath)]
       const result = transformSync(sourcePath, sourceText, opts)
       if (result.map != null) {
         return { code: result.code, map: result.map }

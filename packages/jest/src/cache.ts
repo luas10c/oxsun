@@ -4,8 +4,22 @@ import { TRANSFORMER_VERSION, TRANSFORM_VERSION } from './version.js'
 
 export { TRANSFORMER_VERSION, TRANSFORM_VERSION }
 
+function canonicalStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? ''
+  if (Array.isArray(value)) return '[' + value.map(canonicalStringify).join(',') + ']'
+  const obj = value as Record<string, unknown>
+  const keys = Object.keys(obj).sort()
+  const parts: string[] = []
+  for (const k of keys) {
+    const v = obj[k]
+    if (v === undefined) continue
+    parts.push(`${JSON.stringify(k)}:${canonicalStringify(v)}`)
+  }
+  return '{' + parts.join(',') + '}'
+}
+
 export function stableHash(value: unknown): string {
-  return createHash('sha1').update(JSON.stringify(value) ?? '').digest('hex')
+  return createHash('sha1').update(canonicalStringify(value)).digest('hex')
 }
 
 export function buildCachePrefix(options: unknown): string {

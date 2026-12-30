@@ -190,11 +190,17 @@ const Scanner = struct {
         self.copied = to;
     }
 
+    fn precededByNewline(self: *const Scanner, pos: usize) bool {
+        var i = pos;
+        while (i > 0 and (self.src[i - 1] == ' ' or self.src[i - 1] == '\t')) i -= 1;
+        return i > 0 and (self.src[i - 1] == '\n' or self.src[i - 1] == '\r');
+    }
+
     /// Leaves out what lies between `from` and the current token's predecessor, when that is where a type ends.
     /// Without the type, a next line such as `(x)` could be read as part of this one.
     fn leaveOutBefore(self: *Scanner, from: usize) Error!void {
         try self.leaveOut(from, self.cursor.prev_end);
-        if (self.cursor.onSameLine()) return;
+        if (self.cursor.onSameLine() and !self.precededByNewline(from)) return;
         switch (self.kind()) {
             .lparen, .lbracket, .template_no_sub, .template_head, .plus, .minus, .star, .slash, .slash_eq, .percent, .regex, .lt, .kw_in, .kw_instanceof => return error.Unsupported,
             else => {},

@@ -261,10 +261,18 @@ function mapOutputPath(dirAbs: string, outDirOpt: string | undefined, strip: boo
 }
 
 async function collectFiles(rootAbs: string): Promise<string[]> {
+  const excludedAbs: string[] = []
+  if (outDir != null && outDir !== '') excludedAbs.push(isAbsolute(outDir) ? outDir : resolve(outDir))
+  const cDir = resolveCacheDir()
+  if (cDir != null && cDir !== '') excludedAbs.push(isAbsolute(cDir) ? cDir : resolve(cDir))
+  const isExcluded = (p: string): boolean =>
+    excludedAbs.some((ex) => p === ex || p.startsWith(ex + sep))
+
   const out: string[] = []
   const queue: string[] = [rootAbs]
   while (queue.length > 0) {
     const dir = queue.pop() as string
+    if (isExcluded(dir)) continue
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
@@ -274,7 +282,7 @@ async function collectFiles(rootAbs: string): Promise<string[]> {
     for (const e of entries) {
       const full = join(dir, e.name)
       if (e.isDirectory()) {
-        if (IGNORED_DIRS.has(e.name)) continue
+        if (IGNORED_DIRS.has(e.name) || isExcluded(full)) continue
         queue.push(full)
         continue
       }
@@ -408,8 +416,9 @@ async function compileDir(inputAbs: string): Promise<DirEntry[]> {
   if (cacheDir != null) {
     const next: Record<string, { sourceHash: string; outputHash: string }> = { ...manifestEntries }
     // Remove entradas de arquivos deletados.
+    const fileSet = new Set(files)
     for (const key of Object.keys(next)) {
-      if (!files.includes(key)) delete next[key]
+      if (!fileSet.has(key)) delete next[key]
     }
     await Promise.all(
       results.map(async (entry) => {
@@ -524,8 +533,12 @@ function ignoreSubtree(dirOpt: string | undefined): void {
 ignoreSubtree(outDir)
 if (typeof cacheOpt === 'string') ignoreSubtree(cacheOpt)
 
+let rebuildQueued = false
 function scheduleRebuild(): void {
-  if (buildPending) return
+  if (buildPending) {
+    rebuildQueued = true
+    return
+  }
   if (debounceTimer != null) clearTimeout(debounceTimer)
   debounceTimer = setTimeout(async () => {
     debounceTimer = null
@@ -536,6 +549,10 @@ function scheduleRebuild(): void {
       await syncWatchers()
     } finally {
       buildPending = false
+      if (rebuildQueued) {
+        rebuildQueued = false
+        scheduleRebuild()
+      }
     }
   }, DEBOUNCE_MS)
 }

@@ -242,7 +242,12 @@ fn evalConstBool(arena: *const ast.Arena, id: NodeId) ?bool {
 
 fn parseSimpleNum(arena: *const ast.Arena, id: NodeId) ?f64 {
     return switch (arena.get(id).*) {
-        .num_lit => |n| std.fmt.parseFloat(f64, n.raw) catch null,
+        .num_lit => |n| blk: {
+            if (n.raw.len == 0 or n.raw[n.raw.len - 1] == 'n') break :blk null;
+            // Reject legacy octal literals like `010` so `parseFloat` does not treat them as decimal.
+            if (n.raw.len > 1 and n.raw[0] == '0' and n.raw[1] >= '0' and n.raw[1] <= '9') break :blk null;
+            break :blk std.fmt.parseFloat(f64, n.raw) catch null;
+        },
         else => null,
     };
 }

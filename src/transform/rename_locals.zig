@@ -216,18 +216,25 @@ const Renamer = struct {
             if (self.symbols.items[use.symbol].new_name != null) renamed.set(use.node);
         }
         for (0..self.arena.nodes.items.len) |id| switch (self.arena.get(@intCast(id)).*) {
-            .object_expr => |o| for (o.props) |*prop| {
-                if (prop.* != .shorthand) continue;
-                const value = prop.shorthand;
-                const variable = switch (self.arena.get(value).*) {
-                    // `({ name = 1 } = value)`
-                    .assign_expr => |a| a.left,
-                    .assign_pat => |a| a.left,
-                    else => value,
-                };
-                if (!renamed.isSet(variable)) continue;
-                const span = self.arena.get(variable).span();
-                prop.* = .{ .kv = .{ .key = try self.copyOf(variable), .value = value, .computed = false, .span = span } };
+            .object_expr => |o| for (o.props) |*prop| switch (prop.*) {
+                .shorthand => |value| {
+                    const variable = switch (self.arena.get(value).*) {
+                        // `({ name = 1 } = value)`
+                        .assign_expr => |a| a.left,
+                        .assign_pat => |a| a.left,
+                        else => value,
+                    };
+                    if (!renamed.isSet(variable)) continue;
+                    const span = self.arena.get(variable).span();
+                    prop.* = .{ .kv = .{ .key = try self.copyOf(variable), .value = value, .computed = false, .span = span } };
+                },
+                .kv => |*kv| {
+                    // `parseObjectExpr` shares `kv.key` with `assign_expr.left` for `({ name = 1 } = obj)`.
+                    if (!kv.computed and renamed.isSet(kv.key)) {
+                        kv.key = try self.copyOf(kv.key);
+                    }
+                },
+                else => {},
             },
             .object_pat => |p| for (p.props) |*prop| {
                 if (prop.* != .assign or prop.assign.computed or !renamed.isSet(prop.assign.key)) continue;
