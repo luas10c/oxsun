@@ -84,7 +84,27 @@ pub fn rewriteSourceFullPath(
     if (std.mem.eql(u8, value, lit.value)) return;
 
     lit.value = value;
-    lit.raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{value});
+    var buf = std.ArrayListUnmanaged(u8).empty;
+    errdefer buf.deinit(alloc);
+    try buf.ensureTotalCapacity(alloc, value.len + 2);
+    try buf.append(alloc, '"');
+    var i: usize = 0;
+    while (i < value.len) : (i += 1) {
+        const ch = value[i];
+        switch (ch) {
+            '"' => try buf.appendSlice(alloc, "\\\""),
+            '\\' => try buf.appendSlice(alloc, "\\\\"),
+            '\n' => try buf.appendSlice(alloc, "\\n"),
+            '\r' => try buf.appendSlice(alloc, "\\r"),
+            0xE2 => if (i + 2 < value.len and value[i + 1] == 0x80 and (value[i + 2] == 0xA8 or value[i + 2] == 0xA9)) {
+                try buf.appendSlice(alloc, if (value[i + 2] == 0xA8) "\\u2028" else "\\u2029");
+                i += 2;
+            } else try buf.append(alloc, ch),
+            else => try buf.append(alloc, ch),
+        }
+    }
+    try buf.append(alloc, '"');
+    lit.raw = try buf.toOwnedSlice(alloc);
 }
 
 fn isBareSpecifier(path: []const u8) bool {
@@ -118,6 +138,9 @@ fn pathWithinDir(dir: []const u8, candidate: []const u8, alloc: std.mem.Allocato
             !std.mem.startsWith(u8, cand_norm, ".." ++ std.fs.path.sep_str);
     }
     const sep = std.fs.path.sep;
+    if (std.mem.eql(u8, dir_norm, std.fs.path.sep_str)) {
+        return std.mem.startsWith(u8, cand_norm, std.fs.path.sep_str);
+    }
     return cand_norm.len > dir_norm.len and
         std.mem.startsWith(u8, cand_norm, dir_norm) and
         cand_norm[dir_norm.len] == sep;

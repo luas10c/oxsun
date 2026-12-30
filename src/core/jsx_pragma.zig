@@ -18,10 +18,10 @@ pub fn apply(source: []const u8, react: *config.ReactTransformConfig) void {
             const value = line[0 .. std.mem.indexOfAny(u8, line, " \t") orelse line.len];
             rest = rest[name_end..];
             if (value.len == 0) continue;
-            if (std.mem.eql(u8, name, "jsx")) react.jsx_factory = value;
-            if (std.mem.eql(u8, name, "jsxFrag")) react.jsx_fragment = value;
+            if (std.mem.eql(u8, name, "jsx") and isValidFactory(value)) react.jsx_factory = value;
+            if (std.mem.eql(u8, name, "jsxFrag") and isValidFactory(value)) react.jsx_fragment = value;
             if (std.mem.eql(u8, name, "jsxRuntime")) runtime = value;
-            if (std.mem.eql(u8, name, "jsxImportSource")) import_source = value;
+            if (std.mem.eql(u8, name, "jsxImportSource") and isValidImportSource(value)) import_source = value;
         }
     }
 
@@ -32,6 +32,23 @@ pub fn apply(source: []const u8, react: *config.ReactTransformConfig) void {
     if (import_source) |s| react.jsx_import_source = s;
     const wants_automatic = import_source != null or (runtime != null and std.mem.eql(u8, runtime.?, "automatic"));
     if (wants_automatic and react.jsx_runtime == .classic) react.jsx_runtime = .automatic;
+}
+
+fn isValidFactory(s: []const u8) bool {
+    if (s.len == 0 or s[0] == '.' or s[s.len - 1] == '.') return false;
+    for (s) |ch| {
+        const ok = std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$' or ch == '.';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+fn isValidImportSource(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |ch| {
+        if (ch < 0x21 or ch == '"' or ch == '\'' or ch == '\\' or ch == ';') return false;
+    }
+    return true;
 }
 
 const LeadingComments = struct {

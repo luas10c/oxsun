@@ -529,11 +529,13 @@ pub fn decodeEntities(alloc: std.mem.Allocator, raw: []const u8) ![]const u8 {
     while (std.mem.indexOfScalar(u8, rest, '&')) |amp| {
         try out.appendSlice(alloc, rest[0..amp]);
         rest = rest[amp..];
+        const search_window = rest[0..@min(rest.len, 36)];
+        const semi_opt = std.mem.indexOfScalar(u8, search_window, ';');
         const code_point: ?u21 = blk: {
-            const end = std.mem.indexOfScalar(u8, rest, ';') orelse break :blk null;
+            const end = semi_opt orelse break :blk null;
             const name = rest[1..end];
             if (!std.mem.startsWith(u8, name, "#")) break :blk html_entities.get(name);
-            if (std.mem.startsWith(u8, name, "#x")) break :blk std.fmt.parseInt(u21, name[2..], 16) catch null;
+            if (std.mem.startsWith(u8, name, "#x") or std.mem.startsWith(u8, name, "#X")) break :blk std.fmt.parseInt(u21, name[2..], 16) catch null;
             break :blk std.fmt.parseInt(u21, name[1..], 10) catch null;
         };
         var buf: [4]u8 = undefined;
@@ -544,7 +546,7 @@ pub fn decodeEntities(alloc: std.mem.Allocator, raw: []const u8) ![]const u8 {
             continue;
         }
         try out.appendSlice(alloc, buf[0..len]);
-        rest = rest[std.mem.indexOfScalar(u8, rest, ';').? + 1 ..];
+        rest = rest[semi_opt.? + 1 ..];
     }
     try out.appendSlice(alloc, rest);
     return out.items;

@@ -325,68 +325,77 @@ fn lowerUsingForOf(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: ast.Nod
 }
 
 fn wrapUsingInBody(arena: *ast.Arena, alloc: std.mem.Allocator, body: []ast.NodeId, is_module_top: bool) ![]ast.NodeId {
-    var using_idx: ?usize = null;
-    for (body, 0..) |stmt_id, j| {
+    var has_using = false;
+    for (body) |stmt_id| {
         const n = arena.get(stmt_id);
         if (n.* == .var_decl and n.var_decl.kind == .using) {
-            using_idx = j;
+            has_using = true;
             break;
         }
     }
-    const idx = using_idx orelse return body;
+    if (!has_using) return body;
 
-    const decl_node = arena.getMut(body[idx]);
-    const is_await = decl_node.var_decl.is_await;
-    const declarators = decl_node.var_decl.declarators;
-    const span = decl_node.var_decl.span;
-    decl_node.var_decl.kind = .@"const";
-    decl_node.var_decl.is_await = false;
-
-    const rest = try wrapUsingInBody(arena, alloc, body[idx + 1 ..], false);
-    var try_body = std.ArrayListUnmanaged(ast.NodeId).empty;
-    defer try_body.deinit(alloc);
     var hoisted_exports = std.ArrayListUnmanaged(ast.NodeId).empty;
     defer hoisted_exports.deinit(alloc);
-    for (rest) |stmt_id| {
-        if (is_module_top) switch (arena.get(stmt_id).*) {
-            // `import` and `export` are only valid at module top level, not inside `try {}`.
-            .import_decl => {
-                try hoisted_exports.append(alloc, stmt_id);
-                continue;
-            },
-            .export_decl => |e| switch (e.kind) {
-                .named, .all => {
+
+    var cur = try std.ArrayListUnmanaged(ast.NodeId).initCapacity(alloc, body.len + 1);
+    cur.appendSliceAssumeCapacity(body);
+    var idx = cur.items.len;
+    while (idx > 0) {
+        idx -= 1;
+        const n = arena.get(cur.items[idx]);
+        if (n.* != .var_decl or n.var_decl.kind != .using) continue;
+
+        const decl_node = arena.getMut(cur.items[idx]);
+        const is_await = decl_node.var_decl.is_await;
+        const declarators = decl_node.var_decl.declarators;
+        const span = decl_node.var_decl.span;
+        decl_node.var_decl.kind = .@"const";
+        decl_node.var_decl.is_await = false;
+
+        var try_body = std.ArrayListUnmanaged(ast.NodeId).empty;
+        defer try_body.deinit(alloc);
+        for (cur.items[idx + 1 ..]) |stmt_id| {
+            if (is_module_top) switch (arena.get(stmt_id).*) {
+                // `import` and `export` are only valid at module top level, not inside `try {}`.
+                .import_decl => {
                     try hoisted_exports.append(alloc, stmt_id);
                     continue;
                 },
+                .export_decl => |e| switch (e.kind) {
+                    .named, .all => {
+                        try hoisted_exports.append(alloc, stmt_id);
+                        continue;
+                    },
+                    else => {},
+                },
                 else => {},
-            },
-            else => {},
-        };
-        try try_body.append(alloc, stmt_id);
-    }
-    const try_block = try arena.push(.{ .block = .{ .body = try try_body.toOwnedSlice(alloc), .span = span } });
+            };
+            try try_body.append(alloc, stmt_id);
+        }
+        const try_block = try arena.push(.{ .block = .{ .body = try try_body.toOwnedSlice(alloc), .span = span } });
 
-    var finally_body = std.ArrayListUnmanaged(ast.NodeId).empty;
-    defer finally_body.deinit(alloc);
-    var k = declarators.len;
-    while (k > 0) {
-        k -= 1;
-        const d = declarators[k];
-        if (arena.get(d.id).* != .ident) continue;
-        const stmt = try makeDisposeStmt(arena, alloc, d.id, is_await, span);
-        try finally_body.append(alloc, stmt);
-    }
-    const finally_block = try arena.push(.{ .block = .{ .body = try finally_body.toOwnedSlice(alloc), .span = span } });
-    const try_stmt = try arena.pushTryStmt(.{ .block = try_block, .handler = null, .finalizer = finally_block, .span = span });
+        var finally_body = std.ArrayListUnmanaged(ast.NodeId).empty;
+        defer finally_body.deinit(alloc);
+        var k = declarators.len;
+        while (k > 0) {
+            k -= 1;
+            const d = declarators[k];
+            if (arena.get(d.id).* != .ident) continue;
+            const stmt = try makeDisposeStmt(arena, alloc, d.id, is_await, span);
+            try finally_body.append(alloc, stmt);
+        }
+        const finally_block = try arena.push(.{ .block = .{ .body = try finally_body.toOwnedSlice(alloc), .span = span } });
+        const try_stmt = try arena.pushTryStmt(.{ .block = try_block, .handler = null, .finalizer = finally_block, .span = span });
 
-    var out = std.ArrayListUnmanaged(ast.NodeId).empty;
-    errdefer out.deinit(alloc);
-    try out.appendSlice(alloc, body[0..idx]);
-    try out.append(alloc, body[idx]);
-    try out.append(alloc, try_stmt);
-    try out.appendSlice(alloc, hoisted_exports.items);
-    return out.toOwnedSlice(alloc);
+        cur.shrinkRetainingCapacity(idx + 1);
+        try cur.append(alloc, try_stmt);
+    }
+
+    if (hoisted_exports.items.len > 0) {
+        try cur.appendSlice(alloc, hoisted_exports.items);
+    }
+    return cur.toOwnedSlice(alloc);
 }
 
 fn makeDisposeStmt(arena: *ast.Arena, alloc: std.mem.Allocator, name_id: ast.NodeId, is_await: bool, span: ast.Span) !ast.NodeId {

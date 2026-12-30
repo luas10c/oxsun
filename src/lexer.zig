@@ -734,6 +734,7 @@ pub const Lexer = struct {
                 }
             }
         }
+        const has_alternation = std.mem.indexOfScalar(u8, pattern, '|') != null;
         while (i < pattern.len) : (i += 1) {
             const c = pattern[i];
             if (c == '\\') {
@@ -876,7 +877,7 @@ pub const Lexer = struct {
                             const gname = pattern[nstart..nend];
                             if (!isValidRegexGroupName(gname)) return false;
                             // Alternatives can use a name again: `(?<y>a)|(?<y>b)`.
-                            if (std.mem.indexOfScalar(u8, pattern, '|') == null) for (group_names[0..group_count]) |prev| {
+                            if (!has_alternation) for (group_names[0..group_count]) |prev| {
                                 if (std.mem.eql(u8, prev, gname)) return false;
                             };
                             if (group_count < group_names.len) {

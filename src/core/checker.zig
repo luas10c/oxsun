@@ -125,9 +125,13 @@ pub const Checker = struct {
     shared_files_loaded: ?*usize = null,
     /// Built on the first report so files without errors don't pay for it.
     lines: lexer.token.LazyLineIndex = .{},
+    type_depth: u32 = 0,
+    assign_steps: u32 = 0,
 
     const MAX_IMPORT_DEPTH: u8 = 8;
     const MAX_IMPORTED_FILES: usize = 64;
+    const MAX_TYPE_DEPTH: u32 = 64;
+    const MAX_ASSIGN_STEPS: u32 = 4096;
 
     pub fn init(
         arena: *const ast.Arena,
@@ -181,6 +185,9 @@ pub const Checker = struct {
     }
 
     fn formatType(self: *Checker, ty: Type) ![]const u8 {
+        if (self.type_depth >= MAX_TYPE_DEPTH) return "...";
+        self.type_depth += 1;
+        defer self.type_depth -= 1;
         return switch (ty) {
             .any => "any",
             .unknown => "unknown",
@@ -229,6 +236,10 @@ pub const Checker = struct {
     }
 
     fn isAssignable(self: *Checker, src: Type, dst: Type) bool {
+        if (self.type_depth >= MAX_TYPE_DEPTH or self.assign_steps >= MAX_ASSIGN_STEPS) return true;
+        self.type_depth += 1;
+        self.assign_steps += 1;
+        defer self.type_depth -= 1;
         if (src == .any or dst == .any) return true;
         if (dst == .unknown) return true;
         if (src == .never) return true;
@@ -528,16 +539,36 @@ pub const Checker = struct {
         const candidate_base = std.fs.path.resolve(self.alloc, &.{ base_dir, specifier }) catch
             (std.fs.path.join(self.alloc, &.{ base_dir, specifier }) catch return null);
 
+        // Prevent path traversal outside the current workspace root.
+        if (std.mem.eql(u8, candidate_base, "..") or
+            std.mem.startsWith(u8, candidate_base, ".." ++ std.fs.path.sep_str))
+        {
+            return null;
+        }
+        // If filename is relative, reject absolute resolved targets (e.g. `../../../etc/passwd`).
+        if (!std.fs.path.isAbsolute(self.filename) and std.fs.path.isAbsolute(candidate_base)) {
+            return null;
+        }
+
         if (cache.get(candidate_base)) |cached| return cached;
 
+        const has_known_ext = std.mem.endsWith(u8, candidate_base, ".ts") or
+            std.mem.endsWith(u8, candidate_base, ".tsx") or
+            std.mem.endsWith(u8, candidate_base, ".mts") or
+            std.mem.endsWith(u8, candidate_base, ".cts") or
+            std.mem.endsWith(u8, candidate_base, ".js") or
+            std.mem.endsWith(u8, candidate_base, ".jsx");
         const exts = [_][]const u8{ "", ".ts", ".tsx", ".mts", ".cts", "/index.ts", "/index.tsx" };
         var found_path: ?[]const u8 = null;
         var file_bytes: ?[]u8 = null;
         for (exts) |ext| {
+            if (ext.len == 0 and !has_known_ext) continue;
             const path = if (ext.len == 0)
                 candidate_base
             else
                 std.fmt.allocPrint(self.alloc, "{s}{s}", .{ candidate_base, ext }) catch continue;
+            const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch continue;
+            if (st.kind != .file) continue;
             const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, self.alloc, std.Io.Limit.limited(4 * 1024 * 1024)) catch continue;
             found_path = path;
             file_bytes = bytes;
@@ -1677,6 +1708,9 @@ pub const Checker = struct {
     }
 
     fn parseUnionTypeLex(self: *Checker, lx: *lexer.Lexer, text: []const u8, scope: *Scope) anyerror!Type {
+        if (self.type_depth >= MAX_TYPE_DEPTH) return .any;
+        self.type_depth += 1;
+        defer self.type_depth -= 1;
         var members = std.ArrayListUnmanaged(Type).empty;
         while (true) {
             var tok = lx.next();

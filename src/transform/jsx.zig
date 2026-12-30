@@ -371,7 +371,18 @@ fn injectJsxRuntimeImport(
     }
 
     const source_val = try std.fmt.allocPrint(alloc, "{s}/jsx-runtime", .{cfg.import_source});
-    const source_raw = try std.fmt.allocPrint(alloc, "\"{s}/jsx-runtime\"", .{cfg.import_source});
+    var raw_buf = std.ArrayListUnmanaged(u8).empty;
+    errdefer raw_buf.deinit(alloc);
+    try raw_buf.append(alloc, '"');
+    for (source_val) |ch| switch (ch) {
+        '"' => try raw_buf.appendSlice(alloc, "\\\""),
+        '\\' => try raw_buf.appendSlice(alloc, "\\\\"),
+        '\n' => try raw_buf.appendSlice(alloc, "\\n"),
+        '\r' => try raw_buf.appendSlice(alloc, "\\r"),
+        else => try raw_buf.append(alloc, ch),
+    };
+    try raw_buf.append(alloc, '"');
+    const source_raw = try raw_buf.toOwnedSlice(alloc);
     const source = try arena.pushStrLit(.{ .raw = source_raw, .value = source_val, .span = span });
 
     const import_id = try arena.pushImportDecl(.{

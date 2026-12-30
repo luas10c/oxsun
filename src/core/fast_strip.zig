@@ -76,7 +76,16 @@ pub fn tryFastTsxStrip(src: []const u8, is_ts: bool, import_source: []const u8, 
         try header.appendSlice(alloc, if (header.items.len == 0) "import { " else ", ");
         try header.appendSlice(alloc, name.text);
     }
-    return try std.mem.concat(alloc, u8, &.{ header.items, " } from \"", import_source, "/jsx-runtime\";\n", scanner.out.items });
+    try header.appendSlice(alloc, " } from \"");
+    for (import_source) |ch| switch (ch) {
+        '"' => try header.appendSlice(alloc, "\\\""),
+        '\\' => try header.appendSlice(alloc, "\\\\"),
+        '\n' => try header.appendSlice(alloc, "\\n"),
+        '\r' => try header.appendSlice(alloc, "\\r"),
+        else => try header.append(alloc, ch),
+    };
+    try header.appendSlice(alloc, "/jsx-runtime\";\n");
+    return try std.mem.concat(alloc, u8, &.{ header.items, scanner.out.items });
 }
 
 const Error = error{ Unsupported, OutOfMemory };
@@ -93,6 +102,7 @@ const Scanner = struct {
     copied: usize = 0,
 
     depth: u32 = 0,
+    no_gt_until: u32 = 0,
     /// How many `a ? b` without their `:` enclose the current token, not looking past brackets.
     open_conditionals: u32 = 0,
     paren_ends: ParenEnds = .{},
@@ -111,7 +121,9 @@ const Scanner = struct {
     const MAX_DEPTH = 200;
 
     fn init(src: []const u8, alloc: std.mem.Allocator, syntax: Syntax) Scanner {
-        return .{ .src = src, .alloc = alloc, .cursor = .init(.init(src)), .syntax = syntax, .scratch = .init(alloc) };
+        var cursor = TypeSkipper.init(Lexer.init(src));
+        cursor.steps = src.len *| 16 +| 8192;
+        return .{ .src = src, .alloc = alloc, .cursor = cursor, .syntax = syntax, .scratch = .init(alloc) };
     }
 
     fn deinit(self: *Scanner) void {
@@ -226,9 +238,18 @@ const Scanner = struct {
 
     fn typeArgs(self: *Scanner) Error!bool {
         if (!self.syntax.is_ts) return false;
-        var ahead = self.cursor;
-        if (!ahead.skipTypeArgs()) return false;
         const from = self.start();
+        if (from < self.no_gt_until) return false;
+        if (std.mem.indexOfScalarPos(u8, self.src, self.cursor.cur.span.end, '>') == null) {
+            self.no_gt_until = @intCast(self.src.len);
+            return false;
+        }
+        var ahead = self.cursor;
+        if (!ahead.skipTypeArgs()) {
+            self.cursor.steps = ahead.steps;
+            if (self.cursor.steps == 0) return error.Unsupported;
+            return false;
+        }
         self.cursor = ahead;
         try self.leaveOut(from, self.cursor.prev_end);
         return true;
@@ -627,6 +648,8 @@ const Scanner = struct {
     }
 
     fn class(self: *Scanner) Error!void {
+        try self.enter();
+        defer self.leave();
         self.advance();
         if (ops.isBindingNameKind(self.kind()) and !(self.kind() == .kw_implements and self.peek() != .lbrace)) self.advance();
         try self.typeParams();

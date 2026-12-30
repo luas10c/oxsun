@@ -468,6 +468,8 @@ pub fn parseVarDeclCore(self: *Parser, forced_kind: ?@import("ast").VarKind, is_
 }
 
 pub fn parseBindingPattern(self: *Parser) anyerror!@import("ast").NodeId {
+    try self.enterExpr();
+    defer self.leaveExpr();
     const saved_no_in = self.no_in_operator;
     if (self.cur.kind == .lbrace or self.cur.kind == .lbracket) self.no_in_operator = false;
     defer self.no_in_operator = saved_no_in;
@@ -730,6 +732,13 @@ pub fn parseImportAttributes(self: *Parser) anyerror!ParsedImportAttributes {
     };
 }
 
+fn parseImportLocalIdent(self: *Parser) anyerror!@import("ast").NodeId {
+    if (self.cur.kind == .lbrace or self.cur.kind == .lbracket) {
+        return self.reportError(self.cur.span, "Unexpected destructuring pattern in import specifier");
+    }
+    return self.parseBindingPattern();
+}
+
 pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
     const start_pos = self.cur.span.start;
     try self.expect(.kw_import);
@@ -770,7 +779,7 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
         if (self.cur.kind == .star) {
             self.advance(); // *
             try self.expect(.kw_as);
-            const local = try self.parseBindingPattern();
+            const local = try parseImportLocalIdent(self);
             try specifiers.append(self.alloc, .{
                 .kind = .namespace,
                 .local = local,
@@ -779,7 +788,7 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
                 .span = self.arena.get(local).span(),
             });
         } else if (ops.isBindingNameKind(self.cur.kind) or self.cur.kind == .kw_default) {
-            const local = try self.parseBindingPattern();
+            const local = try parseImportLocalIdent(self);
             try specifiers.append(self.alloc, .{
                 .kind = .default,
                 .local = local,
@@ -792,7 +801,7 @@ pub fn parseImportDecl(self: *Parser) anyerror!@import("ast").NodeId {
                 if (self.cur.kind == .star) {
                     self.advance();
                     try self.expect(.kw_as);
-                    const ns_local = try self.parseBindingPattern();
+                    const ns_local = try parseImportLocalIdent(self);
                     try specifiers.append(self.alloc, .{
                         .kind = .namespace,
                         .local = ns_local,
@@ -895,7 +904,7 @@ pub fn parseImportNamedList(self: *Parser, specifiers: *std.ArrayListUnmanaged(@
         }
         var local = imported;
         if (self.eat(.kw_as)) {
-            local = try self.parseBindingPattern();
+            local = try parseImportLocalIdent(self);
         }
         try specifiers.append(self.alloc, .{
             .kind = .named,

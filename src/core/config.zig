@@ -448,7 +448,7 @@ pub fn resolveConfigFiles(cfg: *const TsConfig, base_path: []const u8, io: Io, a
             const dir_path = std.fs.path.dirname(pat);
             const glob = std.fs.path.basename(pat);
             const search_dir = if (dir_path) |d| try std.fs.path.join(alloc, &.{ base_path, d }) else try alloc.dupe(u8, base_path);
-            defer if (dir_path != null) alloc.free(search_dir);
+            defer alloc.free(search_dir);
 
             var dir = std.Io.Dir.cwd().openDir(io, search_dir, .{ .iterate = true }) catch continue;
             defer dir.close(io);

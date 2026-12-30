@@ -1001,3 +1001,30 @@ test "duplicate __proto__ is allowed in destructuring and arrow params" {
     }
     try expectError("a.js", "const o = { __proto__: a, __proto__: b };", "Duplicate __proto__ fields are not allowed in object literals");
 }
+
+test "security: jsxImportSource pragma rejects code injection" {
+    var result = try compile("a.tsx", "/** @jsxImportSource react\";evil();// */\nexport const A = () => <div />;");
+    defer result.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, result.code, "evil()") == null);
+    try testing.expect(std.mem.indexOf(u8, result.code, "\"react/jsx-runtime\"") != null);
+}
+
+test "security: destructuring in import specifier reports parse error instead of panic" {
+    try expectError("a.ts", "import { a as { b } } from \"m\";", "Unexpected destructuring pattern in import specifier");
+    try expectError("a.ts", "import type { a as { b } } from \"m\";", "Unexpected destructuring pattern in import specifier");
+}
+
+test "DoS: exponential const enum chain finishes quickly" {
+    const src =
+        \\const a0 = 1;
+        \\const a1 = a0 + a0; const a2 = a1 + a1; const a3 = a2 + a2; const a4 = a3 + a3; const a5 = a4 + a4;
+        \\const a6 = a5 + a5; const a7 = a6 + a6; const a8 = a7 + a7; const a9 = a8 + a8; const a10 = a9 + a9;
+        \\const a11 = a10 + a10; const a12 = a11 + a11; const a13 = a12 + a12; const a14 = a13 + a13; const a15 = a14 + a14;
+        \\const a16 = a15 + a15; const a17 = a16 + a16; const a18 = a17 + a17; const a19 = a18 + a18; const a20 = a19 + a19;
+        \\const a21 = a20 + a20; const a22 = a21 + a21; const a23 = a22 + a22; const a24 = a23 + a23; const a25 = a24 + a24;
+        \\export enum E { X = a25 }
+    ;
+    var result = try compile("a.ts", src);
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(0, result.diagnostics.len);
+}

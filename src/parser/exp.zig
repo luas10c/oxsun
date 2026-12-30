@@ -208,7 +208,11 @@ pub fn parseBinaryInner(self: *Parser, min_prec: u8) anyerror!@import("ast").Nod
             }
         }
         const left_has_parens = left == self.last_paren_expr;
-        const right = try self.parseBinary(next_min);
+        const right = if (op == .star2) blk: {
+            try self.enterExpr();
+            defer self.leaveExpr();
+            break :blk try self.parseBinary(next_min);
+        } else try self.parseBinary(next_min);
         if (!self.opts.typescript) {
             const is_op_nullish = op == .question2;
             const is_op_logical = op == .amp2 or op == .pipe2;
@@ -239,6 +243,8 @@ pub fn parseBinaryInner(self: *Parser, min_prec: u8) anyerror!@import("ast").Nod
     return left;
 }
 pub fn parseUnary(self: *Parser) anyerror!@import("ast").NodeId {
+    try self.enterExpr();
+    defer self.leaveExpr();
     return self.parseUnaryInner();
 }
 
@@ -656,6 +662,8 @@ pub fn parsePrimary(self: *Parser) anyerror!@import("ast").NodeId {
                 self.advance(); // target
                 return try self.arena.push(.{ .new_target = .{ .span = sp0 } });
             }
+            try self.enterExpr();
+            defer self.leaveExpr();
             var callee = try self.parsePrimary();
             if (callee != self.last_paren_expr and self.arena.get(callee).* == .import_call) {
                 return self.reportError(sp0, "Cannot use 'new' with import()");
@@ -817,6 +825,11 @@ pub fn parenFollowedByArrow(self: *Parser) bool {
     var lx = self.lx;
     var depth: u32 = 1;
     while (depth > 0) {
+        if (self.step_budget == 0) {
+            self.step_budget_exceeded = true;
+            return false;
+        }
+        self.step_budget -= 1;
         const token = lx.next();
         switch (token.kind) {
             .lparen => depth += 1,

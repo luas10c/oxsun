@@ -555,6 +555,15 @@ pub fn compileWithArena(
     const code_raw = try cg.finish();
     errdefer alloc.free(code_raw);
     const map_raw = try cg.finishSourceMap();
+    const out_diags = try dupeDiags(&diags.items, alloc);
+    errdefer {
+        for (out_diags) |d| {
+            alloc.free(d.message);
+            alloc.free(d.filename);
+            if (d.source_line) |line| alloc.free(line);
+        }
+        alloc.free(out_diags);
+    }
 
     if (cfg.inline_source_map) {
         if (map_raw) |m| {
@@ -569,7 +578,7 @@ pub fn compileWithArena(
                 .code = combined,
                 .map = null,
                 .declarations = declaration_code,
-                .diagnostics = try dupeDiags(&diags.items, alloc),
+                .diagnostics = out_diags,
             };
         }
     }
@@ -578,6 +587,6 @@ pub fn compileWithArena(
         .code = code_raw,
         .map = if (map_raw) |m| try alloc.dupe(u8, m) else null,
         .declarations = declaration_code,
-        .diagnostics = try dupeDiags(&diags.items, alloc),
+        .diagnostics = out_diags,
     };
 }

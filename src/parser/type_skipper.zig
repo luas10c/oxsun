@@ -121,9 +121,6 @@ pub const TypeSkipper = struct {
         }
     }
 
-    /// Skips the current `<...>` if it is a list of type arguments, by the rule TypeScript uses:
-    /// a list of types has to parse, and what follows `>` must not turn it into a comparison.
-    /// On false the position is unspecified, so call this on a copy.
     pub fn skipTypeArgs(self: *TypeSkipper) bool {
         var list = self.*;
         // `f<<T>(x: T) => T>(y)`: the first `<` opens the list, the second a generic function type.
@@ -132,15 +129,28 @@ pub const TypeSkipper = struct {
         while (true) {
             const start = list.cur.span.start;
             list.skipType();
-            if (list.cur.span.start == start) return false;
+            if (list.cur.span.start == start) {
+                self.steps = list.steps;
+                return false;
+            }
             if (!list.eat(.comma)) break;
         }
         switch (list.cur.kind) {
             .gt, .gt_eq, .gt2, .gt2_eq, .gt3, .gt3_eq => {},
-            else => return false,
+            else => {
+                self.steps = list.steps;
+                return false;
+            },
         }
-        self.skipTypeParams();
-        self.readSlashAsDivision();
+        const close_end = list.cur.span.start + 1;
+        if (close_end < list.cur.span.end) {
+            list.relexFrom(close_end);
+            list.lx.last_kind = .gt;
+        }
+        list.advance();
+        list.prev_end = close_end;
+        list.readSlashAsDivision();
+        self.* = list;
         // In `a < b >> c` and `a < b >= c` the `>` is part of a longer operator.
         if (self.prev_end < self.lx.src.len) switch (self.lx.src[self.prev_end]) {
             '>', '=' => return false,
@@ -261,7 +271,11 @@ pub const TypeSkipper = struct {
                     var constraint = self.*;
                     constraint.advance();
                     constraint.skipTypeIn(true);
-                    if (no_conditional or constraint.cur.kind != .question) self.* = constraint;
+                    if (no_conditional or constraint.cur.kind != .question) {
+                        self.* = constraint;
+                    } else {
+                        self.steps = constraint.steps;
+                    }
                 }
                 return true;
             },

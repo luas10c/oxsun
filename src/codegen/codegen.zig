@@ -121,7 +121,7 @@ pub const Codegen = struct {
         if (!self.opts.pretty) return;
         try self.wb('\n');
         const spaces = "                                                                ";
-        var remaining: usize = self.indent_level * self.opts.indent_size;
+        var remaining: usize = @min(self.indent_level, 32) * self.opts.indent_size;
         while (remaining > 0) {
             const n = @min(remaining, spaces.len);
             try self.w(spaces[0..n]);

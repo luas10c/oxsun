@@ -131,19 +131,26 @@ pub const CacheStore = struct {
             try lines.appendSlice(alloc, tail);
         }
 
-        const tmp_path = try std.fs.path.join(alloc, &.{ self.cache_dir, "cache.txt.tmp" });
+        const tmp_name = try std.fmt.allocPrint(alloc, "cache.{x}.tmp", .{@intFromPtr(self) ^ @as(usize, @truncate(@as(u96, @bitCast(std.Io.Clock.real.now(io).nanoseconds))))});
+        defer alloc.free(tmp_name);
+        const tmp_path = try std.fs.path.join(alloc, &.{ self.cache_dir, tmp_name });
         defer alloc.free(tmp_path);
 
-        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{ .truncate = true });
-        errdefer file.close(io);
+        {
+            const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{ .truncate = true, .exclusive = true });
+            defer file.close(io);
+            errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
 
-        const header = try std.fmt.allocPrint(alloc, "nxcache3|{s}|\n", .{sha256Hex(lines.items)[0..]});
-        defer alloc.free(header);
-        try file.writeStreamingAll(io, header);
-        try file.writeStreamingAll(io, lines.items);
-        file.close(io);
+            const header = try std.fmt.allocPrint(alloc, "nxcache3|{s}|\n", .{sha256Hex(lines.items)[0..]});
+            defer alloc.free(header);
+            try file.writeStreamingAll(io, header);
+            try file.writeStreamingAll(io, lines.items);
+        }
 
-        try std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), cache_path, io);
+        std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), cache_path, io) catch |err| {
+            std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+            return err;
+        };
     }
 
     pub fn load(self: *CacheStore, io: std.Io, alloc: std.mem.Allocator) !void {
@@ -224,12 +231,7 @@ pub const CacheStore = struct {
                 .source_path = source_path_dup,
             };
 
-            const key = alloc.dupe(u8, path) catch {
-                entry.deinit(alloc);
-                continue;
-            };
-            self.entries.put(alloc, key, entry) catch {
-                alloc.free(key);
+            self.put(alloc, path, entry) catch {
                 entry.deinit(alloc);
                 continue;
             };

@@ -154,6 +154,7 @@ fn runParse(source: []const u8, filename: []const u8, opts: parser_mod.ParseOpti
     };
 
     var ast_json: ?[]const u8 = null;
+    errdefer if (ast_json) |aj| alloc.free(aj);
     if (include_ast) {
         if (prog_id) |pid| {
             var buf = std.ArrayListUnmanaged(u8).empty;
@@ -164,8 +165,9 @@ fn runParse(source: []const u8, filename: []const u8, opts: parser_mod.ParseOpti
     }
 
     var owned_diags = try alloc.alloc(OwnedDiag, diags.items.items.len);
+    var initialized: usize = 0;
     errdefer {
-        for (owned_diags) |d| alloc.free(d.message);
+        for (owned_diags[0..initialized]) |d| alloc.free(d.message);
         alloc.free(owned_diags);
     }
 
@@ -184,6 +186,7 @@ fn runParse(source: []const u8, filename: []const u8, opts: parser_mod.ParseOpti
             .col = d.col,
             .len = d.len,
         };
+        initialized += 1;
     }
 
     return .{
@@ -207,6 +210,12 @@ fn appendJsonStr(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, s: 
         '\n' => try out.appendSlice(alloc, "\\n"),
         '\r' => try out.appendSlice(alloc, "\\r"),
         '\t' => try out.appendSlice(alloc, "\\t"),
+        0x08 => try out.appendSlice(alloc, "\\b"),
+        0x0C => try out.appendSlice(alloc, "\\f"),
+        0x00...0x07, 0x0B, 0x0E...0x1F => {
+            const hex = "0123456789abcdef";
+            try out.appendSlice(alloc, &.{ '\\', 'u', '0', '0', hex[ch >> 4], hex[ch & 0xf] });
+        },
         else => try out.append(alloc, ch),
     };
     try out.append(alloc, '"');
@@ -404,34 +413,42 @@ const ParsedCallArgs = struct {
     }
 };
 
-fn extractArgs(env: napi_env, info: c.napi_callback_info, alloc: std.mem.Allocator) ?ParsedCallArgs {
+const ExtractArgsError = error{
+    ReadArgsFailed,
+    MissingArgs,
+    FilenameNotString,
+    SourceNotString,
+};
+
+fn extractArgsErrorMsg(err: ExtractArgsError) []const u8 {
+    return switch (err) {
+        error.ReadArgsFailed => "parse: failed to read arguments",
+        error.MissingArgs => "parse(filename, source, options?) requires at least 2 arguments",
+        error.FilenameNotString => "parse: filename must be a string",
+        error.SourceNotString => "parse: source must be a string",
+    };
+}
+
+fn extractArgs(env: napi_env, info: c.napi_callback_info, alloc: std.mem.Allocator) ExtractArgsError!ParsedCallArgs {
     var argc: usize = 3;
     var argv: [3]napi_value = .{ null, null, null };
     var this_arg: napi_value = null;
     if (!ok(c.napi_get_cb_info(env, info, &argc, &argv, &this_arg, null))) {
-        _ = throwError(env, "parse: failed to read arguments");
-        return null;
+        return error.ReadArgsFailed;
     }
     if (argc < 2) {
-        _ = throwError(env, "parse(filename, source, options?) requires at least 2 arguments");
-        return null;
+        return error.MissingArgs;
     }
-    const filename = getArgString(env, argv[0], alloc) catch {
-        _ = throwError(env, "parse: filename must be a string");
-        return null;
-    };
+    const filename = getArgString(env, argv[0], alloc) catch return error.FilenameNotString;
     errdefer filename.deinit(alloc);
-    const source = getArgString(env, argv[1], alloc) catch {
-        _ = throwError(env, "parse: source must be a string");
-        return null;
-    };
+    const source = getArgString(env, argv[1], alloc) catch return error.SourceNotString;
     const parsed_opts = parseOptsFromArg(env, filename.bytes, if (argc >= 3) argv[2] else null, alloc);
     return .{ .filename = filename, .source = source, .opts = parsed_opts.opts, .include_ast = parsed_opts.include_ast };
 }
 
 fn parseSyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) napi_value {
     const alloc = std.heap.c_allocator;
-    const args = extractArgs(env, info, alloc) orelse return null;
+    const args = extractArgs(env, info, alloc) catch |err| return throwError(env, extractArgsErrorMsg(err));
     defer args.deinit(alloc);
 
     var res = runParse(args.source.bytes, args.filename.bytes, args.opts, args.include_ast, alloc) catch {
@@ -462,10 +479,19 @@ fn asyncExecute(_: napi_env, data: ?*anyopaque) callconv(.c) void {
 }
 
 fn rejectWith(env: napi_env, deferred: c.napi_deferred, msg: []const u8) void {
-    const s = createString(env, msg) orelse return;
+    const s = createString(env, msg) orelse {
+        var null_val: napi_value = null;
+        _ = c.napi_get_null(env, &null_val);
+        _ = c.napi_reject_deferred(env, deferred, null_val);
+        return;
+    };
     var err_val: napi_value = null;
     if (ok(c.napi_create_error(env, null, s, &err_val))) {
         _ = c.napi_reject_deferred(env, deferred, err_val);
+    } else {
+        var null_val: napi_value = null;
+        _ = c.napi_get_null(env, &null_val);
+        _ = c.napi_reject_deferred(env, deferred, null_val);
     }
 }
 
@@ -503,8 +529,8 @@ fn parseAsyncCallback(env: napi_env, info: c.napi_callback_info) callconv(.c) na
         return throwError(env, "parse: failed to create promise");
     }
 
-    const args = extractArgs(env, info, alloc) orelse {
-        rejectWith(env, deferred, "parse: invalid arguments");
+    const args = extractArgs(env, info, alloc) catch |err| {
+        rejectWith(env, deferred, extractArgsErrorMsg(err));
         return promise;
     };
     defer args.deinit(alloc);

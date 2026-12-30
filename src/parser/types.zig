@@ -121,8 +121,16 @@ pub fn skipTypeParams(self: *Parser) void {
 /// Consumes the current `<...>` if it is a list of type arguments, else leaves it alone.
 pub fn eatTypeArgs(self: *Parser) bool {
     if (!self.opts.typescript or (self.cur.kind != .lt and self.cur.kind != .lt2)) return false;
+    if (self.cur.span.start < self.no_gt_until) return false;
+    if (std.mem.indexOfScalarPos(u8, self.src, self.cur.span.end, '>') == null) {
+        self.no_gt_until = @intCast(self.src.len);
+        return false;
+    }
     var skipper = typeSkipper(self);
-    if (!skipper.skipTypeArgs()) return false;
+    if (!skipper.skipTypeArgs()) {
+        self.step_budget = skipper.steps;
+        return false;
+    }
     self.step_budget = skipper.steps;
     self.lx = skipper.lx;
     self.cur = skipper.cur;

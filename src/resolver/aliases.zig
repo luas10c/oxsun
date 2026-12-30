@@ -82,6 +82,7 @@ pub fn resolveTsconfigPathAlias(
         } else try alloc.dupe(u8, target);
 
         if (base_url) |base| {
+            defer alloc.free(mapped);
             const joined = try std.fs.path.join(alloc, &.{ base, mapped });
             if (!(try isWithinBase(base, joined, alloc))) {
                 alloc.free(joined);
@@ -105,9 +106,36 @@ fn isWithinBase(base: []const u8, candidate: []const u8, alloc: std.mem.Allocato
         return !std.mem.eql(u8, cand_norm, "..") and
             !std.mem.startsWith(u8, cand_norm, ".." ++ std.fs.path.sep_str);
     }
+    if (std.mem.eql(u8, base_norm, std.fs.path.sep_str)) {
+        return std.mem.startsWith(u8, cand_norm, std.fs.path.sep_str);
+    }
     return cand_norm.len > base_norm.len and
         std.mem.startsWith(u8, cand_norm, base_norm) and
         cand_norm[base_norm.len] == std.fs.path.sep;
+}
+
+fn formatJsStringLiteral(alloc: std.mem.Allocator, value: []const u8) ![]u8 {
+    var buf = std.ArrayListUnmanaged(u8).empty;
+    errdefer buf.deinit(alloc);
+    try buf.ensureTotalCapacity(alloc, value.len + 2);
+    try buf.append(alloc, '"');
+    var i: usize = 0;
+    while (i < value.len) : (i += 1) {
+        const ch = value[i];
+        switch (ch) {
+            '"' => try buf.appendSlice(alloc, "\\\""),
+            '\\' => try buf.appendSlice(alloc, "\\\\"),
+            '\n' => try buf.appendSlice(alloc, "\\n"),
+            '\r' => try buf.appendSlice(alloc, "\\r"),
+            0xE2 => if (i + 2 < value.len and value[i + 1] == 0x80 and (value[i + 2] == 0xA8 or value[i + 2] == 0xA9)) {
+                try buf.appendSlice(alloc, if (value[i + 2] == 0xA8) "\\u2028" else "\\u2029");
+                i += 2;
+            } else try buf.append(alloc, ch),
+            else => try buf.append(alloc, ch),
+        }
+    }
+    try buf.append(alloc, '"');
+    return buf.toOwnedSlice(alloc);
 }
 
 pub fn rewriteSourceAlias(
@@ -126,7 +154,7 @@ pub fn rewriteSourceAlias(
     if (std.mem.eql(u8, resolved, lit.value)) return;
 
     lit.value = resolved;
-    lit.raw = try std.fmt.allocPrint(alloc, "\"{s}\"", .{resolved});
+    lit.raw = try formatJsStringLiteral(alloc, resolved);
 }
 
 fn ensureRelativePrefix(path: []const u8, alloc: std.mem.Allocator) ![]const u8 {

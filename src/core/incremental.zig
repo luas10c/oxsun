@@ -178,19 +178,17 @@ fn loadCachedOutput(path: []const u8, expected_output_hash: cache.Hash, io: std.
         error.StreamTooLong => return error.FileTooLarge,
         else => return err,
     };
+    errdefer alloc.free(code);
 
     const map_path = try std.fmt.allocPrint(alloc, "{s}.map", .{js_path});
     defer alloc.free(map_path);
     const map = std.Io.Dir.cwd().readFileAlloc(io, map_path, alloc, std.Io.Limit.limited(64 * 1024 * 1024)) catch null;
+    errdefer if (map) |m| alloc.free(m);
 
     const decl_path = try compiler.declarationPathFromJsPath(alloc, js_path);
     defer alloc.free(decl_path);
     const declarations = std.Io.Dir.cwd().readFileAlloc(io, decl_path, alloc, std.Io.Limit.limited(64 * 1024 * 1024)) catch null;
-    errdefer {
-        alloc.free(code);
-        if (map) |m| alloc.free(m);
-        if (declarations) |d| alloc.free(d);
-    }
+    errdefer if (declarations) |d| alloc.free(d);
 
     var out_hasher = cache.Hasher128.init();
     out_hasher.update(code);
@@ -224,18 +222,24 @@ fn jsPathFromSourcePath(path: []const u8, alloc: std.mem.Allocator) ![]u8 {
 
 fn extractDeps(source: []const u8, path: []const u8, io: std.Io, alloc: std.mem.Allocator) ![][]const u8 {
     var result = std.ArrayListUnmanaged([]const u8).empty;
+    errdefer {
+        for (result.items) |p| alloc.free(p);
+        result.deinit(alloc);
+    }
     const dir = std.fs.path.dirname(path) orelse ".";
     var i: usize = 0;
     while (i < source.len) {
         if (scanImportExportPath(source, &i)) |import_path| {
-            if (!std.mem.startsWith(u8, import_path, ".") and !std.mem.startsWith(u8, import_path, "/")) {
+            if (!std.mem.startsWith(u8, import_path, ".")) {
                 continue;
             }
-            const resolved = std.fs.path.join(alloc, &.{ dir, import_path }) catch continue;
-            const with_ext = resolveTsExt(resolved, io, alloc) catch {
-                alloc.free(resolved);
+            const resolved = std.fs.path.resolve(alloc, &.{ dir, import_path }) catch continue;
+            defer alloc.free(resolved);
+            // Reject paths escaping the current workspace root.
+            if (std.mem.eql(u8, resolved, "..") or std.mem.startsWith(u8, resolved, ".." ++ std.fs.path.sep_str)) {
                 continue;
-            };
+            }
+            const with_ext = resolveTsExt(resolved, io, alloc) catch continue;
             result.append(alloc, with_ext) catch {
                 alloc.free(with_ext);
             };
@@ -269,8 +273,8 @@ fn scanImportExportPath(source: []const u8, i_ptr: *usize) ?[]const u8 {
                 if (source[i] == '\\') i += 1;
                 i += 1;
             }
-            const end = i;
-            i += 1;
+            const end = @min(i, source.len);
+            if (i < source.len) i += 1;
             i_ptr.* = i;
             return source[start..end];
         }
@@ -283,8 +287,9 @@ fn resolveTsExt(path: []const u8, io: std.Io, alloc: std.mem.Allocator) ![]u8 {
     const extensions = [_][]const u8{ ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js" };
     for (extensions) |ext| {
         const candidate = try std.fmt.allocPrint(alloc, "{s}{s}", .{ path, ext });
-        if (std.Io.Dir.cwd().statFile(io, candidate, .{})) |_| {
-            return candidate;
+        if (std.Io.Dir.cwd().statFile(io, candidate, .{})) |st| {
+            if (st.kind == .file) return candidate;
+            alloc.free(candidate);
         } else |_| {
             alloc.free(candidate);
         }

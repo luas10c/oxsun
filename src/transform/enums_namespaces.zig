@@ -92,6 +92,7 @@ const Lowering = struct {
     lowered: std.AutoHashMapUnmanaged(NodeId, *Container) = .empty,
     /// Identifiers created by this pass, which must not be resolved again.
     generated: std.AutoHashMapUnmanaged(NodeId, void) = .empty,
+    const_eval_cache: std.AutoHashMapUnmanaged(NodeId, ?Value) = .empty,
 
     fn node(self: *Lowering, id: NodeId) ast.Node {
         return self.arena.get(id).*;
@@ -374,7 +375,10 @@ const Lowering = struct {
                     return .{ .number = evaluateBinary(b.op, left.number, right.number) orelse return null };
                 }
                 if (b.op != .plus) return null;
-                return .{ .string = try std.mem.concat(self.alloc, u8, &.{ try self.valueText(left), try self.valueText(right) }) };
+                const lt = try self.valueText(left);
+                const rt = try self.valueText(right);
+                if (lt.len + rt.len > 64 * 1024) return null;
+                return .{ .string = try std.mem.concat(self.alloc, u8, &.{ lt, rt }) };
             },
             .seq_expr => |s| return if (s.exprs.len == 1) self.evaluate(s.exprs[0], current) else null,
             .ident => |i| {
@@ -386,12 +390,15 @@ const Lowering = struct {
                 };
                 const init = binding.const_init orelse return null;
                 if (self.arena.get(init).span().start >= i.span.start) return null;
+                if (self.const_eval_cache.get(init)) |cached| return cached;
                 // Guards against `const a = b, b = a`.
                 binding.const_init = null;
                 defer if (self.resolve(i.name)) |b| {
                     b.const_init = init;
                 };
-                return self.evaluate(init, null);
+                const val = try self.evaluate(init, null);
+                try self.const_eval_cache.put(self.alloc, init, val);
+                return val;
             },
             .member_expr => |m| {
                 const name = self.staticMemberName(m) orelse return null;
