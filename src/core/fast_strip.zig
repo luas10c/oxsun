@@ -64,13 +64,39 @@ pub fn tryFastTsxStrip(src: []const u8, is_ts: bool, import_source: []const u8, 
     // The import would push the shebang off the first line.
     if (std.mem.startsWith(u8, src, "#!")) return null;
 
-    var header: std.ArrayListUnmanaged(u8) = .empty;
-    defer header.deinit(alloc);
+    var hdr_stack: [256]u8 = undefined;
+    var hdr_len: usize = 0;
     const names = [_]struct { used: bool, text: []const u8 }{
         .{ .used = scanner.used_jsx, .text = "jsx as _jsx" },
         .{ .used = scanner.used_jsxs, .text = "jsxs as _jsxs" },
         .{ .used = scanner.used_fragment, .text = "Fragment as _Fragment" },
     };
+    const need_heap = import_source.len > 140 or std.mem.indexOfAny(u8, import_source, "\"\\\r\n") != null;
+    if (!need_heap) {
+        for (names) |name| {
+            if (!name.used) continue;
+            const prefix: []const u8 = if (hdr_len == 0) "import { " else ", ";
+            @memcpy(hdr_stack[hdr_len..][0..prefix.len], prefix);
+            hdr_len += prefix.len;
+            @memcpy(hdr_stack[hdr_len..][0..name.text.len], name.text);
+            hdr_len += name.text.len;
+        }
+        const mid = " } from \"";
+        const tail = "/jsx-runtime\";\n";
+        @memcpy(hdr_stack[hdr_len..][0..mid.len], mid);
+        hdr_len += mid.len;
+        @memcpy(hdr_stack[hdr_len..][0..import_source.len], import_source);
+        hdr_len += import_source.len;
+        @memcpy(hdr_stack[hdr_len..][0..tail.len], tail);
+        hdr_len += tail.len;
+        const combined = try alloc.alloc(u8, hdr_len + scanner.out.items.len);
+        @memcpy(combined[0..hdr_len], hdr_stack[0..hdr_len]);
+        @memcpy(combined[hdr_len..], scanner.out.items);
+        return combined;
+    }
+
+    var header: std.ArrayListUnmanaged(u8) = .empty;
+    defer header.deinit(alloc);
     for (names) |name| {
         if (!name.used) continue;
         try header.appendSlice(alloc, if (header.items.len == 0) "import { " else ", ");
@@ -1070,7 +1096,26 @@ const Scanner = struct {
                 }
             },
         }
-        const close = try self.paren_ends.find(self.alloc, self.cursor.lx, @intCast(self.start()));
+        // Fast inline scan for non-nested `(...)` so simple arrow params avoid `ParenEnds` allocations.
+        var scan_lx = self.cursor.lx;
+        var fast_close: ?ParenEnds.Close = null;
+        var steps: u32 = 0;
+        while (steps < 24) : (steps += 1) {
+            const t = scan_lx.next();
+            switch (t.kind) {
+                .lparen => break,
+                .rparen => {
+                    fast_close = .{ .start = @intCast(self.start()), .end = t.span.end, .next = scan_lx.peek().kind };
+                    break;
+                },
+                .eof => {
+                    fast_close = .{ .start = @intCast(self.start()), .end = t.span.end, .next = .eof };
+                    break;
+                },
+                else => {},
+            }
+        }
+        const close = fast_close orelse try self.paren_ends.find(self.alloc, self.cursor.lx, @intCast(self.start()));
         if (close.next == .arrow) return true;
         if (close.next != .colon or !self.syntax.is_ts) return false;
 
@@ -1144,6 +1189,7 @@ const Scanner = struct {
 
         var has_props = false;
         var has_spread = false;
+        var key_stack: [64]u8 = undefined;
         var key: []const u8 = "";
         while (true) {
             jsx.skipWs(src, pos);
@@ -1172,7 +1218,13 @@ const Scanner = struct {
                     if (is_key) {
                         // The explicit key wins over one in the spread, which takes another call.
                         if (has_spread or key.len > 0) return error.Unsupported;
-                        key = try self.scratch.allocator().dupe(u8, self.out.items[at..]);
+                        const kslice = self.out.items[at..];
+                        if (kslice.len <= key_stack.len) {
+                            @memcpy(key_stack[0..kslice.len], kslice);
+                            key = key_stack[0..kslice.len];
+                        } else {
+                            key = try self.scratch.allocator().dupe(u8, kslice);
+                        }
                         self.out.items.len = at;
                     }
                 },
@@ -1194,9 +1246,15 @@ const Scanner = struct {
             if (count == 0) self.out.items.len = before else has_props = true;
             if (count > 1) {
                 self.used_jsxs = true;
-                try self.out.insert(self.alloc, children, '[');
-                try self.out.append(self.alloc, ']');
-                try self.out.insert(self.alloc, call + "_jsx".len, 's');
+                const old_len = self.out.items.len;
+                const s_pos = call + "_jsx".len;
+                try self.out.resize(self.alloc, old_len + 3);
+                const items = self.out.items;
+                std.mem.copyBackwards(u8, items[children + 2 .. old_len + 2], items[children..old_len]);
+                std.mem.copyBackwards(u8, items[s_pos + 1 .. children + 1], items[s_pos..children]);
+                items[s_pos] = 's';
+                items[children + 1] = '[';
+                items[old_len + 2] = ']';
             } else self.used_jsx = true;
         }
 

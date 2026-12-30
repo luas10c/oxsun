@@ -6,10 +6,16 @@ const NodeId = ast.NodeId;
 const FIRST = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$";
 const REST = FIRST ++ "0123456789";
 
+const FIRST_IDX: [256]u8 = blk: {
+    var table: [256]u8 = @splat(0xFF);
+    for (FIRST, 0..) |c, i| table[c] = @intCast(i);
+    break :blk table;
+};
+
 pub fn renameLocals(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) !void {
     var backing = std.heap.ArenaAllocator.init(alloc);
     defer backing.deinit();
-    var renamer = Renamer{ .arena = arena, .alloc = backing.allocator() };
+    var renamer = Renamer{ .arena = arena, .alloc = backing.allocator(), .out_alloc = alloc };
 
     for (arena.get(program_id).program.body) |stmt| switch (arena.get(stmt).*) {
         .import_decl => |i| for (i.specifiers) |s| try renamer.keep(arena.get(s.local).ident.name),
@@ -20,10 +26,11 @@ pub fn renameLocals(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: Nod
     // `\u0061` and `a` are one variable, and nobody writes the first.
     if (renamer.has_escaped_names) return;
     try renamer.chooseNames();
+    if (renamer.names.items.len == 0) return;
     try renamer.expandShorthands();
     for (renamer.uses.items) |use| {
         const name = renamer.symbols.items[use.symbol].new_name orelse continue;
-        arena.getMut(use.node).ident.name = try alloc.dupe(u8, renamer.names.items[name]);
+        arena.getMut(use.node).ident.name = renamer.names.items[name];
     }
 }
 
@@ -47,18 +54,28 @@ const Symbol = struct {
 const Renamer = struct {
     arena: *ast.Arena,
     alloc: std.mem.Allocator,
+    out_alloc: std.mem.Allocator,
     scopes: std.ArrayListUnmanaged(Scope) = .empty,
     symbols: std.ArrayListUnmanaged(Symbol) = .empty,
     uses: std.ArrayListUnmanaged(struct { node: NodeId, symbol: u32 }) = .empty,
     current: ?u32 = null,
     visible: std.StringHashMapUnmanaged(u32) = .empty,
     captures: std.AutoHashMapUnmanaged([2]u32, void) = .empty,
+    kept_single: u64 = 0,
     kept: std.StringHashMapUnmanaged(void) = .empty,
+    indexed_long_idents: bool = false,
     names: std.ArrayListUnmanaged([]const u8) = .empty,
     next_name: usize = 0,
     has_escaped_names: bool = false,
 
     fn keep(self: *Renamer, name: []const u8) !void {
+        if (name.len == 1) {
+            const idx = FIRST_IDX[name[0]];
+            if (idx != 0xFF) self.kept_single |= (@as(u64, 1) << @intCast(idx));
+            return;
+        }
+        // Only index 2-3 char names eagerly; >=4-char names are indexed lazily if >224k live names are ever needed.
+        if (name.len == 0 or name.len > 3) return;
         try self.kept.put(self.alloc, name, {});
     }
 
@@ -138,15 +155,22 @@ const Renamer = struct {
     pub fn references(self: *Renamer, id: NodeId) !void {
         const name = self.nameOf(id) orelse return;
         const symbol = self.visible.get(name) orelse {
-            if (std.mem.eql(u8, name, "eval")) self.markDynamic();
+            if (name.len == 4 and std.mem.eql(u8, name, "eval")) self.markDynamic();
             return self.keep(name);
         };
+        if (self.symbols.items[symbol].is_kept) return;
         try self.uses.append(self.alloc, .{ .node = id, .symbol = symbol });
         const owner = self.symbols.items[symbol].scope;
         var scope = self.current.?;
-        while (scope != owner) : (scope = self.scopes.items[scope].parent.?) {
+        while (scope != owner) {
+            const parent = self.scopes.items[scope].parent.?;
+            if (parent == owner) {
+                const owner_kind = self.scopes.items[owner].kind;
+                if (owner_kind == .function or owner_kind == .catch_clause) break;
+            }
             if ((try self.captures.getOrPut(self.alloc, .{ scope, symbol })).found_existing) break;
             try self.scopes.items[scope].captured.append(self.alloc, symbol);
+            scope = parent;
         }
     }
 
@@ -195,6 +219,12 @@ const Renamer = struct {
         while (true) {
             var rest = self.next_name;
             self.next_name += 1;
+            if (rest < FIRST.len) {
+                if (((self.kept_single >> @intCast(rest)) & 1) == 0) {
+                    return FIRST[rest .. rest + 1];
+                }
+                continue;
+            }
             var buffer: [16]u8 = undefined;
             buffer[0] = FIRST[rest % FIRST.len];
             rest /= FIRST.len;
@@ -205,16 +235,30 @@ const Renamer = struct {
                 rest /= REST.len;
             }
             const name = buffer[0..len];
-            if (!isReserved(name) and !self.kept.contains(name)) return self.alloc.dupe(u8, name);
+            if (len > 3 and !self.indexed_long_idents) {
+                self.indexed_long_idents = true;
+                for (self.arena.nodes.items) |node| {
+                    if (node == .ident and node.ident.name.len > 3) {
+                        try self.kept.put(self.alloc, node.ident.name, {});
+                    }
+                }
+            }
+            if (!isReserved(name) and !self.kept.contains(name)) return self.out_alloc.dupe(u8, name);
         }
     }
 
     /// `{ name }` becomes `{ name: name }` where the variable gets another name.
     fn expandShorthands(self: *Renamer) !void {
+        if (self.uses.items.len == 0) return;
         var renamed = try std.DynamicBitSetUnmanaged.initEmpty(self.alloc, self.arena.nodes.items.len);
+        var any_renamed = false;
         for (self.uses.items) |use| {
-            if (self.symbols.items[use.symbol].new_name != null) renamed.set(use.node);
+            if (self.symbols.items[use.symbol].new_name != null) {
+                renamed.set(use.node);
+                any_renamed = true;
+            }
         }
+        if (!any_renamed) return;
         for (0..self.arena.nodes.items.len) |id| switch (self.arena.get(@intCast(id)).*) {
             .object_expr => |o| for (o.props) |*prop| switch (prop.*) {
                 .shorthand => |value| {
@@ -252,7 +296,18 @@ const Renamer = struct {
 };
 
 fn isReserved(name: []const u8) bool {
-    const words = [_][]const u8{ "as", "do", "if", "in", "is", "of", "for", "let", "new", "try", "var", "case", "else", "enum", "eval", "null", "this", "true", "void", "with" };
-    for (words) |word| if (std.mem.eql(u8, word, name)) return true;
-    return false;
+    return switch (name.len) {
+        2 => std.mem.eql(u8, name, "as") or std.mem.eql(u8, name, "do") or
+            std.mem.eql(u8, name, "if") or std.mem.eql(u8, name, "in") or
+            std.mem.eql(u8, name, "is") or std.mem.eql(u8, name, "of"),
+        3 => std.mem.eql(u8, name, "for") or std.mem.eql(u8, name, "let") or
+            std.mem.eql(u8, name, "new") or std.mem.eql(u8, name, "try") or
+            std.mem.eql(u8, name, "var"),
+        4 => std.mem.eql(u8, name, "case") or std.mem.eql(u8, name, "else") or
+            std.mem.eql(u8, name, "enum") or std.mem.eql(u8, name, "eval") or
+            std.mem.eql(u8, name, "null") or std.mem.eql(u8, name, "this") or
+            std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "void") or
+            std.mem.eql(u8, name, "with"),
+        else => false,
+    };
 }

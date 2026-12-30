@@ -94,7 +94,7 @@ pub fn compileFile(
 }
 
 pub fn dupeDiags(list: *std.ArrayListUnmanaged(Diagnostic), alloc: std.mem.Allocator) ![]const Diagnostic {
-    if (list.items.len == 0) return try alloc.dupe(Diagnostic, &.{});
+    if (list.items.len == 0) return &.{};
 
     var out = try alloc.alloc(Diagnostic, list.items.len);
     errdefer alloc.free(out);
@@ -371,18 +371,6 @@ pub fn compileWithArena(
         source = source[3..];
     }
 
-    defer {
-        _ = arena_backing.reset(.{ .retain_with_limit = 4 * 1024 * 1024 });
-    }
-    const a = arena_backing.allocator();
-
-    var diags = DiagnosticList{};
-    var node_arena = ast.Arena.init(a);
-    const node_estimate = @min(source.len / 6, 1_000_000);
-    if (node_estimate > 1024) {
-        node_arena.nodes.ensureTotalCapacity(a, node_estimate) catch {};
-    }
-
     var cfg = project_cfg;
     if (cfg.parser.jsx) jsx_pragma.apply(source, &cfg.transform.react);
     const typescript = cfg.parser.syntax == .typescript;
@@ -410,6 +398,18 @@ pub fn compileWithArena(
                 .diagnostics = &.{},
             };
         }
+    }
+
+    defer {
+        _ = arena_backing.reset(.{ .retain_with_limit = 16 * 1024 * 1024 });
+    }
+    const a = arena_backing.allocator();
+
+    var diags = DiagnosticList{};
+    var node_arena = ast.Arena.init(a);
+    const node_estimate = @min(source.len / 6, 1_000_000);
+    if (node_estimate > 1024) {
+        node_arena.nodes.ensureTotalCapacity(a, node_estimate) catch {};
     }
 
     const parse_opts = parser.ParseOptions{

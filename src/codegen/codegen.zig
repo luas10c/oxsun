@@ -107,8 +107,12 @@ pub const Codegen = struct {
     fn wb(self: *Codegen, b: u8) !void {
         try self.buf.append(self.buf_alloc, b);
         if (self.source_map != null) {
-            const single = [1]u8{b};
-            self.advanceGenerated(&single);
+            if (b == '\n') {
+                self.gen_line += 1;
+                self.gen_col = 0;
+            } else {
+                self.gen_col += 1;
+            }
         }
     }
 
@@ -364,13 +368,19 @@ pub const Codegen = struct {
     }
 
     fn advanceGenerated(self: *Codegen, text: []const u8) void {
-        const newlines = std.mem.count(u8, text, "\n");
-        if (newlines == 0) {
+        const first = std.mem.indexOfScalar(u8, text, '\n') orelse {
             self.gen_col += @intCast(text.len);
             return;
+        };
+        var newlines: u32 = 1;
+        var last = first;
+        var pos = first + 1;
+        while (std.mem.indexOfScalarPos(u8, text, pos, '\n')) |idx| {
+            newlines += 1;
+            last = idx;
+            pos = idx + 1;
         }
-        self.gen_line += @intCast(newlines);
-        const last = std.mem.lastIndexOfScalar(u8, text, '\n').?;
+        self.gen_line += newlines;
         self.gen_col = @intCast(text.len - last - 1);
     }
 
@@ -378,16 +388,16 @@ pub const Codegen = struct {
         if (self.source_map == null) return;
         if (node.* == .program) return;
 
-        const sp = node.span();
-        if (sp.start == sp.end) return;
-        const li = self.line_index orelse return;
-        const lc = li.lookup(sp.start);
-
         if (self.last_mapping_line != null and self.last_mapping_col != null and
             self.last_mapping_line.? == self.gen_line and self.last_mapping_col.? == self.gen_col)
         {
             return;
         }
+
+        const sp = node.span();
+        if (sp.start == sp.end) return;
+        const li = self.line_index orelse return;
+        const lc = li.lookup(sp.start);
 
         const name_idx: ?u32 = switch (node.*) {
             .ident => |id| if (id.name.len > 0) try self.source_map.?.addName(id.name) else null,

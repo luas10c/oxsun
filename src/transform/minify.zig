@@ -13,11 +13,11 @@ pub fn minifyProgram(arena: *ast.Arena, alloc: std.mem.Allocator, program_id: No
     try renameLocals(arena, alloc, program_id);
 }
 
-fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, old_body: []const NodeId, list: enum { program, inner }) anyerror![]NodeId {
-    var out = std.ArrayListUnmanaged(NodeId).empty;
+fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, body: []NodeId, list: enum { program, inner }) anyerror![]NodeId {
+    var write: usize = 0;
     var terminated = false;
 
-    for (old_body) |stmt_id| {
+    for (body) |stmt_id| {
         // What is at the top can be exported.
         if (terminated and list == .inner and !isNeededWhenUnreachable(arena, stmt_id)) continue;
         const tag = std.meta.activeTag(arena.get(stmt_id).*);
@@ -26,7 +26,8 @@ fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, old_body: []con
             .block => {
                 const sub = try optimizeStmtList(arena, alloc, arena.get(stmt_id).block.body, .inner);
                 arena.getMut(stmt_id).block.body = sub;
-                try out.append(alloc, stmt_id);
+                body[write] = stmt_id;
+                write += 1;
             },
             .var_decl => {
                 const dc = arena.get(stmt_id).var_decl.declarators.len;
@@ -36,31 +37,36 @@ fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, old_body: []con
                         arena.getMut(stmt_id).var_decl.declarators[i].init = folded;
                     }
                 }
-                try out.append(alloc, stmt_id);
+                body[write] = stmt_id;
+                write += 1;
             },
             .expr_stmt => {
                 const expr_id = arena.get(stmt_id).expr_stmt.expr;
                 const folded = try foldExpr(arena, alloc, expr_id);
                 arena.getMut(stmt_id).expr_stmt.expr = folded;
-                try out.append(alloc, stmt_id);
+                body[write] = stmt_id;
+                write += 1;
             },
             .return_stmt => {
                 if (arena.get(stmt_id).return_stmt.argument) |arg_id| {
                     const folded = try foldExpr(arena, alloc, arg_id);
                     arena.getMut(stmt_id).return_stmt.argument = folded;
                 }
-                try out.append(alloc, stmt_id);
+                body[write] = stmt_id;
+                write += 1;
                 terminated = true;
             },
             .throw_stmt => {
                 const arg_id = arena.get(stmt_id).throw_stmt.argument;
                 const folded = try foldExpr(arena, alloc, arg_id);
                 arena.getMut(stmt_id).throw_stmt.argument = folded;
-                try out.append(alloc, stmt_id);
+                body[write] = stmt_id;
+                write += 1;
                 terminated = true;
             },
             .break_continue => {
-                try out.append(alloc, stmt_id);
+                body[write] = stmt_id;
+                write += 1;
                 terminated = true;
             },
             .if_stmt => {
@@ -75,41 +81,50 @@ fn optimizeStmtList(arena: *ast.Arena, alloc: std.mem.Allocator, old_body: []con
                     if (dropped == null or !bindings.declaresVar(arena, dropped.?)) {
                         if (taken) |id| {
                             try optimizeNestedStmt(arena, alloc, id);
-                            try out.append(alloc, id);
+                            body[write] = id;
+                            write += 1;
                         }
                         continue;
                     }
                 }
                 try optimizeNestedStmt(arena, alloc, cons_id);
                 if (alt_opt) |alt_id| try optimizeNestedStmt(arena, alloc, alt_id);
-                try out.append(alloc, stmt_id);
+                body[write] = stmt_id;
+                write += 1;
             },
             .fn_decl => {
                 const body_id = arena.get(stmt_id).fn_decl.body;
                 const opt = try optimizeStmtList(arena, alloc, arena.get(body_id).block.body, .inner);
                 arena.getMut(body_id).block.body = opt;
-                try out.append(alloc, stmt_id);
+                body[write] = stmt_id;
+                write += 1;
             },
             .export_decl => {
                 const kind = arena.get(stmt_id).export_decl.kind;
                 switch (kind) {
                     .decl => |d| {
-                        const res = try optimizeStmtList(arena, alloc, &.{d}, .program);
+                        var single = [1]NodeId{d};
+                        const res = try optimizeStmtList(arena, alloc, &single, .program);
                         if (res.len > 0) arena.getMut(stmt_id).export_decl.kind = .{ .decl = res[0] };
                     },
                     .default_decl => |d| {
-                        const res = try optimizeStmtList(arena, alloc, &.{d}, .program);
+                        var single = [1]NodeId{d};
+                        const res = try optimizeStmtList(arena, alloc, &single, .program);
                         if (res.len > 0) arena.getMut(stmt_id).export_decl.kind = .{ .default_decl = res[0] };
                     },
                     else => {},
                 }
-                try out.append(alloc, stmt_id);
+                body[write] = stmt_id;
+                write += 1;
             },
-            else => try out.append(alloc, stmt_id),
+            else => {
+                body[write] = stmt_id;
+                write += 1;
+            },
         }
     }
 
-    return try out.toOwnedSlice(alloc);
+    return body[0..write];
 }
 
 fn optimizeNestedStmt(arena: *ast.Arena, alloc: std.mem.Allocator, stmt_id: NodeId) anyerror!void {

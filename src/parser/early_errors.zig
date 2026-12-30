@@ -35,18 +35,69 @@ pub const Error = struct {
     message: []const u8,
 };
 
+const ArenaFlags = struct {
+    has_fn: bool = false,
+    has_class: bool = false,
+    has_object: bool = false,
+    has_super: bool = false,
+    has_private: bool = false,
+    has_new_target: bool = false,
+    has_template: bool = false,
+    has_tagged_template: bool = false,
+    has_str_escape: bool = false,
+    has_break_continue_or_label: bool = false,
+    module_decl_count: u32 = 0,
+};
+
+fn scanArenaFlags(arena: *const ast.Arena) ArenaFlags {
+    var flags = ArenaFlags{};
+    for (arena.nodes.items) |n| {
+        switch (n) {
+            .fn_decl, .fn_expr, .arrow_fn => flags.has_fn = true,
+            .class_decl, .class_expr => flags.has_class = true,
+            .object_expr => flags.has_object = true,
+            .new_target => flags.has_new_target = true,
+            .template_lit => flags.has_template = true,
+            .tagged_template => flags.has_tagged_template = true,
+            .break_continue, .labeled_stmt => flags.has_break_continue_or_label = true,
+            .import_decl, .export_decl => flags.module_decl_count += 1,
+            .str_lit => |s| {
+                if (!flags.has_str_escape and std.mem.indexOfScalar(u8, s.raw, '\\') != null) {
+                    flags.has_str_escape = true;
+                }
+            },
+            .ident => |id| {
+                if (id.name.len > 0) {
+                    if (id.name[0] == '#') {
+                        flags.has_private = true;
+                    } else if (!flags.has_super and id.name.len == 5 and std.mem.eql(u8, id.name, "super")) {
+                        flags.has_super = true;
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+    return flags;
+}
+
 pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_id: NodeId) ?Error {
     const node = arena.get(program_id).*;
     if (node != .program) return null;
     const is_module = node.program.source_type == .module;
     const is_strict = is_module or stmtsHaveUseStrict(arena, node.program.body);
-    if (!is_module) {
-        for (node.program.body) |sid| {
-            switch (arena.get(sid).*) {
-                .import_decl => |im| return .{ .span = im.span, .message = "Cannot use import statement outside a module" },
-                .export_decl => |ex| return .{ .span = ex.span, .message = "Cannot use export statement outside a module" },
-                else => {},
-            }
+    var top_module_decls: u32 = 0;
+    for (node.program.body) |sid| {
+        switch (arena.get(sid).*) {
+            .import_decl => |im| {
+                if (!is_module) return .{ .span = im.span, .message = "Cannot use import statement outside a module" };
+                top_module_decls += 1;
+            },
+            .export_decl => |ex| {
+                if (!is_module) return .{ .span = ex.span, .message = "Cannot use export statement outside a module" };
+                top_module_decls += 1;
+            },
+            else => {},
         }
     }
 
@@ -57,17 +108,41 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
     scopes.append(alloc, &root) catch return null;
 
     if (checkStmtList(arena, alloc, node.program.body, &scopes, false)) |err| return err;
-    if (checkStrictNonSimpleParams(arena, alloc, is_strict)) |err| return err;
-    if (checkClasses(arena, alloc, node.program.source_type == .module)) |err| return err;
-    if (checkObjectAccessors(arena, alloc, is_strict)) |err| return err;
-    if (checkSuperUsage(arena, alloc, program_id)) |err| return err;
-    if (checkPrivateRefs(arena, alloc, program_id)) |err| return err;
-    if (checkNewTarget(arena, program_id, false)) |err| return err;
-    if (checkUntaggedTemplates(arena, alloc)) |err| return err;
-    if (checkStringEscapes(arena)) |err| return err;
-    if (checkNestedModuleDecls(arena, program_id, true)) |err| return err;
-    if (checkBreakContinue(arena, alloc, program_id)) |err| return err;
-    if (checkDuplicateExports(arena, alloc, node.program.body)) |err| return err;
+
+    const flags = scanArenaFlags(arena);
+    if (flags.has_fn) {
+        if (checkStrictNonSimpleParams(arena, alloc, is_strict)) |err| return err;
+    }
+    if (flags.has_class) {
+        if (checkClasses(arena, alloc, is_module, is_strict)) |err| return err;
+    }
+    if (flags.has_object) {
+        if (checkObjectAccessors(arena, alloc, is_strict)) |err| return err;
+    }
+    if (flags.has_super) {
+        if (checkSuperUsage(arena, alloc, program_id)) |err| return err;
+    }
+    if (flags.has_private) {
+        if (checkPrivateRefs(arena, alloc, program_id)) |err| return err;
+    }
+    if (flags.has_new_target) {
+        if (checkNewTarget(arena, program_id, false)) |err| return err;
+    }
+    if (flags.has_template) {
+        if (checkUntaggedTemplates(arena, alloc, flags.has_tagged_template)) |err| return err;
+    }
+    if (flags.has_str_escape) {
+        if (checkStringEscapes(arena)) |err| return err;
+    }
+    if (flags.module_decl_count > top_module_decls) {
+        if (checkNestedModuleDecls(arena, program_id, true)) |err| return err;
+    }
+    if (flags.has_break_continue_or_label) {
+        if (checkBreakContinue(arena, alloc, program_id)) |err| return err;
+    }
+    if (top_module_decls > 0) {
+        if (checkDuplicateExports(arena, alloc, node.program.body)) |err| return err;
+    }
     if (!is_module) {
         for (node.program.body) |sid| {
             const sn = arena.get(sid).*;
@@ -75,7 +150,7 @@ pub fn checkProgram(arena: *const ast.Arena, alloc: std.mem.Allocator, program_i
                 return .{ .span = sn.var_decl.span, .message = "'await using' is not allowed at the top level of a script" };
             }
         }
-    } else {
+    } else if (top_module_decls > 0) {
         if (checkModuleLocalExports(arena, alloc, node.program.body)) |err| return err;
     }
     return null;
@@ -534,7 +609,7 @@ fn checkSuperNode(
     return null;
 }
 
-fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator, is_module: bool) ?Error {
+fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator, is_module: bool, root_strict: bool) ?Error {
     for (arena.nodes.items) |n| {
         const class_id_opt: ?NodeId = switch (n) {
             .class_decl => |c| c.id,
@@ -617,20 +692,22 @@ fn checkClasses(arena: *const ast.Arena, alloc: std.mem.Allocator, is_module: bo
                 if (m.value) |vid| {
                     if (checkFieldInitNoArgumentsOrSuperCall(arena, vid)) |err| return err;
                 }
-            } else if (m.value) |vid| {
-                if (arena.get(vid).* == .fn_expr) {
-                    const f = arena.get(vid).fn_expr;
-                    if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
-                    for (f.params) |pid| {
-                        if (checkStrictBindingPat(arena, pid)) |err| return err;
-                        if (checkContextBindingPat(arena, pid, f.is_async, f.is_generator)) |err| return err;
-                    }
-                    for (f.param_defaults) |md| {
-                        if (md) |d| {
-                            if (checkParamNoYieldAwait(arena, d, f.is_generator, f.is_async)) |err| return err;
+            } else if (!root_strict) {
+                if (m.value) |vid| {
+                    if (arena.get(vid).* == .fn_expr) {
+                        const f = arena.get(vid).fn_expr;
+                        if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
+                        for (f.params) |pid| {
+                            if (checkStrictBindingPat(arena, pid)) |err| return err;
+                            if (checkContextBindingPat(arena, pid, f.is_async, f.is_generator)) |err| return err;
                         }
+                        for (f.param_defaults) |md| {
+                            if (md) |d| {
+                                if (checkParamNoYieldAwait(arena, d, f.is_generator, f.is_async)) |err| return err;
+                            }
+                        }
+                        if (checkFunctionBody(arena, alloc, f.params, f.body, true, f.is_async, f.is_generator)) |err| return err;
                     }
-                    if (checkFunctionBody(arena, alloc, f.params, f.body, true, f.is_async, f.is_generator)) |err| return err;
                 }
             }
         }
@@ -708,18 +785,9 @@ fn checkObjectAccessors(arena: *const ast.Arena, alloc: std.mem.Allocator, root_
                         return .{ .span = f.span, .message = "Setter must have exactly one formal parameter" };
                     }
                 }
-                if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
-                const fn_strict = root_strict or bodyHasUseStrict(arena, f.body);
-                if (fn_strict) {
-                    for (f.params) |pid| {
-                        if (checkStrictBindingPat(arena, pid)) |err| return err;
-                    }
-                    for (f.param_defaults) |md| {
-                        if (md) |d| {
-                            if (checkParamNoYieldAwait(arena, d, f.is_generator, f.is_async)) |err| return err;
-                        }
-                    }
-                    if (checkFunctionBody(arena, alloc, f.params, f.body, true, f.is_async, f.is_generator)) |err| return err;
+                // Strict methods were already validated by checkStrictNonSimpleParams.
+                if (!root_strict and !bodyHasUseStrict(arena, f.body)) {
+                    if (checkDuplicateParams(arena, alloc, f.params)) |err| return err;
                 }
             },
             else => {},
@@ -1182,15 +1250,15 @@ fn checkStrictBindingName(raw: []const u8, span: Span) ?Error {
 }
 
 fn isStrictFutureReserved(name: []const u8) bool {
-    return std.mem.eql(u8, name, "implements") or
-        std.mem.eql(u8, name, "interface") or
-        std.mem.eql(u8, name, "let") or
-        std.mem.eql(u8, name, "package") or
-        std.mem.eql(u8, name, "private") or
-        std.mem.eql(u8, name, "protected") or
-        std.mem.eql(u8, name, "public") or
-        std.mem.eql(u8, name, "static") or
-        std.mem.eql(u8, name, "yield");
+    return switch (name.len) {
+        3 => std.mem.eql(u8, name, "let"),
+        5 => std.mem.eql(u8, name, "yield"),
+        6 => std.mem.eql(u8, name, "public") or std.mem.eql(u8, name, "static"),
+        7 => std.mem.eql(u8, name, "package") or std.mem.eql(u8, name, "private"),
+        9 => std.mem.eql(u8, name, "interface") or std.mem.eql(u8, name, "protected"),
+        10 => std.mem.eql(u8, name, "implements"),
+        else => false,
+    };
 }
 
 fn checkStrictBindingPat(arena: *const ast.Arena, pat_id: NodeId) ?Error {
@@ -1225,6 +1293,27 @@ fn checkStrictBindingPat(arena: *const ast.Arena, pat_id: NodeId) ?Error {
 
 fn checkDuplicateParams(arena: *const ast.Arena, alloc: std.mem.Allocator, params: []const NodeId) ?Error {
     if (params.len == 0) return null;
+    if (params.len <= 6) {
+        var names: [6][]const u8 = undefined;
+        var count: usize = 0;
+        var all_simple = true;
+        for (params) |pid| {
+            const node = arena.get(pid).*;
+            if (node != .ident) {
+                all_simple = false;
+                break;
+            }
+            const name = node.ident.name;
+            for (names[0..count]) |prev| {
+                if (std.mem.eql(u8, prev, name)) {
+                    return .{ .span = node.ident.span, .message = "Duplicate parameter name not allowed in this context" };
+                }
+            }
+            names[count] = name;
+            count += 1;
+        }
+        if (all_simple) return null;
+    }
     var seen = std.StringHashMapUnmanaged(void).empty;
     defer seen.deinit(alloc);
     for (params) |pid| {
@@ -1571,10 +1660,9 @@ fn checkSingleStmtDecl(arena: *const ast.Arena, sid: NodeId, is_strict: bool, al
 }
 
 fn hasInvalidStringEscape(raw: []const u8) bool {
-    var i: usize = 0;
-    while (i < raw.len) : (i += 1) {
-        if (raw[i] != '\\') continue;
-        i += 1;
+    var pos: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, raw, pos, '\\')) |bs| {
+        var i = bs + 1;
         if (i >= raw.len) return true;
         const c = raw[i];
         switch (c) {
@@ -1604,6 +1692,7 @@ fn hasInvalidStringEscape(raw: []const u8) bool {
             },
             else => {},
         }
+        pos = i + 1;
     }
     return false;
 }
@@ -1922,10 +2011,9 @@ fn checkStringEscapes(arena: *const ast.Arena) ?Error {
 }
 
 fn hasInvalidTemplateEscape(raw: []const u8) bool {
-    var i: usize = 0;
-    while (i < raw.len) : (i += 1) {
-        if (raw[i] != '\\') continue;
-        i += 1;
+    var pos: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, raw, pos, '\\')) |bs| {
+        var i = bs + 1;
         if (i >= raw.len) return true;
         const c = raw[i];
         switch (c) {
@@ -1959,21 +2047,24 @@ fn hasInvalidTemplateEscape(raw: []const u8) bool {
             '1'...'9' => return true,
             else => {},
         }
+        pos = i + 1;
     }
     return false;
 }
 
-fn checkUntaggedTemplates(arena: *const ast.Arena, alloc: std.mem.Allocator) ?Error {
+fn checkUntaggedTemplates(arena: *const ast.Arena, alloc: std.mem.Allocator, has_tagged: bool) ?Error {
     var tagged_quasis = std.AutoHashMapUnmanaged(u32, void).empty;
     defer tagged_quasis.deinit(alloc);
-    for (arena.nodes.items) |n| {
-        if (n == .tagged_template) {
-            tagged_quasis.put(alloc, n.tagged_template.quasi, {}) catch return null;
+    if (has_tagged) {
+        for (arena.nodes.items) |n| {
+            if (n == .tagged_template) {
+                tagged_quasis.put(alloc, n.tagged_template.quasi, {}) catch return null;
+            }
         }
     }
     for (arena.nodes.items, 0..) |n, idx| {
         if (n != .template_lit) continue;
-        if (tagged_quasis.contains(@intCast(idx))) continue;
+        if (has_tagged and tagged_quasis.contains(@intCast(idx))) continue;
         for (n.template_lit.quasis) |q| {
             const inner = if (q.raw.len > 0 and (q.raw[0] == '`' or q.raw[0] == '}')) q.raw[1..] else q.raw;
             const trimmed = if (inner.len > 0 and inner[inner.len - 1] == '`') inner[0 .. inner.len - 1] else if (inner.len >= 2 and inner[inner.len - 2] == '$' and inner[inner.len - 1] == '{') inner[0 .. inner.len - 2] else inner;

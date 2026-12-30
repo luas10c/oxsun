@@ -20,9 +20,6 @@ pub const Lexer = struct {
 
     src: []const u8,
     pos: u32,
-    line: u32,
-    line_start: u32,
-    mode: LexerMode,
     peeked: ?Token,
     last_kind: ?TokenKind,
     template_stack: [64]u8 = @splat(0),
@@ -42,9 +39,6 @@ pub const Lexer = struct {
         return .{
             .src = src,
             .pos = start_pos,
-            .line = 1,
-            .line_start = 0,
-            .mode = .normal,
             .peeked = null,
             .last_kind = null,
         };
@@ -79,14 +73,7 @@ pub const Lexer = struct {
         return &.{};
     }
 
-    fn col(self: *const Lexer) u32 {
-        if (self.pos < self.line_start) return 1;
-        return self.pos - self.line_start + 1;
-    }
-
-    fn spanFrom(self: *const Lexer, start: u32, start_line: u32, start_col: u32) Span {
-        _ = start_line;
-        _ = start_col;
+    inline fn spanFrom(self: *const Lexer, start: u32) Span {
         return .{ .start = start, .end = self.pos };
     }
 
@@ -115,18 +102,27 @@ pub const Lexer = struct {
     };
 
     fn skipWhitespace(self: *Lexer) void {
+        if (self.pos < self.src.len) {
+            const c0 = self.src[self.pos];
+            if (c0 > ' ' and c0 < 0x80) return;
+        }
         const Vec = @Vector(16, u8);
+        const sp: Vec = @splat(' ');
+        const nl: Vec = @splat('\n');
+        const tab: Vec = @splat('\t');
+        const cr: Vec = @splat('\r');
         while (self.pos < self.src.len) {
             if (self.pos + 16 <= self.src.len) {
                 const chunk: Vec = self.src[self.pos..][0..16].*;
-                const sp: Vec = @splat(' ');
-                const tab: Vec = @splat('\t');
-                const cr: Vec = @splat('\r');
-                const is_ws = (chunk == sp) | (chunk == tab) | (chunk == cr);
-                if (@reduce(.And, is_ws)) {
+                const is_ws = (chunk == sp) | (chunk == nl) | (chunk == tab) | (chunk == cr);
+                const mask: u16 = @bitCast(is_ws);
+                if (mask == 0xFFFF) {
                     self.pos += 16;
                     continue;
                 }
+                self.pos += @ctz(~mask);
+                const c = self.src[self.pos];
+                if (c < 0x80 and c != 0x0B and c != 0x0C) return;
             }
             const c = self.src[self.pos];
             if (c >= 0x80) {
@@ -134,12 +130,7 @@ pub const Lexer = struct {
                 break;
             }
             switch (c) {
-                ' ', '\t', '\r', 0x0B, 0x0C => self.pos += 1,
-                '\n' => {
-                    self.pos += 1;
-                    self.line += 1;
-                    self.line_start = self.pos;
-                },
+                ' ', '\t', '\r', '\n', 0x0B, 0x0C => self.pos += 1,
                 else => break,
             }
         }
@@ -187,8 +178,6 @@ pub const Lexer = struct {
 
             if (b0 == 0xE2 and b1 == 0x80 and (b2 == 0xA8 or b2 == 0xA9)) {
                 self.pos += 3;
-                self.line += 1;
-                self.line_start = self.pos;
                 return true;
             }
         }
@@ -208,26 +197,15 @@ pub const Lexer = struct {
         self.pos += 2;
         const rest = self.src[self.pos..];
         const end_rel = std.mem.indexOf(u8, rest, "*/") orelse {
-            self.line += @intCast(std.mem.count(u8, rest, "\n"));
-            if (std.mem.lastIndexOfScalar(u8, rest, '\n')) |last| {
-                self.line_start = self.pos + @as(u32, @intCast(last)) + 1;
-            }
             self.pos = @intCast(self.src.len);
             return false;
         };
-        const segment = rest[0..end_rel];
-        self.line += @intCast(std.mem.count(u8, segment, "\n"));
-        if (std.mem.lastIndexOfScalar(u8, segment, '\n')) |last| {
-            self.line_start = self.pos + @as(u32, @intCast(last)) + 1;
-        }
         self.pos += @as(u32, @intCast(end_rel)) + 2;
         return true;
     }
 
     fn readString(self: *Lexer, quote: u8) Token {
         const start = self.pos;
-        const sl = self.line;
-        const sc = self.col();
         self.advance();
         var closed = false;
         const Vec = @Vector(16, u8);
@@ -235,72 +213,52 @@ pub const Lexer = struct {
         const v_bs: Vec = @splat('\\');
         const v_nl: Vec = @splat('\n');
         const v_cr: Vec = @splat('\r');
-        while (self.pos + 16 <= self.src.len) {
-            const chunk: Vec = self.src[self.pos..][0..16].*;
-            const hit = (chunk == v_quote) | (chunk == v_bs) | (chunk == v_nl) | (chunk == v_cr);
-            if (@reduce(.Or, hit)) break;
-            self.pos += 16;
-        }
         while (self.pos < self.src.len) {
-            const rest = self.src[self.pos..];
-            const quote_idx = std.mem.indexOfScalarPos(u8, rest, 0, quote) orelse break;
-            const within = rest[0..quote_idx];
-            const next_backslash = std.mem.indexOfScalarPos(u8, within, 0, '\\');
-            const next_newline = std.mem.indexOfScalarPos(u8, within, 0, '\n');
-            const next_cr = std.mem.indexOfScalarPos(u8, within, 0, '\r');
-            var first: ?usize = null;
-            for ([_]?usize{ next_backslash, next_newline, next_cr }) |candidate| {
-                if (candidate) |idx| {
-                    if (first == null or idx < first.?) first = idx;
-                }
-            }
-            if (first) |offset| {
-                self.pos += @intCast(offset);
-                const c = self.src[self.pos];
-                if (c == '\\') {
-                    if (self.pos + 1 < self.src.len) {
-                        const nxt = self.src[self.pos + 1];
-                        if (nxt == '\r' and self.pos + 2 < self.src.len and self.src[self.pos + 2] == '\n') {
-                            self.pos += 3;
-                            self.line += 1;
-                            self.line_start = self.pos;
-                            continue;
-                        }
-                        if (nxt == '\n' or nxt == '\r') {
-                            self.pos += 2;
-                            self.line += 1;
-                            self.line_start = self.pos;
-                            continue;
-                        }
-                        if (nxt == 0xE2 and self.pos + 3 < self.src.len and self.src[self.pos + 2] == 0x80 and (self.src[self.pos + 3] == 0xA8 or self.src[self.pos + 3] == 0xA9)) {
-                            self.pos += 4;
-                            self.line += 1;
-                            self.line_start = self.pos;
-                            continue;
-                        }
-                    }
-                    self.pos += 2;
-                    if (self.pos > self.src.len) self.pos = @intCast(self.src.len);
+            if (self.pos + 16 <= self.src.len) {
+                const chunk: Vec = self.src[self.pos..][0..16].*;
+                const hit = (chunk == v_quote) | (chunk == v_bs) | (chunk == v_nl) | (chunk == v_cr);
+                const mask: u16 = @bitCast(hit);
+                if (mask == 0) {
+                    self.pos += 16;
                     continue;
                 }
-                break; // newline before closing quote: unterminated
+                self.pos += @ctz(mask);
             }
-            self.pos += @intCast(quote_idx);
-            self.advance();
-            closed = true;
-            break;
+            const c = self.src[self.pos];
+            if (c == quote) {
+                self.pos += 1;
+                closed = true;
+                break;
+            }
+            if (c == '\\') {
+                if (self.pos + 1 < self.src.len) {
+                    const nxt = self.src[self.pos + 1];
+                    if (nxt == '\r' and self.pos + 2 < self.src.len and self.src[self.pos + 2] == '\n') {
+                        self.pos += 3;
+                        continue;
+                    }
+                    if (nxt == 0xE2 and self.pos + 3 < self.src.len and self.src[self.pos + 2] == 0x80 and (self.src[self.pos + 3] == 0xA8 or self.src[self.pos + 3] == 0xA9)) {
+                        self.pos += 4;
+                        continue;
+                    }
+                }
+                self.pos = @min(self.pos + 2, @as(u32, @intCast(self.src.len)));
+                continue;
+            }
+            if (c == '\n' or c == '\r') break;
+            self.pos += 1;
         }
         if (!closed) {
             self.pos = start + 1;
             return .{
                 .kind = .invalid,
-                .span = self.spanFrom(start, sl, sc),
+                .span = self.spanFrom(start),
                 .raw = self.src[start..self.pos],
             };
         }
         return .{
             .kind = .string,
-            .span = self.spanFrom(start, sl, sc),
+            .span = self.spanFrom(start),
             .raw = self.src[start..self.pos],
         };
     }
@@ -308,58 +266,41 @@ pub const Lexer = struct {
     const TemplateEnd = enum { closed, expr, eof };
 
     fn scanTemplateSegment(self: *Lexer) TemplateEnd {
+        const Vec = @Vector(16, u8);
+        const v_bt: Vec = @splat('`');
+        const v_bs: Vec = @splat('\\');
+        const v_dl: Vec = @splat('$');
         while (self.pos < self.src.len) {
-            const rest = self.src[self.pos..];
-            const bt_idx = std.mem.indexOfScalarPos(u8, rest, 0, '`') orelse rest.len;
-            const within = rest[0..bt_idx];
-
-            var first: ?usize = null;
-            for ([_]?usize{
-                std.mem.indexOfScalarPos(u8, within, 0, '\\'),
-                std.mem.indexOfScalarPos(u8, within, 0, '$'),
-                std.mem.indexOfScalarPos(u8, within, 0, '\n'),
-            }) |candidate| {
-                if (candidate) |idx| {
-                    if (first == null or idx < first.?) first = idx;
+            if (self.pos + 16 <= self.src.len) {
+                const chunk: Vec = self.src[self.pos..][0..16].*;
+                const hit = (chunk == v_bt) | (chunk == v_bs) | (chunk == v_dl);
+                const mask: u16 = @bitCast(hit);
+                if (mask == 0) {
+                    self.pos += 16;
+                    continue;
                 }
+                self.pos += @ctz(mask);
             }
-
-            const off = first orelse {
-                if (bt_idx >= rest.len) {
-                    self.pos = @intCast(self.src.len);
-                    return .eof;
-                }
-                self.pos += @as(u32, @intCast(bt_idx)) + 1;
+            const c = self.src[self.pos];
+            if (c == '`') {
+                self.pos += 1;
                 return .closed;
-            };
-
-            const c = within[off];
+            }
             if (c == '\\') {
-                self.pos += @as(u32, @intCast(off)) + 2;
-                if (self.pos > self.src.len) self.pos = @intCast(self.src.len);
+                self.pos = @min(self.pos + 2, @as(u32, @intCast(self.src.len)));
                 continue;
             }
-            if (c == '\n') {
-                self.pos += @as(u32, @intCast(off)) + 1;
-                self.line += 1;
-                self.line_start = self.pos;
-                continue;
-            }
-            if (self.pos + @as(u32, @intCast(off)) + 1 < self.src.len and
-                self.src[self.pos + @as(u32, @intCast(off)) + 1] == '{')
-            {
-                self.pos += @as(u32, @intCast(off)) + 2;
+            if (c == '$' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == '{') {
+                self.pos += 2;
                 return .expr;
             }
-            self.pos += @as(u32, @intCast(off)) + 1;
+            self.pos += 1;
         }
         return .eof;
     }
 
     fn readTemplate(self: *Lexer) Token {
         const start = self.pos;
-        const sl = self.line;
-        const sc = self.col();
         self.advance();
         var has_expr = false;
         var closed = false;
@@ -372,7 +313,7 @@ pub const Lexer = struct {
             self.pos = start + 1;
             return .{
                 .kind = .invalid,
-                .span = self.spanFrom(start, sl, sc),
+                .span = self.spanFrom(start),
                 .raw = self.src[start..self.pos],
             };
         }
@@ -385,7 +326,7 @@ pub const Lexer = struct {
         }
         return .{
             .kind = kind,
-            .span = self.spanFrom(start, sl, sc),
+            .span = self.spanFrom(start),
             .raw = self.src[start..self.pos],
         };
     }
@@ -407,8 +348,6 @@ pub const Lexer = struct {
 
     fn readTemplateMiddleOrTail(self: *Lexer) Token {
         const start = self.pos;
-        const sl = self.line;
-        const sc = self.col();
         const kind: TokenKind = switch (self.scanTemplateSegment()) {
             .expr => .template_middle,
             .closed => .template_tail,
@@ -422,7 +361,7 @@ pub const Lexer = struct {
         }
         return .{
             .kind = kind,
-            .span = self.spanFrom(start, sl, sc),
+            .span = self.spanFrom(start),
             .raw = self.src[start..self.pos],
         };
     }
@@ -442,8 +381,6 @@ pub const Lexer = struct {
 
     fn readNumber(self: *Lexer) Token {
         const start = self.pos;
-        const sl = self.line;
-        const sc = self.col();
         var invalid = false;
         var has_dot_or_exp = false;
         var is_radix = false;
@@ -504,13 +441,13 @@ pub const Lexer = struct {
         if (invalid) {
             return .{
                 .kind = .invalid,
-                .span = self.spanFrom(start, sl, sc),
+                .span = self.spanFrom(start),
                 .raw = self.src[start..self.pos],
             };
         }
         return .{
             .kind = .number,
-            .span = self.spanFrom(start, sl, sc),
+            .span = self.spanFrom(start),
             .raw = self.src[start..self.pos],
         };
     }
@@ -536,9 +473,7 @@ pub const Lexer = struct {
 
     fn readPrivateName(self: *Lexer) Token {
         const start = self.pos;
-        const sl = self.line;
-        const sc = self.col();
-        self.advance(); // eat '#'
+        self.advance();
         while (self.pos < self.src.len) {
             const ch = self.src[self.pos];
             if (std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '$') {
@@ -550,13 +485,11 @@ pub const Lexer = struct {
                 continue;
             } else break;
         }
-        return .{ .kind = .private_name, .span = self.spanFrom(start, sl, sc), .raw = self.src[start..self.pos] };
+        return .{ .kind = .private_name, .span = self.spanFrom(start), .raw = self.src[start..self.pos] };
     }
 
     fn readIdent(self: *Lexer) Token {
         const start = self.pos;
-        const sl = self.line;
-        const sc = self.col();
         const Vec = @Vector(16, u8);
         while (self.pos + 16 <= self.src.len) {
             const chunk: Vec = self.src[self.pos..][0..16].*;
@@ -564,9 +497,20 @@ pub const Lexer = struct {
             const is_upper = (chunk >= @as(Vec, @splat('A'))) & (chunk <= @as(Vec, @splat('Z')));
             const is_digit = (chunk >= @as(Vec, @splat('0'))) & (chunk <= @as(Vec, @splat('9')));
             const is_extra = (chunk == @as(Vec, @splat('_'))) | (chunk == @as(Vec, @splat('$')));
-            if (@reduce(.And, is_lower | is_upper | is_digit | is_extra)) {
+            const mask: u16 = @bitCast(is_lower | is_upper | is_digit | is_extra);
+            if (mask == 0xFFFF) {
                 self.pos += 16;
                 continue;
+            }
+            self.pos += @ctz(~mask);
+            const c = self.src[self.pos];
+            if (c < 0x80 and c != '\\' and self.pos > start) {
+                const raw = self.src[start..self.pos];
+                return .{
+                    .kind = tok.lookupKeyword(raw) orelse .ident,
+                    .span = self.spanFrom(start),
+                    .raw = raw,
+                };
             }
             break;
         }
@@ -585,7 +529,7 @@ pub const Lexer = struct {
             self.advance();
             return .{
                 .kind = .invalid,
-                .span = self.spanFrom(start, sl, sc),
+                .span = self.spanFrom(start),
                 .raw = self.src[start..self.pos],
             };
         }
@@ -593,7 +537,7 @@ pub const Lexer = struct {
         const kind = tok.lookupKeyword(raw) orelse .ident;
         return .{
             .kind = kind,
-            .span = self.spanFrom(start, sl, sc),
+            .span = self.spanFrom(start),
             .raw = raw,
         };
     }
@@ -1018,8 +962,6 @@ pub const Lexer = struct {
 
     fn readRegex(self: *Lexer) Token {
         const start = self.pos;
-        const sl = self.line;
-        const sc = self.col();
         self.advance();
 
         var in_class = false;
@@ -1063,7 +1005,7 @@ pub const Lexer = struct {
                 if (!isValidRegexFlags(flags) or !isValidRegexPattern(self.src[start + 1 .. pat_end], has_u_or_v, has_v)) {
                     return .{
                         .kind = .invalid,
-                        .span = self.spanFrom(start, sl, sc),
+                        .span = self.spanFrom(start),
                         .raw = self.src[start..self.pos],
                     };
                 }
@@ -1076,47 +1018,21 @@ pub const Lexer = struct {
             self.pos = start + 1;
             return .{
                 .kind = .invalid,
-                .span = self.spanFrom(start, sl, sc),
+                .span = self.spanFrom(start),
                 .raw = self.src[start..self.pos],
             };
         }
 
         return .{
             .kind = .regex,
-            .span = self.spanFrom(start, sl, sc),
+            .span = self.spanFrom(start),
             .raw = self.src[start..self.pos],
         };
     }
 
     fn nextInner(self: *Lexer) Token {
-        if (self.mode == .jsx) {
-            if (self.pos >= self.src.len) {
-                return .{ .kind = .eof, .span = .{ .start = self.pos, .end = self.pos }, .raw = "" };
-            }
-            const c = self.src[self.pos];
-            if (c != '<' and c != '{') {
-                const start = self.pos;
-                const sl = self.line;
-                const sc = self.col();
-                while (self.pos < self.src.len) {
-                    const cc = self.src[self.pos];
-                    if (cc == '<' or cc == '{') break;
-                    if (cc == '\n') {
-                        self.pos += 1;
-                        self.line += 1;
-                        self.line_start = self.pos;
-                        continue;
-                    }
-                    self.pos += 1;
-                }
-                if (self.pos > start) {
-                    return .{ .kind = .jsx_text, .span = self.spanFrom(start, sl, sc), .raw = self.src[start..self.pos] };
-                }
-            }
-        }
-
         while (true) {
-            if (self.mode != .jsx) self.skipWhitespace();
+            self.skipWhitespace();
 
             if (self.pos >= self.src.len) {
                 return .{
@@ -1132,12 +1048,10 @@ pub const Lexer = struct {
             }
             if (self.cur() == '/' and self.peek1() == '*') {
                 const start = self.pos;
-                const sl = self.line;
-                const sc = self.col();
                 const closed = self.skipBlockComment();
                 if (!closed) {
                     self.pos = start + 2;
-                    return .{ .kind = .invalid, .span = self.spanFrom(start, sl, sc), .raw = self.src[start..self.pos] };
+                    return .{ .kind = .invalid, .span = self.spanFrom(start), .raw = self.src[start..self.pos] };
                 }
                 continue;
             }
@@ -1146,14 +1060,7 @@ pub const Lexer = struct {
         }
 
         const start = self.pos;
-        const sl = self.line;
-        const sc = self.col();
         const c = self.src[self.pos];
-
-        if (self.mode == .jsx and c == '/') {
-            self.advance();
-            return .{ .kind = .slash, .span = self.spanFrom(start, sl, sc), .raw = self.src[start..self.pos] };
-        }
 
         if (c == '"' or c == '\'') return self.readString(c);
         if (c == '`') return self.readTemplate();
@@ -1373,6 +1280,6 @@ pub const Lexer = struct {
             else => .invalid,
         };
 
-        return .{ .kind = kind, .span = self.spanFrom(start, sl, sc), .raw = self.src[start..self.pos] };
+        return .{ .kind = kind, .span = self.spanFrom(start), .raw = self.src[start..self.pos] };
     }
 };

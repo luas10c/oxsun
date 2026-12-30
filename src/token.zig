@@ -289,7 +289,7 @@ const kw_map = std.StaticStringMap(TokenKind).initComptime(.{
 });
 
 pub fn lookupKeyword(s: []const u8) ?TokenKind {
-    if (s.len > 10) return null;
+    if (s.len < 2 or s.len > 10 or s[0] < 'a' or s[0] > 'z') return null;
     return kw_map.get(s);
 }
 
@@ -386,7 +386,7 @@ pub fn decodeStringValue(alloc: std.mem.Allocator, raw: []const u8) std.mem.Allo
     const body_end = raw.len - 1;
     const body = raw[1..body_end];
 
-    if (std.mem.indexOfScalar(u8, body, '\\') == null) return alloc.dupe(u8, body);
+    if (std.mem.indexOfScalar(u8, body, '\\') == null) return body;
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(alloc);

@@ -506,7 +506,18 @@ pub fn jsxParseChildrenNodes(self: *Parser, i: *usize) anyerror![]@import("ast")
 }
 
 pub fn textValue(alloc: std.mem.Allocator, raw: []const u8) !?[]const u8 {
-    if (raw.len > 0 and std.mem.indexOfAny(u8, raw, "&\r\n") == null) return raw;
+    if (raw.len == 0) return null;
+    if (std.mem.indexOfAny(u8, raw, "&\r\n") == null) return raw;
+    // Fast-path whitespace-only indentation between JSX tags (contains \r or \n).
+    const all_ws = blk: {
+        for (raw) |c| switch (c) {
+            ' ', '\t', '\r', '\n' => {},
+            else => break :blk false,
+        };
+        break :blk true;
+    };
+    if (all_ws) return null;
+    const has_amp = std.mem.indexOfScalar(u8, raw, '&') != null;
     var out: std.ArrayListUnmanaged(u8) = .empty;
     var lines = std.mem.splitAny(u8, raw, "\r\n");
     var is_first = true;
@@ -517,7 +528,7 @@ pub fn textValue(alloc: std.mem.Allocator, raw: []const u8) !?[]const u8 {
         is_first = false;
         if (line.len == 0) continue;
         if (out.items.len > 0) try out.append(alloc, ' ');
-        try out.appendSlice(alloc, try decodeEntities(alloc, line));
+        try out.appendSlice(alloc, if (has_amp) try decodeEntities(alloc, line) else line);
     }
     return if (out.items.len == 0) null else out.items;
 }

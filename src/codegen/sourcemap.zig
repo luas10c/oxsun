@@ -40,10 +40,11 @@ pub const SourceMap = struct {
     }
 
     pub fn addName(self: *SourceMap, name: []const u8) !u32 {
-        if (self.name_map.get(name)) |idx| return idx;
+        const gop = try self.name_map.getOrPut(self.alloc, name);
+        if (gop.found_existing) return gop.value_ptr.*;
         const idx: u32 = @intCast(self.names.items.len);
         try self.names.append(self.alloc, name);
-        try self.name_map.put(self.alloc, name, idx);
+        gop.value_ptr.* = idx;
         return idx;
     }
 
@@ -61,94 +62,90 @@ pub const SourceMap = struct {
     }
 
     pub fn toJsonAlloc(self: *const SourceMap) ![]const u8 {
-        const sources_json = try encodeSourcesAlloc(self);
-        defer self.alloc.free(sources_json);
-
-        const mappings_json = try encodeMappingsAlloc(self);
-        defer self.alloc.free(mappings_json);
-
-        const names_json = try encodeStringListAlloc(self.alloc, self.names.items);
-        defer self.alloc.free(names_json);
-
         var has_content = false;
+        var content_size: usize = 0;
         for (self.sources_content.items) |c| {
-            if (c != null) {
+            if (c) |text| {
                 has_content = true;
-                break;
+                content_size += text.len + 16;
             }
         }
 
-        const content_json: ?[]const u8 = if (has_content) try encodeSourcesContentAlloc(self) else null;
-        defer if (content_json) |c| self.alloc.free(c);
-
-        if (self.source_root) |root| {
-            var root_esc = std.ArrayListUnmanaged(u8).empty;
-            defer root_esc.deinit(self.alloc);
-            try appendJsonEscaped(&root_esc, self.alloc, root);
-            if (content_json) |c| {
-                return std.fmt.allocPrint(
-                    self.alloc,
-                    "{{\"version\":3,\"sourceRoot\":\"{s}\",\"sources\":[{s}],\"sourcesContent\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
-                    .{ root_esc.items, sources_json, c, names_json, mappings_json },
-                );
-            }
-            return std.fmt.allocPrint(
-                self.alloc,
-                "{{\"version\":3,\"sourceRoot\":\"{s}\",\"sources\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
-                .{ root_esc.items, sources_json, names_json, mappings_json },
-            );
-        }
-        if (content_json) |c| {
-            return std.fmt.allocPrint(
-                self.alloc,
-                "{{\"version\":3,\"sources\":[{s}],\"sourcesContent\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
-                .{ sources_json, c, names_json, mappings_json },
-            );
-        }
-        return std.fmt.allocPrint(
+        var out = std.ArrayListUnmanaged(u8).empty;
+        errdefer out.deinit(self.alloc);
+        try out.ensureTotalCapacity(
             self.alloc,
-            "{{\"version\":3,\"sources\":[{s}],\"names\":[{s}],\"mappings\":\"{s}\"}}",
-            .{ sources_json, names_json, mappings_json },
+            128 + self.mappings.items.len * 7 + self.names.items.len * 10 + content_size,
         );
+
+        try out.appendSlice(self.alloc, "{\"version\":3,");
+        if (self.source_root) |root| {
+            try out.appendSlice(self.alloc, "\"sourceRoot\":\"");
+            try appendJsonEscaped(&out, self.alloc, root);
+            try out.appendSlice(self.alloc, "\",");
+        }
+        try out.appendSlice(self.alloc, "\"sources\":[");
+        try appendStringList(&out, self.alloc, self.sources.items);
+        try out.append(self.alloc, ']');
+
+        if (has_content) {
+            try out.appendSlice(self.alloc, ",\"sourcesContent\":[");
+            for (self.sources_content.items, 0..) |content, i| {
+                if (i > 0) try out.append(self.alloc, ',');
+                if (content) |c| {
+                    try out.append(self.alloc, '"');
+                    try appendJsonEscaped(&out, self.alloc, c);
+                    try out.append(self.alloc, '"');
+                } else {
+                    try out.appendSlice(self.alloc, "null");
+                }
+            }
+            try out.append(self.alloc, ']');
+        }
+
+        try out.appendSlice(self.alloc, ",\"names\":[");
+        try appendStringList(&out, self.alloc, self.names.items);
+        try out.appendSlice(self.alloc, "],\"mappings\":\"");
+        try appendMappings(&out, self);
+        try out.appendSlice(self.alloc, "\"}");
+
+        return out.toOwnedSlice(self.alloc);
     }
 };
 
-fn encodeSourcesAlloc(sm: *const SourceMap) ![]const u8 {
-    return encodeStringListAlloc(sm.alloc, sm.sources.items);
-}
-
-fn encodeStringListAlloc(alloc: std.mem.Allocator, items: []const []const u8) ![]const u8 {
-    var out = std.ArrayListUnmanaged(u8).empty;
+fn appendStringList(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, items: []const []const u8) !void {
     for (items, 0..) |item, i| {
         if (i > 0) try out.append(alloc, ',');
         try out.append(alloc, '"');
-        try appendJsonEscaped(&out, alloc, item);
+        try appendJsonEscaped(out, alloc, item);
         try out.append(alloc, '"');
     }
-    return out.toOwnedSlice(alloc);
 }
 
-fn encodeSourcesContentAlloc(sm: *const SourceMap) ![]const u8 {
-    var out = std.ArrayListUnmanaged(u8).empty;
-    for (sm.sources_content.items, 0..) |content, i| {
-        if (i > 0) try out.append(sm.alloc, ',');
-        if (content) |c| {
-            try out.append(sm.alloc, '"');
-            try appendJsonEscaped(&out, sm.alloc, c);
-            try out.append(sm.alloc, '"');
-        } else {
-            try out.appendSlice(sm.alloc, "null");
+fn isSortedMappings(items: []const SourceMap.Mapping) bool {
+    if (items.len <= 1) return true;
+    var prev = items[0];
+    for (items[1..]) |cur| {
+        if (cur.gen_line < prev.gen_line or (cur.gen_line == prev.gen_line and cur.gen_col < prev.gen_col)) {
+            return false;
         }
+        prev = cur;
     }
-    return out.toOwnedSlice(sm.alloc);
+    return true;
 }
 
-fn encodeMappingsAlloc(sm: *const SourceMap) ![]const u8 {
-    var out = std.ArrayListUnmanaged(u8).empty;
-    const mappings = try sm.alloc.dupe(SourceMap.Mapping, sm.mappings.items);
-    defer sm.alloc.free(mappings);
+fn appendMappings(out: *std.ArrayListUnmanaged(u8), sm: *const SourceMap) !void {
+    var owned_sorted: ?[]SourceMap.Mapping = null;
+    defer if (owned_sorted) |buf| sm.alloc.free(buf);
 
-    std.mem.sort(SourceMap.Mapping, mappings, {}, lessThanMapping);
+    const mappings: []const SourceMap.Mapping = if (isSortedMappings(sm.mappings.items))
+        sm.mappings.items
+    else blk: {
+        const copy = try sm.alloc.dupe(SourceMap.Mapping, sm.mappings.items);
+        std.mem.sort(SourceMap.Mapping, copy, {}, lessThanMapping);
+        owned_sorted = copy;
+        break :blk copy;
+    };
 
     var current_line: u32 = 0;
     var first_in_line = true;
@@ -159,21 +156,25 @@ fn encodeMappingsAlloc(sm: *const SourceMap) ![]const u8 {
     var prev_name_idx: i64 = 0;
 
     for (mappings) |mapping| {
-        while (current_line < mapping.gen_line) : (current_line += 1) {
-            try out.append(sm.alloc, ';');
+        if (current_line < mapping.gen_line) {
+            const delta = mapping.gen_line - current_line;
+            try out.appendNTimes(sm.alloc, ';', delta);
+            current_line = mapping.gen_line;
             first_in_line = true;
             prev_gen_col = 0;
         }
 
-        if (!first_in_line) try out.append(sm.alloc, ',');
+        // At most 1 comma + 5 VLQ fields (each <= 11 base64 chars for i64).
+        try out.ensureUnusedCapacity(sm.alloc, 64);
+        if (!first_in_line) out.appendAssumeCapacity(',');
         first_in_line = false;
 
-        try appendVlq(&out, sm.alloc, @as(i64, mapping.gen_col) - prev_gen_col);
-        try appendVlq(&out, sm.alloc, @as(i64, mapping.source_idx) - prev_src_idx);
-        try appendVlq(&out, sm.alloc, @as(i64, mapping.src_line) - prev_src_line);
-        try appendVlq(&out, sm.alloc, @as(i64, mapping.src_col) - prev_src_col);
+        appendVlqAssumeCapacity(out, @as(i64, mapping.gen_col) - prev_gen_col);
+        appendVlqAssumeCapacity(out, @as(i64, mapping.source_idx) - prev_src_idx);
+        appendVlqAssumeCapacity(out, @as(i64, mapping.src_line) - prev_src_line);
+        appendVlqAssumeCapacity(out, @as(i64, mapping.src_col) - prev_src_col);
         if (mapping.name_idx) |nidx| {
-            try appendVlq(&out, sm.alloc, @as(i64, nidx) - prev_name_idx);
+            appendVlqAssumeCapacity(out, @as(i64, nidx) - prev_name_idx);
             prev_name_idx = nidx;
         }
 
@@ -182,8 +183,6 @@ fn encodeMappingsAlloc(sm: *const SourceMap) ![]const u8 {
         prev_src_line = mapping.src_line;
         prev_src_col = mapping.src_col;
     }
-
-    return out.toOwnedSlice(sm.alloc);
 }
 
 fn lessThanMapping(_: void, lhs: SourceMap.Mapping, rhs: SourceMap.Mapping) bool {
@@ -192,7 +191,10 @@ fn lessThanMapping(_: void, lhs: SourceMap.Mapping, rhs: SourceMap.Mapping) bool
 }
 
 fn appendJsonEscaped(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, value: []const u8) !void {
-    for (value) |c| {
+    var start: usize = 0;
+    for (value, 0..) |c, i| {
+        if (c >= 0x20 and c != '\\' and c != '"') continue;
+        if (i > start) try out.appendSlice(alloc, value[start..i]);
         switch (c) {
             '\\' => try out.appendSlice(alloc, "\\\\"),
             '"' => try out.appendSlice(alloc, "\\\""),
@@ -201,22 +203,23 @@ fn appendJsonEscaped(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator,
             '\t' => try out.appendSlice(alloc, "\\t"),
             0x08 => try out.appendSlice(alloc, "\\b"),
             0x0C => try out.appendSlice(alloc, "\\f"),
-            0x00...0x07, 0x0B, 0x0E...0x1F => {
+            else => {
                 const hex = "0123456789abcdef";
                 try out.appendSlice(alloc, &.{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0xf] });
             },
-            else => try out.append(alloc, c),
         }
+        start = i + 1;
     }
+    if (start < value.len) try out.appendSlice(alloc, value[start..]);
 }
 
-fn appendVlq(out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, value: i64) !void {
+inline fn appendVlqAssumeCapacity(out: *std.ArrayListUnmanaged(u8), value: i64) void {
     var n = toVlqSigned(value);
     while (true) {
         var digit: u8 = @intCast(n & 31);
         n >>= 5;
         if (n != 0) digit |= 32;
-        try out.append(alloc, base64_chars[digit]);
+        out.appendAssumeCapacity(base64_chars[digit]);
         if (n == 0) break;
     }
 }
