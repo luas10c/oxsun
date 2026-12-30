@@ -1,6 +1,6 @@
 {
   "name": "@oxsun/jest",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Ultra-fast Jest transformer powered by @oxsun/transform (Zig)",
   "type": "module",
   "main": "./dist/index.js",
@@ -32,7 +32,7 @@
     "fast"
   ],
   "dependencies": {
-    "@oxsun/transform": "0.11.0"
+    "@oxsun/transform": "0.12.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
