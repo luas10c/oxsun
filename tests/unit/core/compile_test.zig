@@ -983,8 +983,16 @@ test "const and using require initializers in TypeScript outside ambient declara
 }
 
 test "deeply nested conditional arrow return type does not hit step budget" {
-    const src = "a ? (b) : c => " ** 25 ++ "d;";
-    var result = try compile("a.ts", src);
+    const pattern = "a ? (b) : c => ";
+    var buf: [pattern.len * 25 + 2]u8 = undefined;
+    var len: usize = 0;
+    for (0..25) |_| {
+        @memcpy(buf[len..][0..pattern.len], pattern);
+        len += pattern.len;
+    }
+    @memcpy(buf[len..][0..2], "d;");
+    len += 2;
+    var result = try compile("a.ts", buf[0..len]);
     defer result.deinit(testing.allocator);
     try testing.expectEqual(0, result.diagnostics.len);
 }
