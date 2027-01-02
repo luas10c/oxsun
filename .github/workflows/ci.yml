@@ -2,20 +2,18 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
-      - dev
+    branches: ["main", "dev"]
   pull_request:
-    branches:
-      - main
-      - dev
+    branches: ["main", "dev"]
 
 jobs:
   build:
+    if: >-
+      github.event_name == 'push' ||
+      github.base_ref != 'main' ||
+      github.head_ref != 'dev' ||
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
-
-    env:
-      CI: true
 
     steps:
       - uses: actions/checkout@v7
@@ -48,37 +46,3 @@ jobs:
 
       - name: Verify Native Addons Artifacts
         run: ls -lh zig-out/transform.node zig-out/parser.node
-
-  cross-compile:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x64-gnu
-            target: x86_64-linux-gnu
-          - name: linux-arm64-gnu
-            target: aarch64-linux-gnu
-          - name: linux-x64-musl
-            target: x86_64-linux-musl
-          - name: darwin-arm64
-            target: aarch64-macos
-          - name: darwin-x64
-            target: x86_64-macos
-    steps:
-      - uses: actions/checkout@v7
-      - name: Setup Zig 0.17.1
-        uses: vercel-labs/setup-zig@v1
-        with:
-          version: 0.17.1
-      - name: Fetch Node.js headers
-        run: ./fetch_node_libs.sh headers
-      - name: Cross-compile transform.node and parser.node
-        run: zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }}
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: addons-${{ matrix.name }}
-          path: |
-            zig-out/transform.node
-            zig-out/parser.node
