@@ -48,6 +48,7 @@ export interface TransformOptions {
   keepImportAttributes?: boolean
   minify?: boolean
   removeComments?: boolean
+  rootDir?: string
   define?: Record<string, string>
 }
 
