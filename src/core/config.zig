@@ -52,6 +52,7 @@ pub const ModuleConfig = struct {
 
 pub const Config = struct {
     base_url: ?[]const u8 = null,
+    root_dir: ?[]const u8 = null,
     parser: ParserConfig = .{},
     check: bool = false,
     module: ModuleConfig = .{},

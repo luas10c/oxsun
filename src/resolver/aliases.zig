@@ -10,6 +10,7 @@ pub const PathAlias = struct {
 pub const AliasConfig = struct {
     aliases: []const PathAlias = &.{},
     src_file: []const u8 = "",
+    base_dir: ?[]const u8 = null,
 };
 
 pub fn resolvePathAlias(
@@ -23,14 +24,12 @@ pub fn resolvePathAlias(
 
             const rest = specifier[alias.prefix.len..];
             const raw_result = try std.fmt.allocPrint(alloc, "{s}{s}", .{ alias.replacement, rest });
-            const normalized = try ensureRelativePrefix(raw_result, alloc);
-            return try makeRelativeToSrcFile(normalized, cfg.src_file, alloc);
+            return try resolveAliasTarget(raw_result, cfg, alloc);
         }
 
         if (!std.mem.eql(u8, specifier, alias.prefix)) continue;
 
-        const normalized = try ensureRelativePrefix(alias.replacement, alloc);
-        return try makeRelativeToSrcFile(normalized, cfg.src_file, alloc);
+        return try resolveAliasTarget(alias.replacement, cfg, alloc);
     }
 
     return null;
@@ -157,10 +156,44 @@ pub fn rewriteSourceAlias(
     lit.raw = try formatJsStringLiteral(alloc, resolved);
 }
 
+fn resolveAliasTarget(raw_result: []const u8, cfg: AliasConfig, alloc: std.mem.Allocator) ![]const u8 {
+    if (cfg.src_file.len == 0) {
+        return try ensureRelativePrefix(raw_result, alloc);
+    }
+
+    if (isAbsPath(raw_result)) {
+        if (isAbsPath(cfg.src_file)) {
+            const src_dir = dirnameAny(cfg.src_file) orelse return raw_result;
+            return try relPath(src_dir, raw_result, alloc);
+        }
+        return raw_result;
+    }
+
+    if (cfg.base_dir) |base_dir| {
+        if (base_dir.len > 0) {
+            const target = try joinPathAny(base_dir, raw_result, alloc);
+            const src_full = if (isAbsPath(cfg.src_file))
+                cfg.src_file
+            else
+                try joinPathAny(base_dir, cfg.src_file, alloc);
+            const src_dir = dirnameAny(src_full) orelse base_dir;
+            return try relPath(src_dir, target, alloc);
+        }
+    }
+
+    // No explicit base_dir: never resolve a relative target against '/'.
+    if (isAbsPath(cfg.src_file)) {
+        return try ensureRelativePrefix(raw_result, alloc);
+    }
+
+    const normalized = try ensureRelativePrefix(raw_result, alloc);
+    return try makeRelativeToSrcFile(normalized, cfg.src_file, alloc);
+}
+
 fn ensureRelativePrefix(path: []const u8, alloc: std.mem.Allocator) ![]const u8 {
     if (std.mem.startsWith(u8, path, "./") or
         std.mem.startsWith(u8, path, "../") or
-        std.mem.startsWith(u8, path, "/"))
+        isAbsPath(path))
     {
         return path;
     }
@@ -172,11 +205,58 @@ fn makeRelativeToSrcFile(path: []const u8, src_file: []const u8, alloc: std.mem.
     if (src_file.len == 0) return path;
     if (!std.mem.startsWith(u8, path, "./") and !std.mem.startsWith(u8, path, "../")) return path;
 
-    const src_dir = std.fs.path.dirname(src_file) orelse return path;
+    const src_dir = dirnameAny(src_file) orelse return path;
     if (src_dir.len == 0 or std.mem.eql(u8, src_dir, ".")) return path;
 
     const to_normalized = if (std.mem.startsWith(u8, path, "./")) path[2..] else path;
     return relPath(src_dir, to_normalized, alloc);
+}
+
+pub fn isAbsPath(path: []const u8) bool {
+    if (path.len == 0) return false;
+    if (isSep(path[0])) return true;
+    return path.len >= 3 and std.ascii.isAlphabetic(path[0]) and path[1] == ':' and isSep(path[2]);
+}
+
+fn isSep(ch: u8) bool {
+    return ch == '/' or ch == '\\';
+}
+
+fn isDrivePart(part: []const u8) bool {
+    return part.len == 2 and std.ascii.isAlphabetic(part[0]) and part[1] == ':';
+}
+
+fn partsEqual(index: usize, a: []const u8, b: []const u8) bool {
+    if (index == 0 and isDrivePart(a) and isDrivePart(b)) {
+        return std.ascii.eqlIgnoreCase(a, b);
+    }
+    return std.mem.eql(u8, a, b);
+}
+
+fn dirnameAny(path: []const u8) ?[]const u8 {
+    var end = path.len;
+    while (end > 0 and isSep(path[end - 1])) : (end -= 1) {}
+    if (end == 0) return if (path.len > 0) "/" else null;
+
+    var i = end;
+    while (i > 0) {
+        i -= 1;
+        if (isSep(path[i])) {
+            if (i == 0) return path[0..1];
+            if (i == 2 and isDrivePart(path[0..2])) return path[0..3];
+            return path[0..i];
+        }
+    }
+    return null;
+}
+
+fn joinPathAny(base: []const u8, rel: []const u8, alloc: std.mem.Allocator) ![]const u8 {
+    if (base.len == 0) return rel;
+    if (rel.len == 0) return base;
+    if (isSep(base[base.len - 1])) {
+        return try std.fmt.allocPrint(alloc, "{s}{s}", .{ base, rel });
+    }
+    return try std.fmt.allocPrint(alloc, "{s}/{s}", .{ base, rel });
 }
 
 fn relPath(from_dir: []const u8, to: []const u8, alloc: std.mem.Allocator) ![]const u8 {
@@ -185,9 +265,17 @@ fn relPath(from_dir: []const u8, to: []const u8, alloc: std.mem.Allocator) ![]co
     const from_parts = splitPath(from_dir, &from_buf);
     const to_parts = splitPath(to, &to_buf);
 
+    // Different Windows drives cannot be expressed as a relative path.
+    if (from_parts.len > 0 and to_parts.len > 0 and
+        isDrivePart(from_parts[0]) and isDrivePart(to_parts[0]) and
+        !std.ascii.eqlIgnoreCase(from_parts[0], to_parts[0]))
+    {
+        return try normalizeSeparators(to, alloc);
+    }
+
     var common: usize = 0;
     while (common < from_parts.len and common < to_parts.len and
-        std.mem.eql(u8, from_parts[common], to_parts[common]))
+        partsEqual(common, from_parts[common], to_parts[common]))
     {
         common += 1;
     }
@@ -210,11 +298,32 @@ fn relPath(from_dir: []const u8, to: []const u8, alloc: std.mem.Allocator) ![]co
     return result.toOwnedSlice(alloc);
 }
 
+fn normalizeSeparators(path: []const u8, alloc: std.mem.Allocator) ![]const u8 {
+    const out = try alloc.dupe(u8, path);
+    for (out) |*ch| {
+        if (ch.* == '\\') ch.* = '/';
+    }
+    return out;
+}
+
 fn splitPath(path: []const u8, buf: [][]const u8) [][]const u8 {
     var count: usize = 0;
-    var it = std.mem.splitScalar(u8, path, '/');
-    while (it.next()) |part| {
-        if (part.len == 0) continue;
+    var i: usize = 0;
+    while (i < path.len) {
+        while (i < path.len and isSep(path[i])) : (i += 1) {}
+        if (i >= path.len) break;
+        const start = i;
+        while (i < path.len and !isSep(path[i])) : (i += 1) {}
+        const part = path[start..i];
+        if (std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) {
+            if (count > 0 and !std.mem.eql(u8, buf[count - 1], "..") and
+                !(count == 1 and isDrivePart(buf[0])))
+            {
+                count -= 1;
+                continue;
+            }
+        }
         if (count >= buf.len) break;
         buf[count] = part;
         count += 1;

@@ -194,6 +194,10 @@ fn parseOptions(
     if (getBoolProp(env, val, "keepImportAttributes")) |kia| cfg.keep_import_attributes = kia;
     if (getBoolProp(env, val, "minify")) |m| cfg.minify = m;
     if (getBoolProp(env, val, "removeComments")) |rc| cfg.remove_comments = rc;
+    if (getStringProp(env, val, "rootDir", alloc)) |rd| {
+        defer rd.deinit(alloc);
+        if (dupeRecorded(alloc, rd.bytes, owned)) |d| cfg.root_dir = d;
+    }
     if (getProp(env, val, "define")) |def_obj| {
         parseDefines(env, def_obj, alloc, owned, owned_defines);
         cfg.defines = owned_defines.items;

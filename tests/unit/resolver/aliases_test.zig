@@ -77,6 +77,88 @@ test "relative-prefix result gets ./ prefix" {
     try testing.expectEqualStrings("./src/x", got.?);
 }
 
+test "relative target resolves against base_dir for tests, src root, and nested src" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const list = [_]aliases.PathAlias{.{ .prefix = "#/", .replacement = "./src/", .is_wildcard = true }};
+
+    const from_tests = try aliases.resolvePathAlias("#/generateSalt", .{
+        .aliases = &list,
+        .src_file = "/home/user/proj/tests/generateSalt.test.ts",
+        .base_dir = "/home/user/proj",
+    }, alloc);
+    try testing.expectEqualStrings("../src/generateSalt", from_tests.?);
+
+    const from_src = try aliases.resolvePathAlias("#/computeVerifier", .{
+        .aliases = &list,
+        .src_file = "/home/user/proj/src/verifyPassword.ts",
+        .base_dir = "/home/user/proj",
+    }, alloc);
+    try testing.expectEqualStrings("./computeVerifier", from_src.?);
+
+    const from_nested = try aliases.resolvePathAlias("#/computeVerifier", .{
+        .aliases = &list,
+        .src_file = "/home/user/proj/src/foo/bar.ts",
+        .base_dir = "/home/user/proj",
+    }, alloc);
+    try testing.expectEqualStrings("../computeVerifier", from_nested.?);
+}
+
+test "relative target is never resolved against filesystem root when base_dir is null" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const list = [_]aliases.PathAlias{.{ .prefix = "#/", .replacement = "./src/", .is_wildcard = true }};
+
+    const got = try aliases.resolvePathAlias("#/generateSalt", .{
+        .aliases = &list,
+        .src_file = "/home/user/proj/tests/generateSalt.test.ts",
+    }, alloc);
+    try testing.expectEqualStrings("./src/generateSalt", got.?);
+}
+
+test "absolute target is made relative to absolute source file" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const list = [_]aliases.PathAlias{.{ .prefix = "#/", .replacement = "/home/user/proj/src/", .is_wildcard = true }};
+
+    const got = try aliases.resolvePathAlias("#/generateSalt", .{
+        .aliases = &list,
+        .src_file = "/home/user/proj/tests/generateSalt.test.ts",
+    }, alloc);
+    try testing.expectEqualStrings("../src/generateSalt", got.?);
+}
+
+test "handles Windows path separators in relative computation" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const list = [_]aliases.PathAlias{.{ .prefix = "#/", .replacement = "./src/", .is_wildcard = true }};
+
+    const from_tests = try aliases.resolvePathAlias("#/generateSalt", .{
+        .aliases = &list,
+        .src_file = "C:\\Users\\dev\\proj\\tests\\generateSalt.test.ts",
+        .base_dir = "C:\\Users\\dev\\proj",
+    }, alloc);
+    try testing.expectEqualStrings("../src/generateSalt", from_tests.?);
+
+    const from_src = try aliases.resolvePathAlias("#/computeVerifier", .{
+        .aliases = &list,
+        .src_file = "c:\\Users\\dev\\proj\\src\\verifyPassword.ts",
+        .base_dir = "C:\\Users\\dev\\proj",
+    }, alloc);
+    try testing.expectEqualStrings("./computeVerifier", from_src.?);
+
+    const from_nested = try aliases.resolvePathAlias("#/computeVerifier", .{
+        .aliases = &list,
+        .src_file = "C:\\Users\\dev\\proj\\src\\foo\\bar.ts",
+        .base_dir = "C:\\Users\\dev\\proj",
+    }, alloc);
+    try testing.expectEqualStrings("../computeVerifier", from_nested.?);
+}
+
 // ---------------------------------------------------------------------------
 // resolveTsconfigPathAlias
 // ---------------------------------------------------------------------------

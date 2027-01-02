@@ -13,6 +13,7 @@ const declarations = @import("codegen").declarations;
 const fast_strip = @import("./fast_strip.zig");
 const jsx_pragma = @import("./jsx_pragma.zig");
 const checker = @import("./checker.zig");
+const aliases = @import("resolver").aliases;
 
 const Diagnostic = diagnostics.Diagnostic;
 const DiagnosticList = diagnostics.DiagnosticList;
@@ -326,6 +327,34 @@ fn shebangLine(source: []const u8) []const u8 {
     return source[0 .. std.mem.indexOfAny(u8, source, "\r\n") orelse source.len];
 }
 
+fn resolvePathsBaseDir(
+    cfg: Config,
+    io: std.Io,
+    alloc: std.mem.Allocator,
+) !?[]const u8 {
+    if (cfg.paths.len == 0) return null;
+
+    if (cfg.base_url) |bu| {
+        if (bu.len > 0) {
+            if (aliases.isAbsPath(bu)) return try alloc.dupe(u8, bu);
+            const anchor: ?[]const u8 = if (cfg.root_dir) |rd|
+                if (rd.len > 0) rd else null
+            else
+                std.process.currentPathAlloc(io, alloc) catch null;
+            if (anchor) |a| {
+                return try std.fs.path.join(alloc, &.{ a, bu });
+            }
+            return try alloc.dupe(u8, bu);
+        }
+    }
+
+    if (cfg.root_dir) |rd| {
+        if (rd.len > 0) return try alloc.dupe(u8, rd);
+    }
+
+    return std.process.currentPathAlloc(io, alloc) catch null;
+}
+
 pub fn compileWithArena(
     source_in: []const u8,
     filename: []const u8,
@@ -480,6 +509,11 @@ pub fn compileWithArena(
         try class_names.keepClassNames(&node_arena, a, filename, program_id);
     }
 
+    const paths_base_dir = if (p.saw_module_specifier and cfg.paths.len > 0)
+        try resolvePathsBaseDir(cfg, io, a)
+    else
+        null;
+
     try pipeline.run(&node_arena, a, io, .{
         .typescript = typescript,
         .jsx = cfg.parser.jsx,
@@ -504,6 +538,7 @@ pub fn compileWithArena(
         .aliases_cfg = .{
             .aliases = cfg.paths,
             .src_file = filename,
+            .base_dir = paths_base_dir,
         },
         .paths_cfg = .{
             .add_js_extension = cfg.module.resolve_full_paths,
