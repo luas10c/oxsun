@@ -44,5 +44,9 @@ export function computeCacheKey(
     hash.update('\0')
     hash.update(transformOptions.configString)
   }
+  if (transformOptions?.config?.rootDir) {
+    hash.update('\0')
+    hash.update(transformOptions.config.rootDir)
+  }
   return hash.digest('hex')
 }

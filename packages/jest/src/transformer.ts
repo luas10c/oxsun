@@ -39,8 +39,13 @@ export function createTransformer(options: TransformOptions = {}): OxsunJestTran
   return {
     canInstrument: false,
 
-    process(sourceText: string, sourcePath: string): TransformedSource {
-      const opts = hasExplicitSyntax ? baseOptions : optsByExt[classifyExtension(sourcePath)]
+    process(sourceText: string, sourcePath: string, transformOptions?: JestTransformOptions): TransformedSource {
+      const baseOpts = hasExplicitSyntax ? baseOptions : optsByExt[classifyExtension(sourcePath)]
+      const rootDir = transformOptions?.config?.rootDir
+      const opts =
+        rootDir && baseOpts.rootDir === undefined
+          ? { ...baseOpts, rootDir }
+          : baseOpts
       const result = transformSync(sourcePath, sourceText, opts)
       if (result.map != null) {
         return { code: result.code, map: result.map }

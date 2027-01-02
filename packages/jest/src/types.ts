@@ -9,6 +9,9 @@ export interface JestTransformOptions {
   supportsExportNamespaceFrom?: boolean
   supportsTopLevelAwait?: boolean
   configString?: string
+  config?: {
+    rootDir?: string
+  }
   cacheFS?: Map<string, string>
 }
 

@@ -1,4 +1,7 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import vm from 'node:vm'
 import { describe, expect, it } from '@jest/globals'
 import defaultTransformer, {
@@ -206,5 +209,147 @@ describe('transformer', () => {
       expect(result.code).not.toMatch(/catch\s*\([^)]*:/)
       expect(() => new vm.Script(result.code)).not.toThrow()
     }
+  })
+
+  describe('relative jsc.paths resolution', () => {
+    const makeTempProject = (tsconfig?: Record<string, unknown>) => {
+      const root = mkdtempSync(join(tmpdir(), 'oxsun-jest-paths-'))
+      mkdirSync(join(root, 'src', 'foo'), { recursive: true })
+      mkdirSync(join(root, 'tests'), { recursive: true })
+      if (tsconfig) {
+        writeFileSync(join(root, 'tsconfig.json'), JSON.stringify(tsconfig, null, 2))
+      }
+      return root
+    }
+
+    it('resolves relative paths against Jest rootDir without needing tsconfig.json', () => {
+      const root = makeTempProject()
+      try {
+        const transformer = createTransformer({
+          jsc: { paths: { '#/*': ['./src/*'] } },
+          sourcemap: false,
+        })
+
+        const fromTests = transformer.process(
+          "import { generateSalt } from '#/generateSalt'\nexport { generateSalt }\n",
+          join(root, 'tests', 'generateSalt.test.ts'),
+          { config: { rootDir: root } },
+        )
+        expect(fromTests.code).toContain('"../src/generateSalt"')
+
+        const fromSrc = transformer.process(
+          "import { computeVerifier } from '#/computeVerifier'\nexport { computeVerifier }\n",
+          join(root, 'src', 'verifyPassword.ts'),
+          { config: { rootDir: root } },
+        )
+        expect(fromSrc.code).toContain('"./computeVerifier"')
+
+        const fromNested = transformer.process(
+          "import { computeVerifier } from '#/computeVerifier'\nexport { computeVerifier }\n",
+          join(root, 'src', 'foo', 'bar.ts'),
+          { config: { rootDir: root } },
+        )
+        expect(fromNested.code).toContain('"../computeVerifier"')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('ignores tsconfig.json when resolving relative paths', () => {
+      const root = makeTempProject({
+        compilerOptions: {
+          baseUrl: './other',
+          paths: { '#/*': ['./other/*'] },
+        },
+      })
+      const subRoot = join(root, 'subpkg')
+      mkdirSync(join(subRoot, 'tests'), { recursive: true })
+      mkdirSync(join(subRoot, 'src'), { recursive: true })
+      try {
+        const transformer = createTransformer({
+          jsc: { paths: { '#/*': ['./src/*'] } },
+          sourcemap: false,
+        })
+
+        const fromSubTests = transformer.process(
+          "import { generateSalt } from '#/generateSalt'\nexport { generateSalt }\n",
+          join(subRoot, 'tests', 'generateSalt.test.ts'),
+          { config: { rootDir: subRoot } },
+        )
+        expect(fromSubTests.code).toContain('"../src/generateSalt"')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('honors explicit absolute jsc.baseUrl', () => {
+      const root = makeTempProject({
+        compilerOptions: {
+          baseUrl: './other',
+          paths: { '#/*': ['./src/*'] },
+        },
+      })
+      try {
+        const transformer = createTransformer({
+          jsc: {
+            baseUrl: root,
+            paths: { '#/*': ['./src/*'] },
+          },
+          sourcemap: false,
+        })
+
+        const fromTests = transformer.process(
+          "import { generateSalt } from '#/generateSalt'\nexport { generateSalt }\n",
+          join(root, 'tests', 'generateSalt.test.ts'),
+        )
+        expect(fromTests.code).toContain('"../src/generateSalt"')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('falls back to Jest transformOptions.config.rootDir when no tsconfig.json is found', () => {
+      const root = makeTempProject()
+      try {
+        const transformer = createTransformer({
+          jsc: { paths: { '#/*': ['./src/*'] } },
+          sourcemap: false,
+        })
+
+        const fromTests = transformer.process(
+          "import { generateSalt } from '#/generateSalt'\nexport { generateSalt }\n",
+          join(root, 'tests', 'generateSalt.test.ts'),
+          { config: { rootDir: root } },
+        )
+        expect(fromTests.code).toContain('"../src/generateSalt"')
+
+        const fromSrc = transformer.process(
+          "import { computeVerifier } from '#/computeVerifier'\nexport { computeVerifier }\n",
+          join(root, 'src', 'verifyPassword.ts'),
+          { config: { rootDir: root } },
+        )
+        expect(fromSrc.code).toContain('"./computeVerifier"')
+
+        const fromNested = transformer.process(
+          "import { computeVerifier } from '#/computeVerifier'\nexport { computeVerifier }\n",
+          join(root, 'src', 'foo', 'bar.ts'),
+          { config: { rootDir: root } },
+        )
+        expect(fromNested.code).toContain('"../computeVerifier"')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('includes transformOptions.config.rootDir in cache key', () => {
+      const transformer = createTransformer({ sourcemap: false })
+      const keyA = transformer.getCacheKey('export const x = 1', 'tests/a.ts', {
+        config: { rootDir: '/project-a' },
+      })
+      const keyB = transformer.getCacheKey('export const x = 1', 'tests/a.ts', {
+        config: { rootDir: '/project-b' },
+      })
+      expect(keyA).not.toBe(keyB)
+    })
   })
 })

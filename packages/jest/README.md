@@ -53,6 +53,34 @@ export default {
 }
 ```
 
+### Path aliases (`jsc.paths`)
+
+You can configure relative `jsc.paths` directly without `baseUrl` or absolute path workarounds:
+
+```js
+export default {
+  extensionsToTreatAsEsm: ['.ts', '.tsx'],
+  transform: {
+    '^.+\\.(t|j)sx?$': [
+      '@oxsun/jest',
+      {
+        jsc: {
+          paths: { '#/*': ['./src/*'] },
+        },
+      },
+    ],
+  },
+}
+```
+
+When resolving relative `paths` targets, `@oxsun/transform` uses the following resolution order (no filesystem `tsconfig.json` or `jest.config.js` search):
+
+1. **Explicit `jsc.baseUrl`** if provided (absolute paths are used directly; relative paths are resolved against Jest's `rootDir` or `process.cwd()`).
+2. **Jest `rootDir`** passed via `transformOptions.config.rootDir`.
+3. **`process.cwd()`** as the last fallback.
+
+The transformer never resolves relative targets against the filesystem root. Rewritten specifiers are emitted as relative POSIX paths from the importing file's directory.
+
 ### Programmatic API
 
 ```ts
